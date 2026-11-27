@@ -1,0 +1,127 @@
+"""FastAPI application entrypoint for Tamil Voice AI (Local-First)."""
+
+from __future__ import annotations
+
+import logging
+import mimetypes
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import AsyncIterator
+
+# Ensure ES module (.mjs) and WebAssembly (.wasm) MIME types are always set for ONNX Runtime Web
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("application/wasm", ".wasm")
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app.api import api_router, ws_router
+from app.config import get_settings
+from app.models.manager import get_model_manager
+from app.services.stt_service import get_stt_service
+from app.services.tts_service import get_tts_service
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    settings = get_settings()
+    manager = get_model_manager()
+    manager.refresh_disk_status()
+    logger.info(
+        "Starting Tamil Voice AI backend on %s:%d (low_memory_mode=%s, cache=%s)",
+        settings.app_host,
+        settings.app_port,
+        settings.low_memory_mode,
+        settings.resolved_model_cache_dir,
+    )
+    if settings.auto_load_models_on_startup and not settings.low_memory_mode:
+        try:
+            get_stt_service().load(download_if_missing=False)
+        except Exception as exc:
+            logger.warning("Skipping startup STT auto-load: %s", exc)
+    yield
+    # Cleanly release ONNX sessions on shutdown
+    get_stt_service().unload()
+    get_tts_service().unload()
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+    app = FastAPI(
+        title="Tamil Voice AI",
+        description="Local-first Tamil conversational voice assistant (Silero VAD + AI4Bharat IndicConformer INT8 + Gemma 4 E2B + MMS-TTS Tamil ONNX).",
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+
+    allow_origins = settings.cors_origins
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=allow_origins if not settings.enable_lan_access else ["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=[
+            "X-TTS-Generation-Ms",
+            "X-Audio-Duration-S",
+            "X-Sample-Rate",
+            "X-TTS-Model",
+        ],
+    )
+
+    @app.middleware("http")
+    async def add_wasm_coop_coep_headers(request, call_next):
+        response = await call_next(request)
+        response.headers.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+        response.headers.setdefault("Cross-Origin-Embedder-Policy", "credentialless")
+        return response
+
+    app.include_router(api_router)
+    app.include_router(ws_router)
+
+    # Serve cached ONNX models locally (Silero VAD & MMS-TTS Tamil ONNX) so browser never needs cloud CDNs
+    # and large model weights are never bundled inside frontend/dist
+    model_cache = settings.resolved_model_cache_dir
+    app.mount("/models", StaticFiles(directory=str(model_cache)), name="local_models")
+
+    # Optional single-server production mode: serve built React frontend if frontend/dist exists
+    frontend_dist = settings.project_root / "frontend" / "dist"
+    if frontend_dist.is_dir() and (frontend_dist / "index.html").is_file():
+        assets_dir = frontend_dist / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend_assets")
+        ort_dir = frontend_dist / "ort"
+        if ort_dir.is_dir():
+            app.mount("/ort", StaticFiles(directory=str(ort_dir)), name="ort_wasm_assets")
+
+        @app.get("/", include_in_schema=False)
+        async def serve_spa_root() -> FileResponse:
+            return FileResponse(frontend_dist / "index.html")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa_fallback(full_path: str) -> FileResponse:
+            candidate = (frontend_dist / full_path).resolve()
+            if candidate.is_file() and str(candidate).startswith(str(frontend_dist.resolve())):
+                return FileResponse(candidate)
+            return FileResponse(frontend_dist / "index.html")
+
+    return app
+
+
+app = create_app()
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    cfg = get_settings()
+    host = "0.0.0.0" if cfg.enable_lan_access else cfg.app_host
+    uvicorn.run("app.main:app", host=host, port=cfg.app_port, reload=False)

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+if [ -f "$ROOT_DIR/.env" ]; then
+  set -a
+  source "$ROOT_DIR/.env"
+  set +a
+fi
+
+APP_HOST="${APP_HOST:-127.0.0.1}"
+APP_PORT="${APP_PORT:-8000}"
+LLM_CONTEXT_LENGTH="${LLM_CONTEXT_LENGTH:-2048}"
+ORT_NUM_THREADS="${ORT_NUM_THREADS:-4}"
+LLAMA_CPP_MODEL="${LLAMA_CPP_MODEL:-gemma4:e2b}"
+MODE="${1:-dev}" # dev (Vite 5173 + FastAPI 8000), prod (single FastAPI 8000), or lan (HTTPS 0.0.0.0:8443 for LAN mic access)
+LAN_HTTPS_PORT="${LAN_HTTPS_PORT:-8443}"
+
+LLAMA_BIN=""
+if [ -x "$ROOT_DIR/runtime/llama.cpp/llama-server" ]; then
+  LLAMA_BIN="$ROOT_DIR/runtime/llama.cpp/llama-server"
+  export LD_LIBRARY_PATH="$ROOT_DIR/runtime/llama.cpp:${LD_LIBRARY_PATH:-}"
+elif command -v llama-server >/dev/null 2>&1; then
+  LLAMA_BIN="$(command -v llama-server)"
+fi
+
+GGUF_FILE="$(ls "$ROOT_DIR"/models_cache/gemma-4-E2B-it-GGUF/*.gguf 2>/dev/null | head -n 1 || true)"
+
+PIDS=()
+cleanup() {
+  echo ""
+  echo "Stopping Tamil Voice AI services..."
+  for pid in "${PIDS[@]:-}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+}
+trap cleanup EXIT INT TERM
+
+# 1. Start local llama-server bound strictly to 127.0.0.1:8080 if not already running
+if ! curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1; then
+  if [ -n "$LLAMA_BIN" ] && [ -n "$GGUF_FILE" ]; then
+    echo "Starting local llama-server (Gemma 4 E2B) on 127.0.0.1:8080..."
+    "$LLAMA_BIN" -m "$GGUF_FILE" --alias "$LLAMA_CPP_MODEL" \
+      --host 127.0.0.1 --port 8080 -c "$LLM_CONTEXT_LENGTH" -np 1 --threads "$ORT_NUM_THREADS" --jinja &
+    PIDS+=($!)
+    sleep 3
+  else
+    echo "WARNING: llama-server or Gemma 4 E2B GGUF not found. Start llama-server manually on 127.0.0.1:8080."
+  fi
+fi
+
+# 2. LAN HTTPS mode (required by browsers for microphone access over IP address)
+if [ "$MODE" = "lan" ]; then
+  npm --prefix "$ROOT_DIR/frontend" run build
+  mkdir -p "$ROOT_DIR/certs"
+  LAN_IPS="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^127\.' || true)"
+  SAN="DNS:localhost,IP:127.0.0.1"
+  for ip in $LAN_IPS; do
+    SAN="${SAN},IP:${ip}"
+  done
+  openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$ROOT_DIR/certs/lan.key" \
+    -out "$ROOT_DIR/certs/lan.crt" \
+    -days 365 \
+    -subj "/CN=TamilVoiceAI-Local" \
+    -addext "subjectAltName=${SAN}" >/dev/null 2>&1
+  export ENABLE_LAN_ACCESS=true
+  echo "Starting Tamil Voice AI (LAN HTTPS) on port ${LAN_HTTPS_PORT}:"
+  for ip in $LAN_IPS; do
+    echo "  -> https://${ip}:${LAN_HTTPS_PORT}"
+  done
+  echo "  -> https://localhost:${LAN_HTTPS_PORT}"
+  echo "(llama-server remains strictly bound to 127.0.0.1:8080)"
+  PYTHONPATH="$ROOT_DIR/backend" "$ROOT_DIR/backend/.venv/bin/uvicorn" app.main:app \
+    --host 0.0.0.0 --port "$LAN_HTTPS_PORT" \
+    --ssl-keyfile "$ROOT_DIR/certs/lan.key" \
+    --ssl-certfile "$ROOT_DIR/certs/lan.crt"
+  exit 0
+fi
+
+# 3. Build frontend for single-server production mode if requested
+if [ "$MODE" = "prod" ]; then
+  npm --prefix "$ROOT_DIR/frontend" run build
+  BIND_HOST="$APP_HOST"
+  if [ "${ENABLE_LAN_ACCESS:-false}" = "true" ]; then
+    BIND_HOST="0.0.0.0"
+  fi
+  echo "Starting Tamil Voice AI (single-server production) at http://${BIND_HOST}:${APP_PORT}"
+  PYTHONPATH="$ROOT_DIR/backend" "$ROOT_DIR/backend/.venv/bin/uvicorn" app.main:app --host "$BIND_HOST" --port "$APP_PORT"
+  exit 0
+fi
+
+# 3. Development mode: FastAPI (8000) + Vite (5173)
+echo "Starting FastAPI backend at http://${APP_HOST}:${APP_PORT}..."
+PYTHONPATH="$ROOT_DIR/backend" "$ROOT_DIR/backend/.venv/bin/uvicorn" app.main:app --host "$APP_HOST" --port "$APP_PORT" &
+PIDS+=($!)
+
+echo "Starting Vite frontend at http://localhost:5173..."
+npm --prefix "$ROOT_DIR/frontend" run dev &
+PIDS+=($!)
+
+wait

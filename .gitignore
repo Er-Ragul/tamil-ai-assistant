@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+*.local
+
+# Downloaded model weights & runtime binaries (never committed)
+models_cache/
+runtime/
+*.onnx
+*.onnx_data
+*.gguf
+
+# Environment & logs
+.env
+*.log
+certs/

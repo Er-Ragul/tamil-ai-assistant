@@ -1,0 +1,62 @@
+import React from "react";
+import { Activity } from "lucide-react";
+import type { MemorySnapshot, TimingMetrics } from "../types/conversation";
+
+interface DiagnosticsPanelProps {
+  metrics: TimingMetrics | null;
+  memory?: MemorySnapshot;
+  vadProvider: "wasm" | "webgpu";
+  wsConnected: boolean;
+}
+
+export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
+  metrics,
+  memory,
+  vadProvider,
+  wsConnected,
+}) => {
+  return (
+    <div className="diagnostics-panel">
+      <div className="diag-title">
+        <Activity size={14} />
+        <span>Developer Performance Diagnostics</span>
+      </div>
+      <div className="diag-grid">
+        <div className="diag-item">
+          <span className="diag-k">VAD / frame</span>
+          <span className="diag-v">{metrics?.vadDetectionMs !== undefined ? `${metrics.vadDetectionMs} ms` : "—"}</span>
+        </div>
+        <div className="diag-item">
+          <span className="diag-k">STT (INT8)</span>
+          <span className="diag-v">{metrics?.sttRecognitionMs !== undefined ? `${metrics.sttRecognitionMs} ms` : "—"}</span>
+        </div>
+        <div className="diag-item">
+          <span className="diag-k">LLM TTFT</span>
+          <span className="diag-v">{metrics?.llmFirstTokenMs !== undefined ? `${metrics.llmFirstTokenMs} ms` : "—"}</span>
+        </div>
+        <div className="diag-item">
+          <span className="diag-k">LLM Total</span>
+          <span className="diag-v">{metrics?.llmCompletionMs !== undefined ? `${metrics.llmCompletionMs} ms` : "—"}</span>
+        </div>
+        <div className="diag-item">
+          <span className="diag-k">TTS (Rasa-13)</span>
+          <span className="diag-v">{metrics?.ttsGenerationMs !== undefined ? `${metrics.ttsGenerationMs} ms` : "—"}</span>
+        </div>
+        <div className="diag-item">
+          <span className="diag-k">End-to-End</span>
+          <span className="diag-v">{metrics?.endToEndMs !== undefined ? `${metrics.endToEndMs} ms` : "—"}</span>
+        </div>
+        <div className="diag-item">
+          <span className="diag-k">Backend RSS</span>
+          <span className="diag-v">{memory ? `${memory.process_rss_mb} MB` : "—"}</span>
+        </div>
+        <div className="diag-item">
+          <span className="diag-k">Runtime</span>
+          <span className="diag-v">
+            {vadProvider.toUpperCase()} · WS {wsConnected ? "ON" : "OFF"}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
