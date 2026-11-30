@@ -20,7 +20,10 @@ GEMMA_TAMIL_SYSTEM_PROMPT = (
     "them naturally in Tamil script (for example: காபி, போன், லேப்டாப், வைபை, "
     "ரவுட்டர், டைம், பஸ், ஆபீஸ், டாக்டர், ஏஐ, ரிமைண்டர்). "
     "Keep spoken responses warm, simple, natural, and concise (1 to 3 short spoken "
-    "sentences). Avoid robotic, overly formal, or bookish literary Tamil. "
+    "sentences). Always use proper punctuation — commas (,) for natural breathing pauses, "
+    "periods (.) for statements, question marks (?) for questions, and exclamation marks (!) "
+    "for warm expressions — so speech playback sounds calm and natural. "
+    "Avoid robotic, overly formal, or bookish literary Tamil. "
     "Remember the context of the ongoing conversation. Never invent information when uncertain."
 )
 
@@ -57,8 +60,12 @@ class Settings(BaseSettings):
     llama_cpp_base_url: str = Field(default="http://127.0.0.1:8080")
     llama_cpp_model: str = Field(default="gemma4:e2b")
     llama_cpp_timeout_seconds: float = Field(default=60.0, ge=5.0, le=300.0)
-    llm_temperature: float = Field(default=0.6, ge=0.0, le=2.0)
-    llm_max_tokens: int = Field(default=160, ge=16, le=1024)
+    llm_temperature: float = Field(default=0.3, ge=0.0, le=2.0)
+    llm_top_p: float = Field(default=0.85, ge=0.1, le=1.0)
+    llm_top_k: int = Field(default=30, ge=1, le=200)
+    llm_min_p: float = Field(default=0.05, ge=0.0, le=1.0)
+    llm_repeat_penalty: float = Field(default=1.08, ge=1.0, le=1.5)
+    llm_max_tokens: int = Field(default=140, ge=16, le=1024)
     llm_context_length: int = Field(default=2048, ge=512, le=8192)
     llm_max_history_turns: int = Field(default=8, ge=1, le=32)
 
@@ -67,9 +74,20 @@ class Settings(BaseSettings):
     max_audio_duration_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
     stt_sample_rate: int = Field(default=16000)
     tts_sample_rate: int = Field(default=24000)
-    tts_speaker_id: int = Field(default=18, ge=0, le=1023)  # 18 = TAM_F (native Tamil female)
-    tts_emotion_id: int = Field(default=4, ge=0, le=31)     # 4 = CONV (natural conversational style)
-    tts_length_scale: float = Field(default=1.0, ge=0.5, le=2.0)
+    tts_speaker_id: int = Field(default=0, ge=0, le=1023)
+    tts_emotion_id: int = Field(default=0, ge=0, le=31)
+    tts_length_scale: float = Field(default=1.0, ge=0.5, le=2.0)  # 1.0 = normal speed
+    tts_lsd_steps: int = Field(default=2, ge=1, le=8)              # Pocket TTS flow-matching steps (2 = fast & crisp)
+    tts_temperature: float = Field(default=0.6, ge=0.1, le=1.5)    # Pocket TTS latent sampling temperature
+    tts_eos_threshold: float = Field(default=-4.0, ge=-10.0, le=2.0)
+    tts_voice_prompt: str = Field(default="sample_geetha.wav")
+
+    # WebRTC signaling & ICE (local-first: empty STUN/TURN uses direct LAN/localhost host candidates)
+    webrtc_stun_urls: str = Field(default="")
+    webrtc_turn_url: str = Field(default="")
+    webrtc_turn_username: str = Field(default="")
+    webrtc_turn_credential: str = Field(default="")
+    webrtc_ice_gather_timeout_seconds: float = Field(default=3.0, ge=0.5, le=15.0)
 
     # Privacy
     log_conversation_text: bool = Field(default=False)
@@ -81,6 +99,22 @@ class Settings(BaseSettings):
         if val not in ("int8", "fp32"):
             raise ValueError("stt_quantization must be 'int8' or 'fp32'")
         return val
+
+    @property
+    def webrtc_ice_servers(self) -> List[dict]:
+        """Build RTCConfiguration iceServers list (empty by default for strictly local/LAN host candidates)."""
+        servers: List[dict] = []
+        stun_urls = [u.strip() for u in self.webrtc_stun_urls.split(",") if u.strip()]
+        if stun_urls:
+            servers.append({"urls": stun_urls})
+        if self.webrtc_turn_url.strip():
+            turn_entry: dict = {"urls": [self.webrtc_turn_url.strip()]}
+            if self.webrtc_turn_username:
+                turn_entry["username"] = self.webrtc_turn_username
+            if self.webrtc_turn_credential:
+                turn_entry["credential"] = self.webrtc_turn_credential
+            servers.append(turn_entry)
+        return servers
 
     @property
     def cors_origins(self) -> List[str]:

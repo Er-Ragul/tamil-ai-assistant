@@ -17,11 +17,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import api_router, ws_router
+from app.api import api_router, webrtc_router, ws_router
 from app.config import get_settings
 from app.models.manager import get_model_manager
 from app.services.stt_service import get_stt_service
 from app.services.tts_service import get_tts_service
+from app.services.webrtc_service import get_webrtc_manager
 
 logging.basicConfig(
     level=logging.INFO,
@@ -48,7 +49,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as exc:
             logger.warning("Skipping startup STT auto-load: %s", exc)
     yield
-    # Cleanly release ONNX sessions on shutdown
+    # Cleanly close all active WebRTC peers & release ONNX sessions on shutdown
+    await get_webrtc_manager().close_all()
     get_stt_service().unload()
     get_tts_service().unload()
 
@@ -57,7 +59,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="Tamil Voice AI",
-        description="Local-first Tamil conversational voice assistant (Silero VAD + AI4Bharat IndicConformer INT8 + Gemma 4 E2B + MMS-TTS Tamil ONNX).",
+        description="Local-first Tamil conversational voice assistant (Silero VAD + AI4Bharat IndicConformer INT8 + Gemma 4 E2B + Pocket TTS Tamil INT4 ONNX).",
         version="1.0.0",
         lifespan=lifespan,
     )
@@ -85,6 +87,7 @@ def create_app() -> FastAPI:
         return response
 
     app.include_router(api_router)
+    app.include_router(webrtc_router)
     app.include_router(ws_router)
 
     # Serve cached ONNX models locally (Silero VAD & MMS-TTS Tamil ONNX) so browser never needs cloud CDNs

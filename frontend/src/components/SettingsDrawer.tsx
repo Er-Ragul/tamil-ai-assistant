@@ -245,11 +245,11 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 checked={settings.voicePlaybackEnabled}
                 onChange={(e) => onUpdateSettings({ voicePlaybackEnabled: e.target.checked })}
               />
-              <span>Enable Tamil voice playback (Rasa-13 Female ONNX)</span>
+              <span>Enable Tamil voice playback (Pocket TTS Tamil INT4 — Geetha)</span>
             </label>
 
             <label className="setting-row">
-              <span>Voice Style / Emotion (Rasa-13 Tamil Female)</span>
+              <span>Pocket TTS Quality (Flow-Matching LSD Steps)</span>
               <select
                 value={settings.ttsEmotionId}
                 onChange={(e) =>
@@ -258,12 +258,44 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   })
                 }
               >
-                <option value={4}>Conversational (Natural — Default)</option>
-                <option value={0}>Assistant (Alexa Style)</option>
-                <option value={8}>Happy / Cheerful</option>
-                <option value={3}>Story / Calm Narration</option>
-                <option value={10}>News / Clear Formal</option>
+                <option value={1}>Fast (1 LSD Step — Lowest Latency)</option>
+                <option value={2}>Balanced (2 LSD Steps — Default)</option>
+                <option value={4}>High Quality (4 LSD Steps — Highest Clarity)</option>
               </select>
+            </label>
+
+            <label className="setting-row">
+              <span>
+                Playback Volume Boost ({Math.round(settings.ttsVolumeBoost * 100)}%)
+              </span>
+              <input
+                type="range"
+                min={1.0}
+                max={3.0}
+                step={0.1}
+                value={settings.ttsVolumeBoost}
+                onChange={(e) => onUpdateSettings({ ttsVolumeBoost: Number(e.target.value) })}
+              />
+            </label>
+
+            <label className="setting-row">
+              <span>
+                Speaking Pace ({settings.ttsLengthScale.toFixed(2)} —{" "}
+                {settings.ttsLengthScale >= 1.15
+                  ? "Slow / Calm"
+                  : settings.ttsLengthScale <= 0.92
+                    ? "Fast"
+                    : "Normal"}
+                )
+              </span>
+              <input
+                type="range"
+                min={0.8}
+                max={1.45}
+                step={0.05}
+                value={settings.ttsLengthScale}
+                onChange={(e) => onUpdateSettings({ ttsLengthScale: Number(e.target.value) })}
+              />
             </label>
 
             <label className="setting-row">
@@ -308,7 +340,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </label>
 
             <label className="setting-row">
-              <span>MMS-TTS Execution Location</span>
+              <span>Pocket TTS Execution Location</span>
               <select
                 value={settings.ttsExecutionMode}
                 onChange={(e) =>
@@ -317,8 +349,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   })
                 }
               >
-                <option value="backend-onnx">Local ONNX Streaming (Default — Real-Time, Best for Phones & Low-End PCs)</option>
-                <option value="browser-onnx">Browser ONNX Runtime Web Worker (Off-Thread In-Browser)</option>
+                <option value="backend-onnx">Local ONNX WebRTC Streaming (Default — Pocket TTS Tamil INT4)</option>
+                <option value="browser-onnx">Client Request Mode (Auto-delegates to Local Pocket TTS)</option>
               </select>
             </label>
 
@@ -381,7 +413,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     </div>
                     <div className="model-runtime">
                       {m.runtime}
-                      {m.id === "rasa_tts" && settings.ttsExecutionMode === "browser-onnx" && (
+                      {m.id === "pocket_tts" && settings.ttsExecutionMode === "browser-onnx" && (
                         <span> · Browser session: {browserTtsStatus}</span>
                       )}
                     </div>

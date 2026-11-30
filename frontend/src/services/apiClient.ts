@@ -122,12 +122,19 @@ export async function applySystemPromptPreset(presetId: string): Promise<PromptI
 
 export async function synthesizeTtsBackend(
   text: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  lengthScale?: number,
+  speakerId?: number,
+  emotionId?: number
 ): Promise<{ arrayBuffer: ArrayBuffer; generationMs: number; durationS: number }> {
+  const payload: Record<string, unknown> = { text };
+  if (lengthScale !== undefined) payload.length_scale = lengthScale;
+  if (speakerId !== undefined) payload.speaker_id = speakerId;
+  if (emotionId !== undefined) payload.emotion_id = emotionId;
   const res = await fetch("/api/tts/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify(payload),
     signal,
   });
   if (!res.ok) {

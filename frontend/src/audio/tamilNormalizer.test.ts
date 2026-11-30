@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { normalizeTamilForMmsTts, numberToTamil, splitIntoTtsChunks } from "./tamilNormalizer";
+import {
+  extractReadyStreamingPhrases,
+  normalizeTamilForMmsTts,
+  numberToTamil,
+  splitIntoTtsChunks,
+} from "./tamilNormalizer";
 import { encodeWavFromFloat32, downsampleLinear } from "./audioCapture";
 
 describe("Tamil MMS-TTS Normalizer", () => {
@@ -16,6 +21,23 @@ describe("Tamil MMS-TTS Normalizer", () => {
   it("splits long responses into sentence chunks", () => {
     const chunks = splitIntoTtsChunks("வணக்கம்! இன்று நல்ல நாள். உங்களுக்கு என்ன உதவி வேண்டும்?");
     expect(chunks.length).toBe(3);
+  });
+
+  it("preserves prosody punctuation when supported by Rasa-13 vocab", () => {
+    const rasaAllowed = new Set(Array.from(" ,.?!அஆஇஈஉஊஎஏஐஒஓகஙசஜஞடணதநனபமயரறலளழவஷஸஹாிீுூெேைொோௌ்"));
+    const norm = normalizeTamilForMmsTts("ஹலோ, நான் சாரா பேசுறேன்; எப்படி ஹெல்ப் பண்ணலாம்?", rasaAllowed);
+    expect(norm).toBe("ஹலோ, நான் சாரா பேசுறேன், எப்படி ஹெல்ப் பண்ணலாம்?");
+    expect(normalizeTamilForMmsTts("...?!", rasaAllowed)).toBe("");
+  });
+
+  it("streams first phrase after 2-3 complete words without splitting partial words", () => {
+    const partial = extractReadyStreamingPhrases("ஹலோ, நான் ராகுல்", true);
+    expect(partial.ready).toEqual([]);
+    expect(partial.remaining).toBe("ஹலோ, நான் ராகுல்");
+
+    const complete = extractReadyStreamingPhrases("ஹலோ, நான் ராகுல்ஸ் ", true);
+    expect(complete.ready).toEqual(["ஹலோ, நான் ராகுல்ஸ்"]);
+    expect(complete.remaining).toBe("");
   });
 });
 

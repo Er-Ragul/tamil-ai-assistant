@@ -45,6 +45,10 @@ export class MicrophoneCapture {
     this.onError = options.onError;
   }
 
+  public getAudioTrack(): MediaStreamTrack | null {
+    return this.stream?.getAudioTracks()[0] ?? null;
+  }
+
   public updatePreprocessing(opts: {
     highPassFilterEnabled?: boolean;
     noiseGateEnabled?: boolean;

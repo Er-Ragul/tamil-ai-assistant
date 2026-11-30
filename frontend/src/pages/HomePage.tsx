@@ -14,6 +14,7 @@ export const HomePage: React.FC = () => {
     settings,
     modelsStatus,
     wsConnected,
+    webrtcStatus,
     isMicActive,
     vadProb,
     vadSpeaking,
@@ -124,6 +125,7 @@ export const HomePage: React.FC = () => {
               memory={modelsStatus?.memory}
               vadProvider={vadProvider}
               wsConnected={wsConnected}
+              webrtcStatus={webrtcStatus}
             />
           )}
         </section>

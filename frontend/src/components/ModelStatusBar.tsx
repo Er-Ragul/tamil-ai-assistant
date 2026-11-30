@@ -17,13 +17,18 @@ export const ModelStatusBar: React.FC<ModelStatusBarProps> = ({
     { label: "VAD", status: m?.silero_vad?.status ?? "loading" },
     { label: "STT", status: m?.indicconformer_stt?.status ?? "loading" },
     { label: "Gemma 4", status: m?.gemma_llm?.status ?? "loading" },
-    { label: "TTS", status: m?.rasa_tts?.status ?? "loading" },
+    { label: "TTS", status: m?.pocket_tts?.status ?? "loading" },
   ];
 
   return (
-    <button type="button" className="model-status-bar" onClick={onOpenSettings} title="Inspect local AI models">
+    <button
+      type="button"
+      className="model-status-bar"
+      onClick={onOpenSettings}
+      title={wsConnected ? "WebRTC real-time voice connected — click to inspect models" : "WebRTC connecting..."}
+    >
       <span className={`dot ${wsConnected ? "dot-ok" : "dot-err"}`} />
-      <span className="bar-label">Local</span>
+      <span className="bar-label">WebRTC</span>
       {items.map((it) => (
         <span key={it.label} className={`mini-chip chip-${it.status}`}>
           {it.label}

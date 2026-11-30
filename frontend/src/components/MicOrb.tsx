@@ -16,7 +16,7 @@ const STATE_LABELS: Record<ConversationState, { ta: string; en: string }> = {
   LISTENING: { ta: "கேட்டுக் கொண்டிருக்கிறேன்...", en: "Listening (Silero VAD active)" },
   PROCESSING_SPEECH: { ta: "தமிழ் பேச்சை உரையாக மாற்றுகிறேன்...", en: "Transcribing speech (IndicConformer INT8)" },
   GENERATING_RESPONSE: { ta: "பதில் உருவாக்குகிறேன்...", en: "Thinking locally (Gemma 4 E2B)" },
-  SPEAKING: { ta: "பேசுகிறேன்... குறுக்கிட அழுத்தவும்", en: "Speaking Tamil (Rasa-13 Female ONNX)" },
+  SPEAKING: { ta: "பேசுகிறேன்... குறுக்கிட அழுத்தவும்", en: "Speaking Tamil (Pocket TTS INT4)" },
   ERROR: { ta: "பிழை ஏற்பட்டது — மீண்டும் முயற்சிக்கவும்", en: "Error — tap to retry" },
 };
 

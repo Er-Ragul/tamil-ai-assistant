@@ -32,6 +32,77 @@ class STTResult:
     quantization: str
 
 
+@dataclass
+class SpeechClarityResult:
+    is_clear: bool
+    reason: str
+    active_rms: float
+    noise_rms: float
+    snr_db: float
+
+
+# Tamil combining vowel signs / pulli (don't count as standalone base letters)
+_TAMIL_COMBINING = frozenset(chr(c) for c in range(0x0BBE, 0x0BCE)) | {"\u0BD7", "\u0B82"}
+
+
+def assess_speech_clarity(
+    waveform_16k: np.ndarray,
+    transcript: str,
+    sample_rate: int = 16000,
+) -> SpeechClarityResult:
+    """Detect whether captured speech is clear near-field user input vs. distant/noisy chatter.
+
+    Allows valid short Tamil replies (e.g. 'ஆம்', 'ஆமா', 'சரி', 'இல்ல', 'ஓகே', '25', '8')
+    while rejecting empty transcripts, faint/distant background voices, low-SNR room chatter,
+    and single-character noise fragments.
+    """
+    w = np.asarray(waveform_16k, dtype=np.float32).reshape(-1)
+    duration_s = float(w.size) / float(max(1, sample_rate))
+
+    frame_len = max(1, int(sample_rate * 0.02))  # 20 ms frames
+    n_frames = w.size // frame_len
+    if n_frames >= 4:
+        frames = w[: n_frames * frame_len].reshape(n_frames, frame_len)
+        frame_rms = np.sqrt(np.mean(np.square(frames), axis=1))
+        sorted_rms = np.sort(frame_rms)
+        q = max(1, n_frames // 4)
+        noise_rms = float(np.mean(sorted_rms[:q]))
+        active_rms = float(np.mean(sorted_rms[-q:]))
+    elif w.size > 0:
+        active_rms = float(np.sqrt(np.mean(np.square(w))))
+        noise_rms = active_rms * 0.5
+    else:
+        active_rms = 0.0
+        noise_rms = 0.0
+
+    snr_db = float(20.0 * np.log10((active_rms + 1e-6) / (noise_rms + 1e-6)))
+    cleaned = (transcript or "").strip()
+
+    if not cleaned:
+        return SpeechClarityResult(False, "empty_transcript", round(active_rms, 4), round(noise_rms, 4), round(snr_db, 1))
+
+    if active_rms < 0.014:
+        return SpeechClarityResult(False, "too_quiet", round(active_rms, 4), round(noise_rms, 4), round(snr_db, 1))
+
+    if snr_db < 4.5 and active_rms < 0.032:
+        return SpeechClarityResult(False, "noisy_background", round(active_rms, 4), round(noise_rms, 4), round(snr_db, 1))
+
+    has_digit = any(ch.isdigit() for ch in cleaned)
+    base_letters = [
+        ch
+        for ch in cleaned
+        if (("\u0B80" <= ch <= "\u0BFF" and ch not in _TAMIL_COMBINING) or ("A" <= ch <= "Z") or ("a" <= ch <= "z"))
+    ]
+
+    if not has_digit and len(base_letters) < 2:
+        return SpeechClarityResult(False, "garbled_fragment", round(active_rms, 4), round(noise_rms, 4), round(snr_db, 1))
+
+    if not has_digit and duration_s >= 1.8 and len(base_letters) <= 2:
+        return SpeechClarityResult(False, "muffled_speech", round(active_rms, 4), round(noise_rms, 4), round(snr_db, 1))
+
+    return SpeechClarityResult(True, "ok", round(active_rms, 4), round(noise_rms, 4), round(snr_db, 1))
+
+
 class STTServiceError(RuntimeError):
     """Raised when the AI4Bharat IndicConformer ONNX model fails to load or transcribe."""
 

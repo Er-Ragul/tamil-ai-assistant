@@ -16,42 +16,11 @@ from app.config import get_settings
 from app.services.llm_service import LLMServiceError, get_llm_service
 from app.services.pipeline_queue import get_inference_queue
 from app.services.stt_service import STTServiceError, get_stt_service
+from app.services.tamil_normalizer import extract_ready_streaming_phrases as _extract_ready_sentences
 from app.services.tts_service import TTSServiceError, get_tts_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["websocket"])
-
-# Split streaming LLM deltas into natural Tamil spoken phrases as soon as punctuation arrives
-_SENTENCE_SPLIT_RE = re.compile(r"([.!?।\n]+)\s*")
-
-
-def _extract_ready_sentences(buffer: str, *, min_chars: int = 22, max_clause_chars: int = 115) -> Tuple[List[str], str]:
-    """Pop completed Tamil sentences (or long comma clauses) from a streaming text buffer."""
-    ready: List[str] = []
-    remaining = buffer
-
-    while True:
-        m = _SENTENCE_SPLIT_RE.search(remaining)
-        if m:
-            candidate = remaining[: m.end()].strip()
-            rest = remaining[m.end() :]
-            if len(candidate) >= min_chars:
-                ready.append(candidate)
-                remaining = rest
-                continue
-            break
-
-        # If Gemma emits a long sentence without terminal punctuation, split on comma/space for low latency
-        if len(remaining) >= max_clause_chars:
-            comma_idx = remaining.rfind(",", 25, max_clause_chars)
-            split_idx = comma_idx + 1 if comma_idx != -1 else remaining.rfind(" ", 35, max_clause_chars)
-            if split_idx > 0:
-                ready.append(remaining[:split_idx].strip())
-                remaining = remaining[split_idx:].lstrip()
-                continue
-        break
-
-    return ready, remaining
 
 
 @router.websocket("/ws/conversation")
@@ -94,6 +63,11 @@ async def conversation_ws(websocket: WebSocket) -> None:
         tts_mode = req_settings.get("tts_mode", "backend-onnx")
         speaker_id = req_settings.get("speaker_id", settings.tts_speaker_id)
         emotion_id = req_settings.get("emotion_id", settings.tts_emotion_id)
+        raw_length_scale = req_settings.get("length_scale", settings.tts_length_scale)
+        try:
+            length_scale = max(0.5, min(2.0, float(raw_length_scale)))
+        except (TypeError, ValueError):
+            length_scale = settings.tts_length_scale
         voice_playback = bool(req_settings.get("voice_playback", True))
         low_memory = req_settings.get("low_memory_mode")
         if isinstance(low_memory, bool):
@@ -187,7 +161,14 @@ async def conversation_ws(websocket: WebSocket) -> None:
             async def _tts_stream_worker() -> None:
                 nonlocal tts_total_gen_ms, tts_chunks_sent
                 assert tts_sentence_queue is not None
+                # Pre-warm Rasa-13 ONNX session while LLM is doing prompt prefill so first chunk has zero load delay
+                if not tts.is_loaded and not cancel_event.is_set():
+                    try:
+                        await asyncio.to_thread(tts.load, True)
+                    except TTSServiceError as load_err:
+                        logger.warning("TTS pre-warm failed: %s", load_err)
                 seq = 0
+                prev_ended_mid_sentence = False
                 while True:
                     sentence = await tts_sentence_queue.get()
                     if sentence is None or cancel_event.is_set():
@@ -202,10 +183,13 @@ async def conversation_ws(websocket: WebSocket) -> None:
                             unload_after=False,
                             speaker_id=speaker_id,
                             emotion_id=emotion_id,
+                            length_scale=length_scale,
+                            is_continuation=prev_ended_mid_sentence,
                         )
                     except TTSServiceError as tts_err:
                         logger.warning("Skipping non-synthesizable TTS chunk: %s", tts_err)
                         continue
+                    prev_ended_mid_sentence = not cleaned_sent.rstrip().endswith((".", "?", "!", ",", "।"))
                     if cancel_event.is_set():
                         break
                     tts_total_gen_ms += tts_res.generation_ms
@@ -227,6 +211,7 @@ async def conversation_ws(websocket: WebSocket) -> None:
                 tts_worker_task = asyncio.create_task(_tts_stream_worker())
 
             sentence_buf = ""
+            first_tts_chunk_pending = True
             try:
                 async with queue.acquire("llm"):
                     async for ev in llm.stream_chat(
@@ -248,8 +233,12 @@ async def conversation_ws(websocket: WebSocket) -> None:
                             })
                             if tts_sentence_queue is not None:
                                 sentence_buf += tok
-                                ready_sents, sentence_buf = _extract_ready_sentences(sentence_buf)
+                                ready_sents, sentence_buf = _extract_ready_sentences(
+                                    sentence_buf,
+                                    is_first=first_tts_chunk_pending,
+                                )
                                 for sent in ready_sents:
+                                    first_tts_chunk_pending = False
                                     await tts_sentence_queue.put(sent)
                         elif ev["type"] == "done":
                             reply_text = ev["text"]
@@ -302,6 +291,7 @@ async def conversation_ws(websocket: WebSocket) -> None:
                         reply_text,
                         speaker_id=speaker_id,
                         emotion_id=emotion_id,
+                        length_scale=length_scale,
                     )
 
                 if cancel_event.is_set():

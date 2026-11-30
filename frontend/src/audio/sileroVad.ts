@@ -59,11 +59,14 @@ export class SileroVadEngine {
 
   // Speech segmentation state machine
   private inSpeech = false;
+  private bargeInMode = false;
+  private bargeInConfirmFrames: Float32Array[] = [];
   private speechFrames: Float32Array[] = [];
   private preRollFrames: Float32Array[] = [];
   private speechDurationMs = 0;
   private silenceDurationMs = 0;
   private peakProb = 0;
+  private ambientRms = 0.005;
   private inferMsSum = 0;
   private inferCount = 0;
   private processingQueue: Promise<void> = Promise.resolve();
@@ -89,6 +92,22 @@ export class SileroVadEngine {
 
   public get isLoaded(): boolean {
     return this.session !== null;
+  }
+
+  public get isInSpeech(): boolean {
+    return this.inSpeech;
+  }
+
+  /**
+   * Enable echo-resistant barge-in detection while AI is speaking or generating.
+   * Requires sustained high-confidence user speech (~160 ms) before firing onSpeechStart,
+   * preserving pre-roll frames so the opening syllables of an interruption are never clipped.
+   */
+  public setBargeInMode(active: boolean): void {
+    if (this.bargeInMode !== active) {
+      this.bargeInMode = active;
+      this.bargeInConfirmFrames = [];
+    }
   }
 
   public updateConfig(partial: Partial<SileroVadConfig>): void {
@@ -149,6 +168,7 @@ export class SileroVadEngine {
     this.state = new Float32Array(2 * 1 * 128);
     this.context = new Float32Array(CONTEXT_SIZE);
     this.inSpeech = false;
+    this.bargeInConfirmFrames = [];
     this.speechFrames = [];
     this.preRollFrames = [];
     this.speechDurationMs = 0;
@@ -208,22 +228,67 @@ export class SileroVadEngine {
     const enterThreshold = this.config.speechThreshold;
     const exitThreshold = Math.max(0.1, enterThreshold * this.config.negThresholdRatio);
 
+    let rmsSq = 0;
+    for (let i = 0; i < frame512.length; i++) rmsSq += frame512[i] * frame512[i];
+    const frameRms = Math.sqrt(rmsSq / frame512.length);
+
     if (!this.inSpeech) {
-      this.preRollFrames.push(frame512);
-      if (this.preRollFrames.length > this.config.preSpeechPadFrames) {
-        this.preRollFrames.shift();
+      // Track slow-moving ambient room noise floor when Silero is confident there's no foreground speech
+      if (prob < exitThreshold) {
+        this.ambientRms = this.ambientRms * 0.94 + Math.min(frameRms, 0.03) * 0.06;
       }
 
-      if (prob >= enterThreshold) {
-        this.inSpeech = true;
-        this.speechFrames = [...this.preRollFrames];
-        this.preRollFrames = [];
-        this.speechDurationMs = FRAME_MS;
-        this.silenceDurationMs = 0;
-        this.peakProb = prob;
-        this.inferMsSum = inferMs;
-        this.inferCount = 1;
-        this.callbacks.onSpeechStart?.();
+      if (this.bargeInMode) {
+        // Strict near-field gating while AI is speaking so distant/surrounding voices don't cut off AI
+        const bargeThreshold = Math.max(0.75, enterThreshold + 0.2);
+        const bargeMinRms = Math.max(0.024, this.ambientRms * 2.5);
+
+        if (prob >= bargeThreshold && frameRms >= bargeMinRms) {
+          this.bargeInConfirmFrames.push(frame512);
+          // ~7 frames (224 ms) of sustained close-mic user speech confirms genuine interruption
+          if (this.bargeInConfirmFrames.length >= 7) {
+            this.inSpeech = true;
+            this.speechFrames = [...this.preRollFrames, ...this.bargeInConfirmFrames];
+            this.preRollFrames = [];
+            this.speechDurationMs = this.bargeInConfirmFrames.length * FRAME_MS;
+            this.bargeInConfirmFrames = [];
+            this.silenceDurationMs = 0;
+            this.peakProb = prob;
+            this.inferMsSum = inferMs;
+            this.inferCount = 1;
+            this.callbacks.onSpeechStart?.();
+          }
+        } else {
+          if (this.bargeInConfirmFrames.length > 0) {
+            for (const f of this.bargeInConfirmFrames) {
+              this.preRollFrames.push(f);
+            }
+            this.bargeInConfirmFrames = [];
+          }
+          this.preRollFrames.push(frame512);
+          while (this.preRollFrames.length > this.config.preSpeechPadFrames) {
+            this.preRollFrames.shift();
+          }
+        }
+      } else {
+        this.preRollFrames.push(frame512);
+        if (this.preRollFrames.length > this.config.preSpeechPadFrames) {
+          this.preRollFrames.shift();
+        }
+
+        // Require foreground voice energy above ambient noise floor to ignore faint distant chatter
+        const normalMinRms = Math.max(0.01, this.ambientRms * 1.7);
+        if (prob >= enterThreshold && frameRms >= normalMinRms) {
+          this.inSpeech = true;
+          this.speechFrames = [...this.preRollFrames];
+          this.preRollFrames = [];
+          this.speechDurationMs = FRAME_MS;
+          this.silenceDurationMs = 0;
+          this.peakProb = prob;
+          this.inferMsSum = inferMs;
+          this.inferCount = 1;
+          this.callbacks.onSpeechStart?.();
+        }
       }
     } else {
       this.speechFrames.push(frame512);

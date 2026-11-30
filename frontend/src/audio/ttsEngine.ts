@@ -34,20 +34,31 @@ export class MmsTamilBrowserTts {
   private pendingJobs = new Map<number, PendingWorkerJob>();
 
   private audioCtx: AudioContext | null = null;
+  private outputGainNode: GainNode | null = null;
+  private outputCompressor: DynamicsCompressorNode | null = null;
+  private playbackGain = 1.8;
   private activeSource: AudioBufferSourceNode | null = null;
+  private scheduledSources = new Set<AudioBufferSourceNode>();
+  private nextScheduleTime = 0;
+  private pendingDecodes = 0;
+  private playbackGeneration = 0;
+  private decodeChain: Promise<void> = Promise.resolve();
   private audioEl: HTMLAudioElement | null = null;
+  private nextAudioEl: HTMLAudioElement | null = null;
+  private preloadedUrl: string | null = null;
   private activeResolve: (() => void) | null = null;
   private audioUnlocked = false;
   private stopped = false;
+  private playbackRate = 1.0;
 
-  // Streaming FIFO playback queue for real-time sentence-by-sentence audio chunks
-  private playQueue: Array<{ url: string; fallbackPcm?: Float32Array; sr?: number }> = [];
+  // Full-volume Media FIFO playback queue (HTMLAudioElement — matches Replay volume & natural speed)
+  private playQueue: Array<{ url: string; revokeAfter?: boolean; fallbackPcm?: Float32Array; sr?: number }> = [];
   private isPlayingQueue = false;
   private queueIdleResolvers: Array<() => void> = [];
 
   private readonly baseUrl: string;
 
-  constructor(baseUrl = "/models/sherpa-onnx-vits-rasa-13") {
+  constructor(baseUrl = "/models/pocket-tts-tamil-onnx-int4") {
     this.baseUrl = baseUrl.replace(/\/$/, "");
   }
 
@@ -56,7 +67,7 @@ export class MmsTamilBrowserTts {
   }
 
   public get isPlaying(): boolean {
-    return this.isPlayingQueue;
+    return this.isPlayingQueue || this.pendingDecodes > 0 || this.scheduledSources.size > 0;
   }
 
   private getOrCreateWorker(): Worker {
@@ -93,35 +104,59 @@ export class MmsTamilBrowserTts {
     });
   }
 
+  private createMediaElement(): HTMLAudioElement {
+    const el = new Audio();
+    el.preload = "auto";
+    (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+    return el;
+  }
+
+  private preloadNextQueued(): void {
+    if (this.stopped || this.playQueue.length === 0) return;
+    const upcoming = this.playQueue[0];
+    if (!upcoming || this.preloadedUrl === upcoming.url) return;
+    if (!this.nextAudioEl) {
+      this.nextAudioEl = this.createMediaElement();
+    }
+    this.nextAudioEl.muted = false;
+    this.nextAudioEl.volume = 1.0;
+    this.nextAudioEl.defaultPlaybackRate = this.playbackRate;
+    this.nextAudioEl.playbackRate = this.playbackRate;
+    (this.nextAudioEl as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
+    this.nextAudioEl.src = upcoming.url;
+    this.nextAudioEl.load();
+    this.preloadedUrl = upcoming.url;
+  }
+
   /**
    * Call synchronously inside a user click/tap/submit gesture to unlock both
-   * HTMLAudioElement and Web Audio API for subsequent async streaming playback.
+   * ping-pong HTMLAudioElements and Web Audio API for gapless async streaming playback.
    */
   public unlockAudio(): void {
     try {
       if (!this.audioEl) {
-        const el = new Audio();
-        el.preload = "auto";
-        (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
-        this.audioEl = el;
+        this.audioEl = this.createMediaElement();
       }
-      if (!this.audioUnlocked && this.audioEl) {
-        this.audioEl.muted = true;
-        this.audioEl.src = SILENT_WAV_DATA_URI;
-        const p = this.audioEl.play();
-        if (p) {
-          void p
-            .then(() => {
-              if (this.audioEl) {
-                this.audioEl.pause();
-                this.audioEl.currentTime = 0;
-                this.audioEl.muted = false;
-              }
-              this.audioUnlocked = true;
-            })
-            .catch(() => {
-              if (this.audioEl) this.audioEl.muted = false;
-            });
+      if (!this.nextAudioEl) {
+        this.nextAudioEl = this.createMediaElement();
+      }
+      if (!this.audioUnlocked) {
+        for (const el of [this.audioEl, this.nextAudioEl]) {
+          el.muted = true;
+          el.src = SILENT_WAV_DATA_URI;
+          const p = el.play();
+          if (p) {
+            void p
+              .then(() => {
+                el.pause();
+                el.currentTime = 0;
+                el.muted = false;
+                this.audioUnlocked = true;
+              })
+              .catch(() => {
+                el.muted = false;
+              });
+          }
         }
       }
     } catch {
@@ -152,7 +187,9 @@ export class MmsTamilBrowserTts {
     text: string,
     executionProvider: "wasm" | "webgpu" = "wasm",
     emotionId = 4,
-    speakerId = 18
+    speakerId = 8,
+    lengthScale = 1.0,
+    isContinuation = false
   ): Promise<TtsSynthesisResult> {
     const res = await this.postWorkerJob({
       type: "synthesize",
@@ -161,6 +198,8 @@ export class MmsTamilBrowserTts {
       executionProvider,
       emotionId,
       speakerId,
+      lengthScale,
+      isContinuation,
     });
     this.workerLoaded = true;
     const waveform = res.waveform as Float32Array;
@@ -172,23 +211,194 @@ export class MmsTamilBrowserTts {
     return { waveform, sampleRate, generationMs, wavBlobUrl, normalizedText };
   }
 
-  /** Enqueue a WAV Blob URL for immediate gapless FIFO playback. */
-  public enqueueBlobUrl(url: string, fallbackPcm?: Float32Array, sr = 16000): void {
+  private async ensureRunningAudioContext(): Promise<AudioContext | null> {
+    try {
+      const AudioContextCtor =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AudioContextCtor) return null;
+      if (!this.audioCtx || this.audioCtx.state === "closed") {
+        this.audioCtx = new AudioContextCtor();
+      }
+      if (this.audioCtx.state === "suspended") {
+        await this.audioCtx.resume().catch(() => {});
+      }
+      return this.audioCtx.state === "running" ? this.audioCtx : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public setPlaybackGain(gain: number): void {
+    this.playbackGain = Math.max(0.5, Math.min(3.5, Number(gain) || 1.8));
+    if (this.outputGainNode && this.audioCtx) {
+      this.outputGainNode.gain.setValueAtTime(this.playbackGain, this.audioCtx.currentTime);
+    }
+  }
+
+  private getOutputDestination(ctx: AudioContext): AudioNode {
+    if (!this.outputGainNode || !this.outputCompressor) {
+      const gain = ctx.createGain();
+      gain.gain.value = this.playbackGain;
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -1.5;
+      comp.knee.value = 6;
+      comp.ratio.value = 12;
+      comp.attack.value = 0.001;
+      comp.release.value = 0.08;
+      gain.connect(comp);
+      comp.connect(ctx.destination);
+      this.outputGainNode = gain;
+      this.outputCompressor = comp;
+    }
+    return this.outputGainNode;
+  }
+
+  private scheduleAudioBuffer(ctx: AudioContext, buffer: AudioBuffer): void {
+    const now = ctx.currentTime;
+    const startAt = Math.max(now + 0.008, this.nextScheduleTime);
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.connect(this.getOutputDestination(ctx));
+    this.scheduledSources.add(src);
+    this.nextScheduleTime = startAt + buffer.duration;
+    src.onended = () => {
+      this.scheduledSources.delete(src);
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+      this.checkQueueIdle();
+    };
+    src.start(startAt);
+  }
+
+  /**
+   * Enqueue a WAV ArrayBuffer for zero-gap Web Audio lookahead playback (strict FIFO order),
+   * falling back to HTMLAudioElement if Web Audio is unavailable.
+   */
+  public enqueueWavBuffer(wavBuffer: ArrayBuffer, fallbackBlobUrl?: string): void {
     this.stopped = false;
-    this.playQueue.push({ url, fallbackPcm, sr });
+    const gen = this.playbackGeneration;
+    this.pendingDecodes += 1;
+    const copy = wavBuffer.slice(0);
+
+    this.decodeChain = this.decodeChain
+      .then(async () => {
+        if (this.stopped || gen !== this.playbackGeneration) return;
+        const ctx = await this.ensureRunningAudioContext();
+        if (this.stopped || gen !== this.playbackGeneration) return;
+        if (ctx) {
+          const decoded = await ctx.decodeAudioData(copy);
+          if (this.stopped || gen !== this.playbackGeneration) return;
+          this.scheduleAudioBuffer(ctx, decoded);
+          return;
+        }
+        if (fallbackBlobUrl) {
+          this.enqueueBlobUrl(fallbackBlobUrl);
+        }
+      })
+      .catch((err) => {
+        console.warn("Gapless Web Audio decode failed, falling back:", err);
+        if (!this.stopped && gen === this.playbackGeneration && fallbackBlobUrl) {
+          this.enqueueBlobUrl(fallbackBlobUrl);
+        }
+      })
+      .finally(() => {
+        this.pendingDecodes = Math.max(0, this.pendingDecodes - 1);
+        this.checkQueueIdle();
+      });
+  }
+
+  /**
+   * Enqueue a Float32 PCM waveform directly into Web Audio for zero-gap streaming playback
+   * without any WAV encode/decode overhead.
+   */
+  public enqueueWaveform(waveform: Float32Array, sampleRate = 24000, fallbackBlobUrl?: string): void {
+    this.stopped = false;
+    const gen = this.playbackGeneration;
+    this.pendingDecodes += 1;
+
+    this.decodeChain = this.decodeChain
+      .then(async () => {
+        if (this.stopped || gen !== this.playbackGeneration) return;
+        const ctx = await this.ensureRunningAudioContext();
+        if (this.stopped || gen !== this.playbackGeneration) return;
+        if (ctx) {
+          const buffer = ctx.createBuffer(1, waveform.length, sampleRate);
+          buffer.getChannelData(0).set(waveform);
+          this.scheduleAudioBuffer(ctx, buffer);
+          return;
+        }
+        const url = fallbackBlobUrl || URL.createObjectURL(encodeWavFromFloat32(waveform, sampleRate));
+        this.enqueueBlobUrl(url, waveform, sampleRate);
+      })
+      .catch((err) => {
+        console.warn("Gapless waveform schedule failed, falling back:", err);
+        if (!this.stopped && gen === this.playbackGeneration) {
+          const url = fallbackBlobUrl || URL.createObjectURL(encodeWavFromFloat32(waveform, sampleRate));
+          this.enqueueBlobUrl(url, waveform, sampleRate);
+        }
+      })
+      .finally(() => {
+        this.pendingDecodes = Math.max(0, this.pendingDecodes - 1);
+        this.checkQueueIdle();
+      });
+  }
+
+  public setPlaybackRate(rate: number): void {
+    this.playbackRate = Math.max(0.65, Math.min(1.5, Number(rate) || 1.0));
+    for (const el of [this.audioEl, this.nextAudioEl]) {
+      if (el) {
+        el.defaultPlaybackRate = this.playbackRate;
+        el.playbackRate = this.playbackRate;
+      }
+    }
+  }
+
+  /**
+   * Enqueue a 24 kHz Float32 PCM chunk as a WAV Blob on the unlocked HTMLAudioElement Media
+   * playback queue — produces the EXACT same full OS Media loudness and crisp speed as Replay!
+   */
+  public enqueueMediaWaveform(waveform: Float32Array, sampleRate = 24000): void {
+    this.stopped = false;
+    const wavBlob = encodeWavFromFloat32(waveform, sampleRate);
+    const url = URL.createObjectURL(wavBlob);
+    this.playQueue.push({ url, revokeAfter: true, fallbackPcm: waveform, sr: sampleRate });
     if (!this.isPlayingQueue) {
       void this.drainQueue();
+    } else {
+      // Preload next chunk immediately into standby HTMLAudioElement for gapless handoff
+      this.preloadNextQueued();
+    }
+  }
+
+  /** Enqueue a WAV Blob URL for FIFO playback (HTMLAudioElement Media pipeline). */
+  public enqueueBlobUrl(url: string, fallbackPcm?: Float32Array, sr = 24000): void {
+    this.stopped = false;
+    this.playQueue.push({ url, revokeAfter: false, fallbackPcm, sr });
+    if (!this.isPlayingQueue) {
+      void this.drainQueue();
+    } else {
+      this.preloadNextQueued();
     }
   }
 
   /** Resolves once all currently queued audio chunks finish playing (or playback is stopped). */
   public waitForQueueIdle(): Promise<void> {
-    if (!this.isPlayingQueue && this.playQueue.length === 0) {
+    if (!this.isPlaying && this.playQueue.length === 0) {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
       this.queueIdleResolvers.push(resolve);
     });
+  }
+
+  private checkQueueIdle(): void {
+    if (!this.isPlaying && this.playQueue.length === 0) {
+      this.nextScheduleTime = 0;
+      this.notifyQueueIdle();
+    }
   }
 
   private notifyQueueIdle(): void {
@@ -202,27 +412,50 @@ export class MmsTamilBrowserTts {
     try {
       while (!this.stopped && this.playQueue.length > 0) {
         const item = this.playQueue.shift()!;
-        await this.playSingleBlobUrl(item.url, item.fallbackPcm, item.sr ?? 16000);
+        try {
+          await this.playSingleBlobUrl(item.url, item.fallbackPcm, item.sr ?? 24000);
+        } finally {
+          if (item.revokeAfter) {
+            URL.revokeObjectURL(item.url);
+          }
+        }
       }
     } finally {
       this.isPlayingQueue = false;
-      this.notifyQueueIdle();
+      this.checkQueueIdle();
     }
   }
 
   private async playSingleBlobUrl(
     wavBlobUrl: string,
     fallbackWaveform?: Float32Array,
-    sampleRate = 16000
+    sampleRate = 24000
   ): Promise<void> {
     if (this.stopped) return;
 
-    // Prefer Web Audio API when AudioContext is running (zero latency & reliable on desktop + mobile),
-    // falling back to persistent unlocked HTMLAudioElement when needed.
-    if (this.audioEl && this.audioUnlocked) {
+    // Always prefer HTMLAudioElement (identical OS Media pipeline & full loudness as Replay!)
+    // Use preloaded standby element when available to eliminate chunk-swap decode pauses.
+    let usingPreloaded = false;
+    if (this.nextAudioEl && this.preloadedUrl === wavBlobUrl) {
+      const prevActive = this.audioEl;
+      this.audioEl = this.nextAudioEl;
+      this.nextAudioEl = prevActive;
+      this.preloadedUrl = null;
+      usingPreloaded = true;
+    } else if (!this.audioEl) {
+      this.audioEl = this.createMediaElement();
+    }
+
+    // Immediately preload the following chunk (if already queued) while this chunk plays
+    this.preloadNextQueued();
+
+    if (this.audioEl) {
       const el = this.audioEl;
       el.muted = false;
       el.volume = 1.0;
+      el.defaultPlaybackRate = this.playbackRate;
+      el.playbackRate = this.playbackRate;
+      (el as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true;
       try {
         await new Promise<void>((resolve, reject) => {
           if (this.stopped) {
@@ -243,8 +476,12 @@ export class MmsTamilBrowserTts {
             if (this.activeResolve === finish) this.activeResolve = null;
             reject(new Error("HTMLAudioElement error"));
           };
-          el.src = wavBlobUrl;
+          if (!usingPreloaded) {
+            el.src = wavBlobUrl;
+          }
           el.currentTime = 0;
+          el.defaultPlaybackRate = this.playbackRate;
+          el.playbackRate = this.playbackRate;
           const p = el.play();
           if (p) {
             p.catch((err) => {
@@ -255,6 +492,7 @@ export class MmsTamilBrowserTts {
             });
           }
         });
+        this.audioUnlocked = true;
         return;
       } catch (err) {
         if (this.stopped) return;
@@ -354,7 +592,22 @@ export class MmsTamilBrowserTts {
 
   public stopPlayback(): void {
     this.stopped = true;
-    this.playQueue = [];
+    this.playbackGeneration += 1;
+    this.nextScheduleTime = 0;
+    const dropped = this.playQueue.splice(0);
+    for (const item of dropped) {
+      if (item.revokeAfter) URL.revokeObjectURL(item.url);
+    }
+    for (const src of this.scheduledSources) {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // already ended
+      }
+    }
+    this.scheduledSources.clear();
     if (this.activeSource) {
       try {
         this.activeSource.stop();
@@ -364,14 +617,17 @@ export class MmsTamilBrowserTts {
       }
       this.activeSource = null;
     }
-    if (this.audioEl) {
-      try {
-        this.audioEl.pause();
-        this.audioEl.currentTime = 0;
-        this.audioEl.onended = null;
-        this.audioEl.onerror = null;
-      } catch {
-        // ignore
+    this.preloadedUrl = null;
+    for (const el of [this.audioEl, this.nextAudioEl]) {
+      if (el) {
+        try {
+          el.pause();
+          el.currentTime = 0;
+          el.onended = null;
+          el.onerror = null;
+        } catch {
+          // ignore
+        }
       }
     }
     if (this.activeResolve) {

@@ -1,12 +1,14 @@
 import React from "react";
 import { Activity } from "lucide-react";
 import type { MemorySnapshot, TimingMetrics } from "../types/conversation";
+import type { WebRtcStatusSnapshot } from "../services/webrtcClient";
 
 interface DiagnosticsPanelProps {
   metrics: TimingMetrics | null;
   memory?: MemorySnapshot;
   vadProvider: "wasm" | "webgpu";
   wsConnected: boolean;
+  webrtcStatus?: WebRtcStatusSnapshot;
 }
 
 export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
@@ -14,6 +16,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
   memory,
   vadProvider,
   wsConnected,
+  webrtcStatus,
 }) => {
   return (
     <div className="diagnostics-panel">
@@ -39,7 +42,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <span className="diag-v">{metrics?.llmCompletionMs !== undefined ? `${metrics.llmCompletionMs} ms` : "—"}</span>
         </div>
         <div className="diag-item">
-          <span className="diag-k">TTS (Rasa-13)</span>
+          <span className="diag-k">TTS (Pocket INT4)</span>
           <span className="diag-v">{metrics?.ttsGenerationMs !== undefined ? `${metrics.ttsGenerationMs} ms` : "—"}</span>
         </div>
         <div className="diag-item">
@@ -51,9 +54,10 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <span className="diag-v">{memory ? `${memory.process_rss_mb} MB` : "—"}</span>
         </div>
         <div className="diag-item">
-          <span className="diag-k">Runtime</span>
+          <span className="diag-k">Transport</span>
           <span className="diag-v">
-            {vadProvider.toUpperCase()} · WS {wsConnected ? "ON" : "OFF"}
+            {vadProvider.toUpperCase()} · WebRTC {wsConnected ? "ON" : webrtcStatus?.phase?.toUpperCase() || "OFF"}
+            {webrtcStatus?.iceState ? ` (${webrtcStatus.iceState})` : ""}
           </span>
         </div>
       </div>

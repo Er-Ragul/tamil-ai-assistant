@@ -65,6 +65,7 @@ export interface ChatMessage {
   audioUrl?: string;
   metrics?: TimingMetrics;
   streaming?: boolean;
+  clarification?: boolean;
 }
 
 export interface AppSettings {
@@ -78,7 +79,10 @@ export interface AppSettings {
   llmTemperature: number; // 0.1 - 1.2
   executionProvider: "wasm" | "webgpu";
   ttsExecutionMode: "browser-onnx" | "backend-onnx";
-  ttsEmotionId: number; // 4=CONV, 0=ALEXA, 8=HAPPY, 3=BOOK, 10=NEWS
+  ttsSpeakerId: number; // 0 = Geetha (Pocket TTS Tamil Female INT4)
+  ttsEmotionId: number; // Pocket TTS LSD flow steps: 1=Fast, 2=Balanced (default), 4=High Quality
+  ttsLengthScale: number; // 0.80 - 1.45 (1.00 = normal speed)
+  ttsVolumeBoost: number; // 1.0 - 3.0 (1.8 = 180% default WebRTC/WebAudio boost)
   lowMemoryMode: boolean;
   showDiagnostics: boolean;
 }
@@ -90,11 +94,14 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   noiseGateEnabled: true,
   highPassFilterEnabled: true,
   voicePlaybackEnabled: true,
-  llmMaxTokens: 160,
-  llmTemperature: 0.6,
+  llmMaxTokens: 140,
+  llmTemperature: 0.3,
   executionProvider: "wasm",
   ttsExecutionMode: "backend-onnx",
-  ttsEmotionId: 4,
+  ttsSpeakerId: 0,
+  ttsEmotionId: 2,
+  ttsLengthScale: 1.0,
+  ttsVolumeBoost: 1.8,
   lowMemoryMode: false,
   showDiagnostics: false,
 };

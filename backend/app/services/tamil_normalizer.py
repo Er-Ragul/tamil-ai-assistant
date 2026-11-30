@@ -45,6 +45,19 @@ _ONES = {
     19: "பத்தொன்பது",
 }
 
+_ENGLISH_DIGITS_TAMIL = {
+    "0": "ஜீரோ",
+    "1": "ஒன்",
+    "2": "டூ",
+    "3": "த்ரீ",
+    "4": "போர்",
+    "5": "பைவ்",
+    "6": "சிக்ஸ்",
+    "7": "செவன்",
+    "8": "எய்ட்",
+    "9": "நைன்",
+}
+
 _TENS = {
     20: "இருபது",
     30: "முப்பது",
@@ -234,8 +247,38 @@ _LOANWORD_DICT: Dict[str, str] = {
     "class": "கிளாஸ்",
     "hospital": "ஹாஸ்பிடல்",
     "doctor": "டாக்டர்",
+    "appointment": "அப்பாயிண்ட்மென்ட்",
+    "booking": "புக்கிங்",
+    "book": "புக்",
+    "confirm": "கன்பார்ம்",
+    "confirmed": "கன்பார்ம்",
+    "correct": "கரெக்ட்",
+    "verify": "வெரிபை",
+    "details": "டீடெயில்ஸ்",
+    "patient": "பேஷண்ட்",
+    "checkup": "செக்கப்",
+    "emergency": "எமர்ஜென்சி",
+    "ambulance": "ஆம்புலன்ஸ்",
+    "fever": "பீவர்",
+    "headache": "ஹெடேக்",
+    "cold": "கோல்ட்",
+    "cough": "காப்",
+    "pain": "பெயின்",
+    "stomach": "ஸ்டமக்",
     "medicine": "மெடிசின்",
     "health": "ஹெல்த்",
+    "number": "நம்பர்",
+    "contact": "காண்டாக்ட்",
+    "zero": "ஜீரோ",
+    "one": "ஒன்",
+    "two": "டூ",
+    "three": "த்ரீ",
+    "four": "போர்",
+    "five": "பைவ்",
+    "six": "சிக்ஸ்",
+    "seven": "செவன்",
+    "eight": "எய்ட்",
+    "nine": "நைன்",
     "morning": "மார்னிங்",
     "afternoon": "ஆப்டர்நூன்",
     "evening": "ஈவினிங்",
@@ -391,6 +434,13 @@ def _replace_number_match(match: re.Match[str]) -> str:
         return f"{left} புள்ளி {right}".strip()
     if token.isdigit():
         val = int(token)
+        # Phone-length digit strings (7+ digits) pronounce naturally in English-style Tanglish digits
+        # with a natural breath comma after the first 5 digits for 10-digit Indian mobile numbers.
+        if len(token) >= 7:
+            spoken = [_ENGLISH_DIGITS_TAMIL[d] for d in token]
+            if len(spoken) == 10:
+                return f"{' '.join(spoken[:5])}, {' '.join(spoken[5:])}"
+            return " ".join(spoken)
         if (len(token) > 1 and token.startswith("0")) or len(token) > 5:
             return " ".join(_ONES[int(d)] for d in token)
         return number_to_tamil(val)
@@ -425,12 +475,16 @@ def normalize_tamil_for_mms_tts(text: str, allowed_chars: Set[str] | None = None
     return re.sub(r"\s+", " ", filtered).strip()
 
 
-def split_into_prosody_clauses(text: str, max_chars: int = 140) -> List[Tuple[str, float]]:
-    """Split Tamil text into natural speech clauses paired with trailing pause duration (seconds).
+def split_into_prosody_clauses(text: str, max_chars: int = 180) -> List[Tuple[str, float]]:
+    """Split Tamil text into natural speech sentences paired with trailing pause duration (seconds).
+
+    Preserves internal commas and terminal punctuation (. ! ?) inside each sentence so VITS Rasa-13
+    natively produces breathing pauses at commas and authentic rising/falling pitch contours.
 
     Returns list of (clause_text, pause_after_s):
-      - Sentence endings (. ! ? । newline) -> 0.22s natural pause
-      - Comma / semicolon clauses -> 0.13s breath pause (only when clause is >= 14 chars)
+      - Statement endings (. । newline) -> 0.38s natural breath pause
+      - Question / exclamation endings (? !) -> 0.36s natural pause
+      - Long-sentence comma splits (> max_chars) -> 0.22s breath pause
     """
     if not text or not text.strip():
         return []
@@ -439,17 +493,23 @@ def split_into_prosody_clauses(text: str, max_chars: int = 140) -> List[Tuple[st
     clauses: List[Tuple[str, float]] = []
 
     for sent in raw_sentences:
-        # Split on commas/semicolons for natural breathing pauses if sentence is moderately long
-        if len(sent) > 42 and ("," in sent or ";" in sent):
+        sent_pause = 0.36 if sent.endswith(("?", "!")) else 0.38
+
+        if len(sent) <= max_chars:
+            clauses.append((sent, sent_pause))
+            continue
+
+        # Only split inside a single sentence when it exceeds max_chars; preserve commas when merging
+        if "," in sent or ";" in sent:
             parts = [p.strip() for p in re.split(r"[,;]+", sent) if p.strip()]
             merged: List[str] = []
             for p in parts:
-                if merged and len(merged[-1]) < 14:
-                    merged[-1] = f"{merged[-1]} {p}"
+                if merged and len(merged[-1]) + len(p) + 2 <= max_chars:
+                    merged[-1] = f"{merged[-1]}, {p}"
                 else:
                     merged.append(p)
             for idx, part in enumerate(merged):
-                pause = 0.22 if idx == len(merged) - 1 else 0.13
+                pause = sent_pause if idx == len(merged) - 1 else 0.22
                 if len(part) <= max_chars:
                     clauses.append((part, pause))
                 else:
@@ -460,12 +520,10 @@ def split_into_prosody_clauses(text: str, max_chars: int = 140) -> List[Tuple[st
                             buf = f"{buf} {w}".strip()
                         else:
                             if buf:
-                                clauses.append((buf, 0.10))
+                                clauses.append((buf, 0.16))
                             buf = w
                     if buf:
                         clauses.append((buf, pause))
-        elif len(sent) <= max_chars:
-            clauses.append((sent, 0.22))
         else:
             words = sent.split()
             buf = ""
@@ -474,13 +532,85 @@ def split_into_prosody_clauses(text: str, max_chars: int = 140) -> List[Tuple[st
                     buf = f"{buf} {w}".strip()
                 else:
                     if buf:
-                        clauses.append((buf, 0.12))
+                        clauses.append((buf, 0.16))
                     buf = w
             if buf:
-                clauses.append((buf, 0.22))
+                clauses.append((buf, sent_pause))
 
     return clauses
 
 
 def split_into_tts_chunks(text: str, max_chars: int = 160) -> List[str]:
     return [c for c, _ in split_into_prosody_clauses(text, max_chars=max_chars)]
+
+
+_STREAM_SENTENCE_SPLIT_RE = re.compile(r"([.!?।]+\s+|\n+)")
+_STREAM_CLAUSE_SPLIT_RE = re.compile(r"([,;]+\s+)")
+_STREAM_WORD_RE = re.compile(r"\S+")
+
+
+def extract_ready_streaming_phrases(
+    buffer: str,
+    *,
+    is_first: bool = False,
+    first_chunk_words: int = 3,
+    next_chunk_words: int = 6,
+    max_clause_chars: int = 80,
+) -> Tuple[List[str], str]:
+    """Pop real-time spoken Tamil phrases from a streaming LLM text buffer.
+
+    - For the very first chunk (`is_first=True`), flushes as soon as 2–3 complete words
+      (or early punctuation) are generated so TTS begins almost immediately.
+    - For subsequent chunks, prefers natural punctuation boundaries (., ?, !, ,) and
+      flushes every ~6 complete words if no punctuation arrives, never splitting a word mid-syllable.
+    """
+    ready: List[str] = []
+    remaining = buffer
+    first_pending = is_first
+
+    while remaining:
+        m_sent = _STREAM_SENTENCE_SPLIT_RE.search(remaining)
+        if m_sent:
+            candidate = remaining[: m_sent.end()].strip()
+            rest = remaining[m_sent.end() :]
+            if candidate and _STREAM_WORD_RE.search(candidate):
+                ready.append(candidate)
+                remaining = rest
+                first_pending = False
+                continue
+
+        m_clause = _STREAM_CLAUSE_SPLIT_RE.search(remaining)
+        if m_clause:
+            candidate = remaining[: m_clause.end()].strip()
+            if len(_STREAM_WORD_RE.findall(candidate)) >= 2:
+                ready.append(candidate)
+                remaining = remaining[m_clause.end() :]
+                first_pending = False
+                continue
+
+        word_matches = list(_STREAM_WORD_RE.finditer(remaining))
+        ends_with_space = remaining[-1].isspace()
+        complete_count = len(word_matches) if ends_with_space else max(0, len(word_matches) - 1)
+        target_words = first_chunk_words if first_pending else next_chunk_words
+
+        if complete_count >= target_words:
+            split_end = word_matches[target_words - 1].end()
+            candidate = remaining[:split_end].strip()
+            if candidate:
+                ready.append(candidate)
+                remaining = remaining[split_end:].lstrip()
+                first_pending = False
+                continue
+
+        if len(remaining) >= max_clause_chars and complete_count >= 2:
+            split_end = word_matches[complete_count - 1].end()
+            candidate = remaining[:split_end].strip()
+            if candidate:
+                ready.append(candidate)
+                remaining = remaining[split_end:].lstrip()
+                first_pending = False
+                continue
+
+        break
+
+    return ready, remaining

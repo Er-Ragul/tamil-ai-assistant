@@ -31,6 +31,19 @@ const ONES: Record<number, string> = {
   19: "பத்தொன்பது",
 };
 
+const ENGLISH_DIGITS_TAMIL: Record<string, string> = {
+  "0": "ஜீரோ",
+  "1": "ஒன்",
+  "2": "டூ",
+  "3": "த்ரீ",
+  "4": "போர்",
+  "5": "பைவ்",
+  "6": "சிக்ஸ்",
+  "7": "செவன்",
+  "8": "எய்ட்",
+  "9": "நைன்",
+};
+
 const TENS: Record<number, string> = {
   20: "இருபது",
   30: "முப்பது",
@@ -150,6 +163,28 @@ const TECH_WORDS: Record<string, string> = {
   college: "காலேஜ்",
   hospital: "ஹாஸ்பிடல்",
   doctor: "டாக்டர்",
+  appointment: "அப்பாயிண்ட்மென்ட்",
+  booking: "புக்கிங்",
+  confirm: "கன்பார்ம்",
+  correct: "கரெக்ட்",
+  verify: "வெரிபை",
+  details: "டீடெயில்ஸ்",
+  patient: "பேஷண்ட்",
+  checkup: "செக்கப்",
+  fever: "பீவர்",
+  headache: "ஹெடேக்",
+  pain: "பெயின்",
+  number: "நம்பர்",
+  zero: "ஜீரோ",
+  one: "ஒன்",
+  two: "டூ",
+  three: "த்ரீ",
+  four: "போர்",
+  five: "பைவ்",
+  six: "சிக்ஸ்",
+  seven: "செவன்",
+  eight: "எய்ட்",
+  nine: "நைன்",
   morning: "மார்னிங்",
   evening: "ஈவினிங்",
   night: "நைட்",
@@ -282,6 +317,13 @@ export function normalizeTamilForMmsTts(
         .join(" ");
       return `${left} புள்ளி ${right}`.trim();
     }
+    if (token.length >= 7) {
+      const spoken = Array.from(token).map((d) => ENGLISH_DIGITS_TAMIL[d] ?? ONES[Number(d)]);
+      if (spoken.length === 10) {
+        return `${spoken.slice(0, 5).join(" ")}, ${spoken.slice(5).join(" ")}`;
+      }
+      return spoken.join(" ");
+    }
     if ((token.length > 1 && token.startsWith("0")) || token.length > 5) {
       return Array.from(token)
         .map((d) => ONES[Number(d)])
@@ -291,13 +333,34 @@ export function normalizeTamilForMmsTts(
   });
 
   s = s.replace(/[A-Za-z]+(?:-[A-Za-z]+)*/g, (w) => transliterateLatinWord(w));
-  s = s.replace(/[.,!?;:()[\]{}"'“”‘’/\\|—–\-…।]+/g, " ");
+
+  const supportsProsodyPunct =
+    allowedChars.has(",") || allowedChars.has(".") || allowedChars.has("?") || allowedChars.has("!");
+
+  if (supportsProsodyPunct) {
+    s = s.replace(/\.{2,}|…+/g, ".");
+    s = s.replace(/।/g, ".");
+    s = s.replace(/[;:—–]+/g, ", ");
+    s = s.replace(/[()[\]{}"'“”‘’/\\|\-]+/g, " ");
+    s = s.replace(/([,.!?])\1+/g, "$1");
+    s = s.replace(/\s*([,.!?])\s*/g, "$1 ");
+  } else {
+    s = s.replace(/[.,!?;:()[\]{}"'“”‘’/\\|—–\-…।]+/g, " ");
+  }
 
   let filtered = "";
   for (const ch of s) {
     if (allowedChars.has(ch)) filtered += ch;
   }
-  return filtered.replace(/\s+/g, " ").trim();
+  const cleaned = filtered
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[ ,.!?]+/, "")
+    .replace(/[ ,]+$/, "");
+  if (supportsProsodyPunct && !/[\u0B80-\u0BFF]/.test(cleaned)) {
+    return "";
+  }
+  return cleaned;
 }
 
 export function splitIntoTtsChunks(text: string, maxChars = 180): string[] {
@@ -325,4 +388,83 @@ export function splitIntoTtsChunks(text: string, maxChars = 180): string[] {
     }
   }
   return chunks;
+}
+
+const STREAM_SENTENCE_RE = /([.!?।]+\s+|\n+)/;
+const STREAM_CLAUSE_RE = /([,;]+\s+)/;
+
+/**
+ * Extract real-time spoken Tamil phrases from a streaming LLM delta buffer.
+ * Flushes after 2–3 complete words on the first chunk for instant audio start,
+ * then prefers natural punctuation boundaries or ~6 complete words afterwards.
+ */
+export function extractReadyStreamingPhrases(
+  buffer: string,
+  isFirst = false,
+  firstChunkWords = 3,
+  nextChunkWords = 6,
+  maxClauseChars = 80
+): { ready: string[]; remaining: string } {
+  const ready: string[] = [];
+  let remaining = buffer;
+  let firstPending = isFirst;
+
+  while (remaining.length > 0) {
+    const sentMatch = STREAM_SENTENCE_RE.exec(remaining);
+    if (sentMatch) {
+      const end = sentMatch.index + sentMatch[0].length;
+      const candidate = remaining.slice(0, end).trim();
+      if (candidate && /\S/.test(candidate)) {
+        ready.push(candidate);
+        remaining = remaining.slice(end);
+        firstPending = false;
+        continue;
+      }
+    }
+
+    const clauseMatch = STREAM_CLAUSE_RE.exec(remaining);
+    if (clauseMatch) {
+      const end = clauseMatch.index + clauseMatch[0].length;
+      const candidate = remaining.slice(0, end).trim();
+      if (candidate.split(/\s+/).filter(Boolean).length >= 2) {
+        ready.push(candidate);
+        remaining = remaining.slice(end);
+        firstPending = false;
+        continue;
+      }
+    }
+
+    const wordMatches = Array.from(remaining.matchAll(/\S+/g));
+    const endsWithSpace = /\s$/.test(remaining);
+    const completeCount = endsWithSpace ? wordMatches.length : Math.max(0, wordMatches.length - 1);
+    const targetWords = firstPending ? firstChunkWords : nextChunkWords;
+
+    if (completeCount >= targetWords) {
+      const m = wordMatches[targetWords - 1];
+      const splitEnd = (m.index ?? 0) + m[0].length;
+      const candidate = remaining.slice(0, splitEnd).trim();
+      if (candidate) {
+        ready.push(candidate);
+        remaining = remaining.slice(splitEnd).trimStart();
+        firstPending = false;
+        continue;
+      }
+    }
+
+    if (remaining.length >= maxClauseChars && completeCount >= 2) {
+      const m = wordMatches[completeCount - 1];
+      const splitEnd = (m.index ?? 0) + m[0].length;
+      const candidate = remaining.slice(0, splitEnd).trim();
+      if (candidate) {
+        ready.push(candidate);
+        remaining = remaining.slice(splitEnd).trimStart();
+        firstPending = false;
+        continue;
+      }
+    }
+
+    break;
+  }
+
+  return { ready, remaining };
 }

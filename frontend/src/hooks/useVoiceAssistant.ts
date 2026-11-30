@@ -1,13 +1,16 @@
 /**
- * Core React hook orchestrating the entire local Tamil Voice AI pipeline:
- * Mic -> Web Audio API -> Silero VAD (ONNX Runtime Web) -> WS /ws/conversation
+ * Core React hook orchestrating the local Tamil Voice AI pipeline over WebRTC:
+ * Mic -> WebRTC live Opus RTP audio track + Silero VAD (ONNX Runtime Web)
+ * -> WebRTC DataChannel ("events") + Signaling (/ws/webrtc/signal & /api/webrtc/*)
  * -> AI4Bharat IndicConformer INT8 -> llama.cpp Gemma 4 E2B (streaming)
- * -> MMS-TTS Tamil ONNX (browser ONNX Runtime Web or local backend ONNX) -> Web Audio playback.
+ * -> 2–3 word streaming Rasa-13 TTS -> live 48 kHz WebRTC RTP/Opus voice playback
+ *    (or optional in-browser ONNX Runtime Web Worker playback).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { encodeWavFromFloat32, MicrophoneCapture } from "../audio/audioCapture";
 import { SileroVadEngine, type VadSegmentEvent } from "../audio/sileroVad";
+import { extractReadyStreamingPhrases } from "../audio/tamilNormalizer";
 import { MmsTamilBrowserTts } from "../audio/ttsEngine";
 import {
   fetchModelsStatus,
@@ -16,7 +19,11 @@ import {
   unloadAllBackendModels,
   updateLowMemoryMode,
 } from "../services/apiClient";
-import { ConversationWsClient, type WsIncomingEvent } from "../services/wsClient";
+import {
+  WebRTCVoiceClient,
+  type WebRtcIncomingEvent,
+  type WebRtcStatusSnapshot,
+} from "../services/webrtcClient";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
@@ -26,20 +33,47 @@ import {
   type TimingMetrics,
 } from "../types/conversation";
 
-const STORAGE_KEY_SETTINGS = "tamil_voice_ai_settings_v4";
+const STORAGE_KEY_SETTINGS = "tamil_voice_ai_settings_v8";
+const LEGACY_STORAGE_KEYS = [
+  "tamil_voice_ai_settings_v7",
+  "tamil_voice_ai_settings_v6",
+  "tamil_voice_ai_settings_v5",
+  "tamil_voice_ai_settings_v4",
+];
 
 function loadSavedSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
-    if (!raw) return DEFAULT_APP_SETTINGS;
-    return { ...DEFAULT_APP_SETTINGS, ...JSON.parse(raw) };
+    if (raw) {
+      return { ...DEFAULT_APP_SETTINGS, ...JSON.parse(raw) };
+    }
+    for (const legacyKey of LEGACY_STORAGE_KEYS) {
+      const legacy = localStorage.getItem(legacyKey);
+      if (legacy) {
+        const parsed = JSON.parse(legacy) as Partial<AppSettings>;
+        const migrated: AppSettings = {
+          ...DEFAULT_APP_SETTINGS,
+          ...parsed,
+          ttsSpeakerId: DEFAULT_APP_SETTINGS.ttsSpeakerId,
+          ttsEmotionId: DEFAULT_APP_SETTINGS.ttsEmotionId,
+          ttsExecutionMode: DEFAULT_APP_SETTINGS.ttsExecutionMode,
+          llmTemperature: DEFAULT_APP_SETTINGS.llmTemperature,
+          llmMaxTokens: DEFAULT_APP_SETTINGS.llmMaxTokens,
+          ttsLengthScale: DEFAULT_APP_SETTINGS.ttsLengthScale,
+          ttsVolumeBoost: DEFAULT_APP_SETTINGS.ttsVolumeBoost,
+        };
+        localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(migrated));
+        return migrated;
+      }
+    }
+    return DEFAULT_APP_SETTINGS;
   } catch {
     return DEFAULT_APP_SETTINGS;
   }
 }
 
-/** Merge multiple 16kHz PCM16 WAV byte buffers (44-byte RIFF headers) into one seamless WAV Blob. */
-function mergeWavBuffers(buffers: ArrayBuffer[], sampleRate = 16000): Blob {
+/** Merge multiple PCM16 WAV byte buffers (44-byte RIFF headers) into one seamless WAV Blob. */
+function mergeWavBuffers(buffers: ArrayBuffer[], sampleRate = 24000): Blob {
   let totalDataBytes = 0;
   const pcmSlices: Uint8Array[] = [];
   for (const buf of buffers) {
@@ -87,21 +121,22 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
-function base64ToArrayBuffer(b64: string): ArrayBuffer {
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes.buffer;
-}
+const INITIAL_WEBRTC_STATUS: WebRtcStatusSnapshot = {
+  connected: false,
+  phase: "disconnected",
+  peerId: null,
+  iceState: "new",
+  dataChannelState: "closed",
+  hasRemoteAudio: false,
+  hasMicTrack: false,
+};
 
 export function useVoiceAssistant() {
   const [state, setState] = useState<ConversationState>("IDLE");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [settings, setSettings] = useState<AppSettings>(loadSavedSettings);
   const [modelsStatus, setModelsStatus] = useState<ModelsStatusResponse | null>(null);
-  const [wsConnected, setWsConnected] = useState(false);
+  const [webrtcStatus, setWebrtcStatus] = useState<WebRtcStatusSnapshot>(INITIAL_WEBRTC_STATUS);
   const [isMicActive, setIsMicActive] = useState(false);
   const [vadProb, setVadProb] = useState(0);
   const [vadSpeaking, setVadSpeaking] = useState(false);
@@ -117,7 +152,7 @@ export function useVoiceAssistant() {
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const wsRef = useRef<ConversationWsClient | null>(null);
+  const webrtcRef = useRef<WebRTCVoiceClient | null>(null);
   const micRef = useRef<MicrophoneCapture | null>(null);
   const vadRef = useRef<SileroVadEngine | null>(null);
   const ttsRef = useRef<MmsTamilBrowserTts | null>(null);
@@ -126,10 +161,49 @@ export function useVoiceAssistant() {
   const turnStartPerfRef = useRef<number>(0);
   const turnVadMsRef = useRef<number | undefined>(undefined);
   const vadResumeAfterRef = useRef<number>(0);
+  const waitingDrainTurnRef = useRef<string | null>(null);
+  const drainedTurnsRef = useRef<Set<string>>(new Set());
+  const drainFallbackTimerRef = useRef<number | null>(null);
   const turnChunkBuffersRef = useRef<ArrayBuffer[]>([]);
-  const turnChunkSampleRateRef = useRef<number>(24000);
   const turnChunkTempUrlsRef = useRef<string[]>([]);
   const audioObjectUrlsRef = useRef<string[]>([]);
+
+  // Real-time 2–3 word streaming state for optional browser-onnx mode
+  const browserStreamBufRef = useRef<string>("");
+  const browserStreamFirstPendingRef = useRef<boolean>(true);
+  const browserStreamPrevMidSentenceRef = useRef<boolean>(false);
+  const browserStreamChainRef = useRef<Promise<void>>(Promise.resolve());
+  const browserStreamGenMsRef = useRef<number>(0);
+  const browserStreamPcmChunksRef = useRef<Float32Array[]>([]);
+  const browserStreamHasChunksRef = useRef<boolean>(false);
+
+  const clearDrainTimer = useCallback(() => {
+    if (drainFallbackTimerRef.current !== null) {
+      window.clearTimeout(drainFallbackTimerRef.current);
+      drainFallbackTimerRef.current = null;
+    }
+  }, []);
+
+  const finishSpeakingTurn = useCallback(
+    (turnId: string) => {
+      clearDrainTimer();
+      if (waitingDrainTurnRef.current === turnId) {
+        waitingDrainTurnRef.current = null;
+      }
+      vadRef.current?.setBargeInMode(false);
+      // Do not wipe VAD if user already started speaking right as AI finished!
+      if (!vadRef.current?.isInSpeech) {
+        vadResumeAfterRef.current = Date.now() + 150;
+      }
+      if (activeTurnIdRef.current === turnId) {
+        activeTurnIdRef.current = null;
+        const nextState: ConversationState = micRef.current ? "LISTENING" : "IDLE";
+        stateRef.current = nextState;
+        setState(nextState);
+      }
+    },
+    [clearDrainTimer]
+  );
 
   const refreshModels = useCallback(async () => {
     try {
@@ -142,60 +216,218 @@ export function useVoiceAssistant() {
     }
   }, []);
 
-  const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    setSettings((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(next));
-      } catch {
-        // ignore storage quota
+  const updateSettings = useCallback(
+    (patch: Partial<AppSettings>) => {
+      setSettings((prev) => {
+        const next = { ...prev, ...patch };
+        try {
+          localStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(next));
+        } catch {
+          // ignore storage quota
+        }
+        if (patch.lowMemoryMode !== undefined) {
+          void updateLowMemoryMode(patch.lowMemoryMode)
+            .then(() => refreshModels())
+            .catch(() => {});
+          if (patch.lowMemoryMode && ttsRef.current) {
+            void ttsRef.current.unload();
+            setBrowserTtsStatus("idle");
+          }
+        }
+        if (patch.voicePlaybackEnabled !== undefined || patch.ttsExecutionMode !== undefined) {
+          const muteRemote = !next.voicePlaybackEnabled || next.ttsExecutionMode !== "backend-onnx";
+          webrtcRef.current?.setRemoteAudioMuted(muteRemote);
+        }
+        if (patch.ttsVolumeBoost !== undefined) {
+          webrtcRef.current?.setPlaybackGain(next.ttsVolumeBoost);
+          ttsRef.current?.setPlaybackGain(next.ttsVolumeBoost);
+        }
+        if (patch.ttsLengthScale !== undefined) {
+          ttsRef.current?.setPlaybackRate(1.0 / next.ttsLengthScale);
+        }
+        if (vadRef.current) {
+          vadRef.current.updateConfig({
+            speechThreshold: next.vadThreshold,
+            minSpeechDurationMs: next.minSpeechDurationMs,
+            silenceDurationMs: next.silenceDurationMs,
+          });
+        }
+        if (micRef.current) {
+          micRef.current.updatePreprocessing({
+            highPassFilterEnabled: next.highPassFilterEnabled,
+            noiseGateEnabled: next.noiseGateEnabled,
+          });
+        }
+        return next;
+      });
+    },
+    [refreshModels]
+  );
+
+  const resetBrowserStreamState = useCallback(() => {
+    browserStreamBufRef.current = "";
+    browserStreamFirstPendingRef.current = true;
+    browserStreamPrevMidSentenceRef.current = false;
+    browserStreamGenMsRef.current = 0;
+    browserStreamPcmChunksRef.current = [];
+    browserStreamHasChunksRef.current = false;
+  }, []);
+
+  const enqueueBrowserStreamPhrase = useCallback((turnId: string, phrase: string) => {
+    const cleaned = phrase.replace(/\*\*|__|`/g, "").trim();
+    if (!cleaned) return;
+    browserStreamHasChunksRef.current = true;
+    browserStreamChainRef.current = browserStreamChainRef.current.then(async () => {
+      if (activeTurnIdRef.current !== turnId || !settingsRef.current.voicePlaybackEnabled) return;
+      if (!ttsRef.current) {
+        ttsRef.current = new MmsTamilBrowserTts("/models/pocket-tts-tamil-onnx-int4");
       }
-      if (patch.lowMemoryMode !== undefined) {
-        void updateLowMemoryMode(patch.lowMemoryMode).then(() => refreshModels()).catch(() => {});
-        if (patch.lowMemoryMode && ttsRef.current) {
-          void ttsRef.current.unload();
-          setBrowserTtsStatus("idle");
+      try {
+        setBrowserTtsStatus(ttsRef.current.isLoaded ? "ready" : "loading");
+        const res = await ttsRef.current.synthesize(
+          cleaned,
+          settingsRef.current.executionProvider,
+          settingsRef.current.ttsEmotionId,
+          settingsRef.current.ttsSpeakerId,
+          settingsRef.current.ttsLengthScale,
+          browserStreamPrevMidSentenceRef.current
+        );
+        setBrowserTtsStatus("ready");
+        if (activeTurnIdRef.current !== turnId) {
+          URL.revokeObjectURL(res.wavBlobUrl);
+          return;
+        }
+        browserStreamPrevMidSentenceRef.current = !/[.?!,]$/.test(res.normalizedText);
+        browserStreamGenMsRef.current += res.generationMs;
+        browserStreamPcmChunksRef.current.push(res.waveform);
+        turnChunkTempUrlsRef.current.push(res.wavBlobUrl);
+        stateRef.current = "SPEAKING";
+        setState("SPEAKING");
+        ttsRef.current.enqueueWaveform(res.waveform, res.sampleRate, res.wavBlobUrl);
+      } catch (err) {
+        console.warn("Browser streaming TTS chunk failed, falling back to backend:", err);
+        setBrowserTtsStatus("error");
+        try {
+          const backRes = await synthesizeTtsBackend(
+            cleaned,
+            undefined,
+            settingsRef.current.ttsLengthScale,
+            settingsRef.current.ttsSpeakerId,
+            settingsRef.current.ttsEmotionId
+          );
+          if (activeTurnIdRef.current !== turnId) return;
+          const wavBlobUrl = URL.createObjectURL(new Blob([backRes.arrayBuffer], { type: "audio/wav" }));
+          turnChunkTempUrlsRef.current.push(wavBlobUrl);
+          turnChunkBuffersRef.current.push(backRes.arrayBuffer);
+          browserStreamGenMsRef.current += backRes.generationMs;
+          stateRef.current = "SPEAKING";
+          setState("SPEAKING");
+          ttsRef.current?.enqueueWavBuffer(backRes.arrayBuffer, wavBlobUrl);
+        } catch (fallbackErr) {
+          console.warn("Backend fallback chunk failed:", fallbackErr);
         }
       }
-      if (vadRef.current) {
-        vadRef.current.updateConfig({
-          speechThreshold: next.vadThreshold,
-          minSpeechDurationMs: next.minSpeechDurationMs,
-          silenceDurationMs: next.silenceDurationMs,
-        });
-      }
-      if (micRef.current) {
-        micRef.current.updatePreprocessing({
-          highPassFilterEnabled: next.highPassFilterEnabled,
-          noiseGateEnabled: next.noiseGateEnabled,
-        });
-      }
-      return next;
     });
-  }, [refreshModels]);
+  }, []);
+
+  const finalizeBrowserStreamTurn = useCallback(
+    async (turnId: string, fullText: string, baseMetrics: TimingMetrics) => {
+      if (!settingsRef.current.voicePlaybackEnabled || !fullText.trim()) {
+        finishSpeakingTurn(turnId);
+        return;
+      }
+
+      const tail = browserStreamBufRef.current.trim();
+      browserStreamBufRef.current = "";
+      if (tail) {
+        enqueueBrowserStreamPhrase(turnId, tail);
+      } else if (!browserStreamHasChunksRef.current) {
+        enqueueBrowserStreamPhrase(turnId, fullText);
+      }
+
+      try {
+        await browserStreamChainRef.current;
+        if (activeTurnIdRef.current !== turnId) return;
+
+        let replayUrl: string | undefined;
+        if (browserStreamPcmChunksRef.current.length > 0) {
+          const chunks = browserStreamPcmChunksRef.current;
+          let totalLen = 0;
+          for (const c of chunks) totalLen += c.length;
+          const merged = new Float32Array(totalLen);
+          let off = 0;
+          for (const c of chunks) {
+            merged.set(c, off);
+            off += c.length;
+          }
+          replayUrl = URL.createObjectURL(encodeWavFromFloat32(merged, 24000));
+        } else if (turnChunkBuffersRef.current.length > 0) {
+          replayUrl = URL.createObjectURL(mergeWavBuffers(turnChunkBuffersRef.current, 24000));
+        }
+
+        if (replayUrl) {
+          audioObjectUrlsRef.current.push(replayUrl);
+          while (audioObjectUrlsRef.current.length > 12) {
+            const old = audioObjectUrlsRef.current.shift();
+            if (old) URL.revokeObjectURL(old);
+          }
+        }
+
+        const totalMs = Number((performance.now() - turnStartPerfRef.current).toFixed(2));
+        const finalMetrics: TimingMetrics = {
+          ...baseMetrics,
+          vadDetectionMs: turnVadMsRef.current,
+          ttsGenerationMs: Number(browserStreamGenMsRef.current.toFixed(2)),
+          endToEndMs: totalMs,
+          ttsBackend: "browser-onnx",
+        };
+        setLastMetrics(finalMetrics);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === `assistant-${turnId}`
+              ? { ...m, audioUrl: replayUrl ?? m.audioUrl, metrics: finalMetrics, streaming: false }
+              : m
+          )
+        );
+
+        await ttsRef.current?.waitForQueueIdle();
+        if (settingsRef.current.lowMemoryMode) {
+          await ttsRef.current?.unload();
+          setBrowserTtsStatus("idle");
+        }
+      } finally {
+        turnChunkTempUrlsRef.current.splice(0).forEach((u) => URL.revokeObjectURL(u));
+        turnChunkBuffersRef.current = [];
+        resetBrowserStreamState();
+        finishSpeakingTurn(turnId);
+      }
+    },
+    [enqueueBrowserStreamPhrase, finishSpeakingTurn, resetBrowserStreamState]
+  );
 
   const stopSpeakingAndCancel = useCallback(() => {
     activeTurnIdRef.current = null;
+    waitingDrainTurnRef.current = null;
+    clearDrainTimer();
+    resetBrowserStreamState();
     ttsRef.current?.stopPlayback();
-    wsRef.current?.sendCancel();
+    webrtcRef.current?.sendCancel();
     vadResumeAfterRef.current = Date.now() + 250;
     vadRef.current?.resetState();
     setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
     const nextState: ConversationState = isMicActive ? "LISTENING" : "IDLE";
     stateRef.current = nextState;
     setState(nextState);
-  }, [isMicActive]);
+  }, [clearDrainTimer, isMicActive, resetBrowserStreamState]);
 
   const speakBrowserTts = useCallback(
     async (turnId: string, text: string, baseMetrics: TimingMetrics) => {
       if (!settingsRef.current.voicePlaybackEnabled || !text.trim()) {
-        const nextState: ConversationState = micRef.current ? "LISTENING" : "IDLE";
-        stateRef.current = nextState;
-        setState(nextState);
+        finishSpeakingTurn(turnId);
         return;
       }
       if (!ttsRef.current) {
-        ttsRef.current = new MmsTamilBrowserTts("/models/sherpa-onnx-vits-rasa-13");
+        ttsRef.current = new MmsTamilBrowserTts("/models/pocket-tts-tamil-onnx-int4");
       }
 
       stateRef.current = "SPEAKING";
@@ -206,7 +438,8 @@ export function useVoiceAssistant() {
           text,
           settingsRef.current.executionProvider,
           settingsRef.current.ttsEmotionId,
-          18
+          settingsRef.current.ttsSpeakerId,
+          settingsRef.current.ttsLengthScale
         );
         setBrowserTtsStatus("ready");
 
@@ -216,7 +449,6 @@ export function useVoiceAssistant() {
         }
 
         audioObjectUrlsRef.current.push(res.wavBlobUrl);
-        // Keep at most 12 cached message audio URLs in memory
         while (audioObjectUrlsRef.current.length > 12) {
           const old = audioObjectUrlsRef.current.shift();
           if (old) URL.revokeObjectURL(old);
@@ -239,7 +471,7 @@ export function useVoiceAssistant() {
           )
         );
 
-        ttsRef.current.enqueueBlobUrl(res.wavBlobUrl, res.waveform, res.sampleRate);
+        ttsRef.current.enqueueWaveform(res.waveform, res.sampleRate, res.wavBlobUrl);
         await ttsRef.current.waitForQueueIdle();
 
         if (settingsRef.current.lowMemoryMode) {
@@ -247,12 +479,16 @@ export function useVoiceAssistant() {
           setBrowserTtsStatus("idle");
         }
       } catch (err) {
-        // If browser ONNX Runtime Web fails (e.g., mobile RAM cap on 114 MB model),
-        // seamlessly run the exact same naklitechie/mms-tts-ta-ONNX model on the local backend.
-        console.warn("Browser MMS-TTS ONNX failed, falling back to local backend ONNX:", err);
+        console.warn("Browser TTS ONNX failed, falling back to local backend ONNX:", err);
         setBrowserTtsStatus("error");
         try {
-          const backRes = await synthesizeTtsBackend(text);
+          const backRes = await synthesizeTtsBackend(
+            text,
+            undefined,
+            settingsRef.current.ttsLengthScale,
+            settingsRef.current.ttsSpeakerId,
+            settingsRef.current.ttsEmotionId
+          );
           if (activeTurnIdRef.current !== turnId) return;
           const wavBlobUrl = URL.createObjectURL(new Blob([backRes.arrayBuffer], { type: "audio/wav" }));
           audioObjectUrlsRef.current.push(wavBlobUrl);
@@ -272,50 +508,66 @@ export function useVoiceAssistant() {
                 : m
             )
           );
-          ttsRef.current.enqueueBlobUrl(wavBlobUrl);
+          ttsRef.current.enqueueWavBuffer(backRes.arrayBuffer, wavBlobUrl);
           await ttsRef.current.waitForQueueIdle();
         } catch (fallbackErr) {
           setErrorBanner(
-            `MMS-TTS Tamil ONNX synthesis failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`
+            `Pocket TTS Tamil INT4 synthesis failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`
           );
         }
       } finally {
-        // Guard 400ms after speaking ends so speaker echo tail doesn't trigger a false utterance
-        vadResumeAfterRef.current = Date.now() + 400;
-        vadRef.current?.resetState();
-        if (activeTurnIdRef.current === turnId) {
-          activeTurnIdRef.current = null;
-          setState(micRef.current ? "LISTENING" : "IDLE");
-        }
+        finishSpeakingTurn(turnId);
       }
     },
-    []
+    [finishSpeakingTurn]
   );
 
-  // Initialize WebSocket & periodic model status
+  // Initialize WebRTC peer connection & periodic model status
   useEffect(() => {
-    const client = new ConversationWsClient();
-    wsRef.current = client;
-    ttsRef.current = new MmsTamilBrowserTts("/models/sherpa-onnx-vits-rasa-13");
+    const client = new WebRTCVoiceClient();
+    webrtcRef.current = client;
+    ttsRef.current = new MmsTamilBrowserTts("/models/pocket-tts-tamil-onnx-int4");
 
-    const unsubStatus = client.onStatus((connected) => {
-      setWsConnected(connected);
-      if (!connected) {
-        setErrorBanner((prev) => prev || "WebSocket disconnected from local backend. Reconnecting...");
-      } else {
+    const muteRemote =
+      !settingsRef.current.voicePlaybackEnabled || settingsRef.current.ttsExecutionMode !== "backend-onnx";
+    client.setRemoteAudioMuted(muteRemote);
+    client.setPlaybackGain(settingsRef.current.ttsVolumeBoost);
+    ttsRef.current.setPlaybackGain(settingsRef.current.ttsVolumeBoost);
+    ttsRef.current.setPlaybackRate(1.0 / settingsRef.current.ttsLengthScale);
+
+    const unsubStatus = client.onStatus((snap) => {
+      setWebrtcStatus(snap);
+      if (snap.connected) {
         setErrorBanner((prev) =>
-          prev?.includes("WebSocket disconnected") ? null : prev
+          prev?.includes("WebRTC") ? null : prev
+        );
+      } else if (snap.phase === "failed") {
+        setErrorBanner(
+          (prev) => prev || "WebRTC connection lost with local assistant backend. Reconnecting..."
         );
       }
     });
 
-    const unsubEvent = client.onEvent((ev: WsIncomingEvent) => {
+    const unsubAudioChunk = client.onAudioChunk((chunk) => {
+      if (!activeTurnIdRef.current) return;
+      if (!settingsRef.current.voicePlaybackEnabled) return;
+      if (settingsRef.current.ttsExecutionMode !== "backend-onnx") return;
+      stateRef.current = "SPEAKING";
+      setState("SPEAKING");
+      vadRef.current?.setBargeInMode(true);
+      // Play via unlocked HTMLAudioElement Media pipeline (identical full volume & speed as Replay!)
+      ttsRef.current?.enqueueMediaWaveform(chunk.pcm, chunk.sampleRate);
+    });
+
+    const unsubEvent = client.onEvent((ev: WebRtcIncomingEvent) => {
       if (ev.type === "state") {
         if (ev.turn_id && ev.turn_id !== activeTurnIdRef.current) return;
         const st = ev.state as ConversationState;
         if (st === "IDLE" && micRef.current) {
+          stateRef.current = "LISTENING";
           setState("LISTENING");
         } else {
+          stateRef.current = st;
           setState(st);
         }
         return;
@@ -359,6 +611,24 @@ export function useVoiceAssistant() {
           }
           return prev.map((m) => (m.id === msgId ? { ...m, text: m.text + ev.token } : m));
         });
+
+        // Stream 2–3 word phrases immediately in optional browser-onnx mode too
+        if (
+          settingsRef.current.voicePlaybackEnabled &&
+          settingsRef.current.ttsExecutionMode === "browser-onnx" &&
+          !settingsRef.current.lowMemoryMode
+        ) {
+          browserStreamBufRef.current += ev.token;
+          const { ready, remaining } = extractReadyStreamingPhrases(
+            browserStreamBufRef.current,
+            browserStreamFirstPendingRef.current
+          );
+          browserStreamBufRef.current = remaining;
+          for (const phrase of ready) {
+            browserStreamFirstPendingRef.current = false;
+            enqueueBrowserStreamPhrase(ev.turn_id, phrase);
+          }
+        }
         return;
       }
 
@@ -384,11 +654,20 @@ export function useVoiceAssistant() {
                 timestamp: Date.now(),
                 metrics: baseMetrics,
                 streaming: false,
+                clarification: Boolean(ev.clarification),
               },
             ];
           }
           return prev.map((m) =>
-            m.id === msgId ? { ...m, text: ev.text, metrics: baseMetrics, streaming: false } : m
+            m.id === msgId
+              ? {
+                  ...m,
+                  text: ev.text,
+                  metrics: baseMetrics,
+                  streaming: false,
+                  clarification: Boolean(ev.clarification),
+                }
+              : m
           );
         });
 
@@ -396,7 +675,11 @@ export function useVoiceAssistant() {
           settingsRef.current.voicePlaybackEnabled &&
           settingsRef.current.ttsExecutionMode === "browser-onnx"
         ) {
-          void speakBrowserTts(ev.turn_id, ev.text, baseMetrics);
+          if (!settingsRef.current.lowMemoryMode) {
+            void finalizeBrowserStreamTurn(ev.turn_id, ev.text, baseMetrics);
+          } else {
+            void speakBrowserTts(ev.turn_id, ev.text, baseMetrics);
+          }
         } else if (!settingsRef.current.voicePlaybackEnabled) {
           const totalMs = Number((performance.now() - turnStartPerfRef.current).toFixed(2));
           setLastMetrics({ ...baseMetrics, endToEndMs: totalMs });
@@ -404,72 +687,29 @@ export function useVoiceAssistant() {
         return;
       }
 
-      if (ev.type === "tts_chunk") {
+      if (ev.type === "tts_stream_chunk") {
         if (ev.turn_id !== activeTurnIdRef.current) return;
-        const buf = base64ToArrayBuffer(ev.audio_base64);
-        turnChunkBuffersRef.current.push(buf);
-        turnChunkSampleRateRef.current = ev.sample_rate || 24000;
-        const chunkUrl = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
-        turnChunkTempUrlsRef.current.push(chunkUrl);
-
         stateRef.current = "SPEAKING";
         setState("SPEAKING");
-        ttsRef.current?.enqueueBlobUrl(chunkUrl);
         return;
       }
 
-      if (ev.type === "tts_audio") {
-        if (ev.turn_id !== activeTurnIdRef.current) return;
-        const buf = base64ToArrayBuffer(ev.audio_base64);
-        const blobUrl = URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
-        audioObjectUrlsRef.current.push(blobUrl);
-
-        const totalMs = Number((performance.now() - turnStartPerfRef.current).toFixed(2));
-        const finalMetrics: TimingMetrics = {
-          vadDetectionMs: turnVadMsRef.current,
-          sttRecognitionMs: ev.metrics?.stt_recognition_ms,
-          llmFirstTokenMs: ev.metrics?.llm_first_token_ms,
-          llmCompletionMs: ev.metrics?.llm_completion_ms,
-          ttsGenerationMs: ev.tts_generation_ms,
-          endToEndMs: totalMs,
-          ttsBackend: "backend-onnx",
-        };
-        setLastMetrics(finalMetrics);
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === `assistant-${ev.turn_id}` ? { ...m, audioUrl: blobUrl, metrics: finalMetrics } : m
-          )
-        );
-
-        stateRef.current = "SPEAKING";
-        setState("SPEAKING");
-        ttsRef.current?.enqueueBlobUrl(blobUrl);
-        void ttsRef.current?.waitForQueueIdle().finally(() => {
-          vadResumeAfterRef.current = Date.now() + 400;
-          vadRef.current?.resetState();
-          if (activeTurnIdRef.current === ev.turn_id) {
-            activeTurnIdRef.current = null;
-            const nextState: ConversationState = micRef.current ? "LISTENING" : "IDLE";
-            stateRef.current = nextState;
-            setState(nextState);
-          }
-        });
+      if (ev.type === "audio_drain") {
+        drainedTurnsRef.current.add(ev.turn_id);
+        if (drainedTurnsRef.current.size > 20) {
+          const first = drainedTurnsRef.current.values().next().value;
+          if (first) drainedTurnsRef.current.delete(first);
+        }
+        if (waitingDrainTurnRef.current === ev.turn_id) {
+          finishSpeakingTurn(ev.turn_id);
+        }
         return;
       }
 
       if (ev.type === "turn_complete") {
         if (ev.turn_id !== activeTurnIdRef.current) return;
 
-        // If real-time backend-onnx tts_chunk messages arrived, merge them into one Replay URL
-        // and wait until the streaming audio queue finishes speaking before resuming VAD!
-        if (turnChunkBuffersRef.current.length > 0) {
-          const mergedBlob = mergeWavBuffers(turnChunkBuffersRef.current, turnChunkSampleRateRef.current);
-          const mergedUrl = URL.createObjectURL(mergedBlob);
-          audioObjectUrlsRef.current.push(mergedUrl);
-          while (audioObjectUrlsRef.current.length > 12) {
-            const old = audioObjectUrlsRef.current.shift();
-            if (old) URL.revokeObjectURL(old);
-          }
+        if (ev.audio_via_webrtc) {
           const totalMs = Number((performance.now() - turnStartPerfRef.current).toFixed(2));
           const finalMetrics: TimingMetrics = {
             vadDetectionMs: turnVadMsRef.current,
@@ -484,24 +724,32 @@ export function useVoiceAssistant() {
           setMessages((prev) =>
             prev.map((m) =>
               m.id === `assistant-${ev.turn_id}`
-                ? { ...m, audioUrl: mergedUrl, metrics: finalMetrics, streaming: false }
+                ? {
+                    ...m,
+                    audioUrl: ev.replay_url ?? m.audioUrl,
+                    metrics: finalMetrics,
+                    streaming: false,
+                  }
                 : m
             )
           );
 
-          const tempUrls = turnChunkTempUrlsRef.current.splice(0);
-          turnChunkBuffersRef.current = [];
-          void ttsRef.current?.waitForQueueIdle().finally(() => {
-            tempUrls.forEach((u) => URL.revokeObjectURL(u));
-            vadResumeAfterRef.current = Date.now() + 400;
-            vadRef.current?.resetState();
-            if (activeTurnIdRef.current === ev.turn_id) {
-              activeTurnIdRef.current = null;
-              const nextState: ConversationState = micRef.current ? "LISTENING" : "IDLE";
-              stateRef.current = nextState;
-              setState(nextState);
-            }
-          });
+          if (ev.audio_via_binary_dc) {
+            // Exact client-side playback completion for lossless WebRTC binary audio channel
+            void ttsRef.current?.waitForQueueIdle().finally(() => {
+              finishSpeakingTurn(ev.turn_id);
+            });
+          } else if (drainedTurnsRef.current.has(ev.turn_id)) {
+            finishSpeakingTurn(ev.turn_id);
+          } else {
+            waitingDrainTurnRef.current = ev.turn_id;
+            clearDrainTimer();
+            drainFallbackTimerRef.current = window.setTimeout(() => {
+              if (waitingDrainTurnRef.current === ev.turn_id) {
+                finishSpeakingTurn(ev.turn_id);
+              }
+            }, 20000);
+          }
           return;
         }
 
@@ -509,10 +757,7 @@ export function useVoiceAssistant() {
           !settingsRef.current.voicePlaybackEnabled ||
           settingsRef.current.ttsExecutionMode !== "browser-onnx"
         ) {
-          activeTurnIdRef.current = null;
-          const nextState: ConversationState = micRef.current ? "LISTENING" : "IDLE";
-          stateRef.current = nextState;
-          setState(nextState);
+          finishSpeakingTurn(ev.turn_id);
         }
         return;
       }
@@ -521,8 +766,12 @@ export function useVoiceAssistant() {
         setErrorBanner(ev.message);
         if (ev.turn_id === activeTurnIdRef.current) {
           activeTurnIdRef.current = null;
+          waitingDrainTurnRef.current = null;
+          clearDrainTimer();
         }
-        setState(micRef.current ? "LISTENING" : "ERROR");
+        const nextState: ConversationState = micRef.current ? "LISTENING" : "ERROR";
+        stateRef.current = nextState;
+        setState(nextState);
       }
     });
 
@@ -532,7 +781,9 @@ export function useVoiceAssistant() {
 
     return () => {
       window.clearInterval(interval);
+      clearDrainTimer();
       unsubStatus();
+      unsubAudioChunk();
       unsubEvent();
       client.disconnect();
       micRef.current?.stop();
@@ -540,83 +791,99 @@ export function useVoiceAssistant() {
       void ttsRef.current?.unload();
       audioObjectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
     };
-  }, [refreshModels, speakBrowserTts]);
+  }, [clearDrainTimer, enqueueBrowserStreamPhrase, finalizeBrowserStreamTurn, finishSpeakingTurn, refreshModels, speakBrowserTts]);
 
   const buildHistoryPayload = () =>
     messagesRef.current
-      .filter((m) => m.text.trim().length > 0 && !m.streaming)
+      .filter((m) => m.text.trim().length > 0 && !m.streaming && !m.clarification)
       .slice(-16)
       .map((m) => ({ role: m.role, content: m.text }));
 
-  const handleVadSpeechSegment = useCallback(async (segment: VadSegmentEvent) => {
-    // Allow natural barge-in: speaking interrupts ongoing playback or generation
-    if (stateRef.current === "SPEAKING" || stateRef.current === "GENERATING_RESPONSE") {
-      ttsRef.current?.stopPlayback();
-      wsRef.current?.sendCancel();
-    }
+  const buildTurnSettingsPayload = () => ({
+    temperature: settingsRef.current.llmTemperature,
+    max_tokens: settingsRef.current.llmMaxTokens,
+    tts_mode: settingsRef.current.ttsExecutionMode,
+    speaker_id: settingsRef.current.ttsSpeakerId,
+    emotion_id: settingsRef.current.ttsEmotionId,
+    length_scale: settingsRef.current.ttsLengthScale,
+    voice_playback: settingsRef.current.voicePlaybackEnabled,
+    low_memory_mode: settingsRef.current.lowMemoryMode,
+  });
 
-    if (!wsRef.current?.isConnected) {
-      setErrorBanner("Not connected to local backend WebSocket. Please check that FastAPI is running.");
-      return;
-    }
+  const handleVadSpeechSegment = useCallback(
+    async (segment: VadSegmentEvent) => {
+      if (stateRef.current === "SPEAKING" || stateRef.current === "GENERATING_RESPONSE") {
+        ttsRef.current?.stopPlayback();
+        webrtcRef.current?.sendCancel();
+      }
 
-    setErrorBanner(null);
-    turnChunkBuffersRef.current = [];
-    turnChunkTempUrlsRef.current.splice(0).forEach((u) => URL.revokeObjectURL(u));
-    const turnId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    activeTurnIdRef.current = turnId;
-    turnStartPerfRef.current = performance.now();
-    turnVadMsRef.current = segment.avgVadInferenceMs;
-    stateRef.current = "PROCESSING_SPEECH";
-    setState("PROCESSING_SPEECH");
+      if (!webrtcRef.current?.isConnected) {
+        setErrorBanner("WebRTC connection is not active yet. Please wait a moment and try again.");
+        return;
+      }
 
-    const wavBlob = encodeWavFromFloat32(segment.audio16k, 16000);
-    const audioBase64 = await blobToBase64(wavBlob);
+      setErrorBanner(null);
+      clearDrainTimer();
+      waitingDrainTurnRef.current = null;
+      resetBrowserStreamState();
+      turnChunkBuffersRef.current = [];
+      turnChunkTempUrlsRef.current.splice(0).forEach((u) => URL.revokeObjectURL(u));
 
-    wsRef.current.send({
-      type: "audio_utterance",
-      turn_id: turnId,
-      audio_base64: audioBase64,
-      history: buildHistoryPayload(),
-      settings: {
-        temperature: settingsRef.current.llmTemperature,
-        max_tokens: settingsRef.current.llmMaxTokens,
-        tts_mode: settingsRef.current.ttsExecutionMode,
-        speaker_id: 18,
-        emotion_id: settingsRef.current.ttsEmotionId,
-        voice_playback: settingsRef.current.voicePlaybackEnabled,
-        low_memory_mode: settingsRef.current.lowMemoryMode,
-      },
-    });
-  }, []);
+      const turnId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      activeTurnIdRef.current = turnId;
+      turnStartPerfRef.current = performance.now();
+      turnVadMsRef.current = segment.avgVadInferenceMs;
+      stateRef.current = "PROCESSING_SPEECH";
+      setState("PROCESSING_SPEECH");
+
+      const history = buildHistoryPayload();
+      const turnSettings = buildTurnSettingsPayload();
+
+      // Primary path: microphone audio already streamed live over the WebRTC RTP Opus track!
+      if (webrtcRef.current.hasMicTrack) {
+        webrtcRef.current.sendSpeechEnd(turnId, history, turnSettings);
+        return;
+      }
+
+      // Fallback path: send chunked WAV over WebRTC DataChannel if RTP mic track wasn't attached
+      const wavBlob = encodeWavFromFloat32(segment.audio16k, 16000);
+      const audioBase64 = await blobToBase64(wavBlob);
+      webrtcRef.current.sendAudioUtteranceChunked(turnId, audioBase64, history, turnSettings);
+    },
+    [clearDrainTimer, resetBrowserStreamState]
+  );
 
   const startListening = useCallback(async () => {
     setErrorBanner(null);
-    // Unlock Web Audio playback synchronously inside the user's tap/click gesture
+    // Unlock both live WebRTC remote <audio> and Web Audio synchronously inside user tap/click gesture
+    webrtcRef.current?.unlockRemoteAudio();
     ttsRef.current?.unlockAudio();
 
-    // Interrupt assistant immediately if user taps mic while speaking
     if (stateRef.current === "SPEAKING" || stateRef.current === "GENERATING_RESPONSE") {
       ttsRef.current?.stopPlayback();
-      wsRef.current?.sendCancel();
+      webrtcRef.current?.sendCancel();
       activeTurnIdRef.current = null;
+      waitingDrainTurnRef.current = null;
+      clearDrainTimer();
     }
 
     let mic: MicrophoneCapture | null = null;
     try {
-      // 1. Acquire microphone FIRST synchronously within user click gesture (required by Safari/Chrome mobile)
+      // 1. Acquire microphone FIRST synchronously within user click gesture
       mic = new MicrophoneCapture({
         targetSampleRate: 16000,
         frameSize: 512,
         highPassFilterEnabled: settingsRef.current.highPassFilterEnabled,
         noiseGateEnabled: settingsRef.current.noiseGateEnabled,
         onFrame: (frame) => {
-          // Pause Silero VAD while busy/speaking (plus brief echo-tail cooldown) so the assistant's
-          // own speaker output never triggers self-interruption or self-transcription.
-          // Users can interrupt immediately at any moment via the Stop Speaking button or Mic Orb.
-          if (stateRef.current !== "LISTENING") return;
-          if (Date.now() < vadResumeAfterRef.current) return;
+          // Stream live 16 kHz mic PCM continuously over WebRTC binary "mic" DataChannel
+          webrtcRef.current?.sendMicPcmFrame(frame);
+          // Keep Silero VAD active during SPEAKING & GENERATING_RESPONSE for natural mid-speech barge-in!
+          const cur = stateRef.current;
+          if (cur !== "LISTENING" && cur !== "SPEAKING" && cur !== "GENERATING_RESPONSE") return;
+          if (cur === "LISTENING" && Date.now() < vadResumeAfterRef.current) return;
           if (!vadRef.current?.isLoaded) return;
+          vadRef.current.setBargeInMode(cur === "SPEAKING" || cur === "GENERATING_RESPONSE");
           vadRef.current.pushFrame(frame);
         },
         onError: (err) => {
@@ -627,10 +894,12 @@ export function useVoiceAssistant() {
 
       await mic.start();
       micRef.current = mic;
+      webrtcRef.current?.setMicStreamingActive(true);
       setIsMicActive(true);
+      stateRef.current = "LISTENING";
       setState("LISTENING");
 
-      // 2. Initialize Silero VAD ONNX Runtime Web (loads local /ort/ WASM + /models/silero-vad/onnx/model.onnx)
+      // 2. Initialize Silero VAD ONNX Runtime Web
       if (!vadRef.current) {
         vadRef.current = new SileroVadEngine(
           {
@@ -643,6 +912,23 @@ export function useVoiceAssistant() {
           {
             onSpeechStart: () => {
               setVadSpeaking(true);
+              // Natural mid-speech barge-in: immediately interrupt AI playback & generation when user speaks!
+              if (stateRef.current === "SPEAKING" || stateRef.current === "GENERATING_RESPONSE") {
+                activeTurnIdRef.current = null;
+                waitingDrainTurnRef.current = null;
+                clearDrainTimer();
+                resetBrowserStreamState();
+                ttsRef.current?.stopPlayback();
+                webrtcRef.current?.sendCancel();
+                setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
+                vadRef.current?.setBargeInMode(false);
+                stateRef.current = "LISTENING";
+                setState("LISTENING");
+                // Include extra pre-roll (~550ms) so the opening syllables of the interruption are captured
+                webrtcRef.current?.sendSpeechStart(550);
+              } else {
+                webrtcRef.current?.sendSpeechStart(350);
+              }
             },
             onSpeechEnd: (seg) => {
               setVadSpeaking(false);
@@ -667,17 +953,20 @@ export function useVoiceAssistant() {
       }
     } catch (err) {
       if (mic) {
+        webrtcRef.current?.setMicStreamingActive(false);
         mic.stop();
         if (micRef.current === mic) micRef.current = null;
       }
       const msg = err instanceof Error ? err.message : String(err);
       setErrorBanner(msg);
       setIsMicActive(false);
+      stateRef.current = "ERROR";
       setState("ERROR");
     }
-  }, [handleVadSpeechSegment]);
+  }, [clearDrainTimer, handleVadSpeechSegment]);
 
   const stopListening = useCallback(async () => {
+    webrtcRef.current?.setMicStreamingActive(false);
     if (micRef.current) {
       micRef.current.stop();
       micRef.current = null;
@@ -689,58 +978,59 @@ export function useVoiceAssistant() {
       await vadRef.current.flush();
     }
     if (stateRef.current === "LISTENING") {
+      stateRef.current = "IDLE";
       setState("IDLE");
     }
   }, []);
 
-  const sendTextMessage = useCallback((text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    // Unlock Web Audio playback synchronously inside the user's send click/Enter gesture
-    ttsRef.current?.unlockAudio();
-    if (!wsRef.current?.isConnected) {
-      setErrorBanner("Not connected to local backend WebSocket.");
-      return;
-    }
+  const sendTextMessage = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      // Unlock live WebRTC remote <audio> & Web Audio inside the user's click/Enter gesture
+      webrtcRef.current?.unlockRemoteAudio();
+      ttsRef.current?.unlockAudio();
+      if (!webrtcRef.current?.isConnected) {
+        setErrorBanner("Not connected to local assistant over WebRTC.");
+        return;
+      }
 
-    setErrorBanner(null);
-    ttsRef.current?.stopPlayback();
-    wsRef.current.sendCancel();
-    turnChunkBuffersRef.current = [];
-    turnChunkTempUrlsRef.current.splice(0).forEach((u) => URL.revokeObjectURL(u));
+      setErrorBanner(null);
+      clearDrainTimer();
+      waitingDrainTurnRef.current = null;
+      resetBrowserStreamState();
+      ttsRef.current?.stopPlayback();
+      webrtcRef.current.sendCancel();
+      turnChunkBuffersRef.current = [];
+      turnChunkTempUrlsRef.current.splice(0).forEach((u) => URL.revokeObjectURL(u));
 
-    const turnId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    activeTurnIdRef.current = turnId;
-    turnStartPerfRef.current = performance.now();
-    turnVadMsRef.current = undefined;
+      const turnId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      activeTurnIdRef.current = turnId;
+      turnStartPerfRef.current = performance.now();
+      turnVadMsRef.current = undefined;
 
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: `user-${turnId}`,
-        role: "user",
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `user-${turnId}`,
+          role: "user",
+          text: trimmed,
+          timestamp: Date.now(),
+        },
+      ]);
+      stateRef.current = "GENERATING_RESPONSE";
+      setState("GENERATING_RESPONSE");
+
+      webrtcRef.current.send({
+        type: "text_message",
+        turn_id: turnId,
         text: trimmed,
-        timestamp: Date.now(),
-      },
-    ]);
-    setState("GENERATING_RESPONSE");
-
-    wsRef.current.send({
-      type: "text_message",
-      turn_id: turnId,
-      text: trimmed,
-      history: buildHistoryPayload(),
-      settings: {
-        temperature: settingsRef.current.llmTemperature,
-        max_tokens: settingsRef.current.llmMaxTokens,
-        tts_mode: settingsRef.current.ttsExecutionMode,
-        speaker_id: 18,
-        emotion_id: settingsRef.current.ttsEmotionId,
-        voice_playback: settingsRef.current.voicePlaybackEnabled,
-        low_memory_mode: settingsRef.current.lowMemoryMode,
-      },
-    });
-  }, []);
+        history: buildHistoryPayload(),
+        settings: buildTurnSettingsPayload(),
+      });
+    },
+    [clearDrainTimer, resetBrowserStreamState]
+  );
 
   const clearConversation = useCallback(() => {
     stopSpeakingAndCancel();
@@ -782,7 +1072,8 @@ export function useVoiceAssistant() {
     messages,
     settings,
     modelsStatus,
-    wsConnected,
+    wsConnected: webrtcStatus.connected,
+    webrtcStatus,
     isMicActive,
     vadProb,
     vadSpeaking,

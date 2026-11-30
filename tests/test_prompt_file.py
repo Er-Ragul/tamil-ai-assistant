@@ -57,8 +57,19 @@ async def test_hospital_receptionist_prompt_controls_live_gemma_behavior(tmp_pat
     assert any("\u0B80" <= ch <= "\u0BFF" for ch in res.text)
     # Should stay strictly Tamil script with no Latin characters
     assert not any(("A" <= ch <= "Z" or "a" <= ch <= "z") for ch in res.text), f"Unexpected Latin in reply: {res.text!r}"
-    # Should behave like a hospital receptionist (mentioning hospital/appointment/doctor/name/time/department)
-    hospital_markers = ("மருத்துவமனை", "அப்பாயிண்ட்மென்ட்", "டாக்டர்", "பெயர்", "பிரிவு", "நேரம்", "நலம்")
+    # Should behave like a hospital receptionist (mentioning Sara, hospital, appointment, or patient details)
+    hospital_markers = (
+        "ஹாஸ்பிடல்",
+        "சாரா",
+        "ராகுல்ஸ்",
+        "மருத்துவமனை",
+        "அப்பாயிண்ட்மென்ட்",
+        "டாக்டர்",
+        "பேரு",
+        "பெயர்",
+        "வயசு",
+        "போன்",
+    )
     assert any(m in res.text for m in hospital_markers), f"Reply did not reflect hospital receptionist role: {res.text!r}"
 
 
@@ -76,7 +87,8 @@ def test_prompt_rest_api_endpoints_and_restore() -> None:
         try:
             applied = client.post("/api/prompt/preset/hospital_receptionist")
             assert applied.status_code == 200
-            assert "நலம் மருத்துவமனை" in applied.json()["content"]
+            assert "ராகுல்ஸ் மல்டி ஸ்பெஷாலிட்டி ஹாஸ்பிடல்" in applied.json()["content"]
+            assert "சாரா" in applied.json()["content"]
 
             custom = client.put("/api/prompt", json={"content": "நீங்கள் ஒரு நூலக உதவியாளர்."})
             assert custom.status_code == 200

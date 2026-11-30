@@ -152,10 +152,11 @@ class LlamaCppLLMService:
     def clean_response_text(text: str) -> str:
         """Strip any internal reasoning tags or markdown noise for clean spoken Tamil output."""
         cleaned = _THOUGHT_TAG_RE.sub("", text)
-        # Remove common markdown formatting symbols that degrade Tamil TTS pronunciation
+        # Remove common markdown formatting symbols and list markers that degrade Tamil TTS pronunciation
         cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
-        cleaned = re.sub(r"^\s*[-*•]\s+", "", cleaned, flags=re.MULTILINE)
+        cleaned = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", cleaned, flags=re.MULTILINE)
         cleaned = re.sub(r"\n{2,}", "\n", cleaned)
+        cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
         return cleaned.strip()
 
     async def stream_chat(
@@ -181,6 +182,10 @@ class LlamaCppLLMService:
             "model": self.settings.llama_cpp_model,
             "messages": messages,
             "temperature": temperature if temperature is not None else self.settings.llm_temperature,
+            "top_p": self.settings.llm_top_p,
+            "top_k": self.settings.llm_top_k,
+            "min_p": self.settings.llm_min_p,
+            "repeat_penalty": self.settings.llm_repeat_penalty,
             "max_tokens": max_tokens if max_tokens is not None else self.settings.llm_max_tokens,
             "stream": True,
             # Disable Gemma 4 chain-of-thought reasoning for low-latency spoken dialogue

@@ -42,6 +42,7 @@ class TTSRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=1500)
     speaker_id: Optional[int] = Field(default=None, ge=0, le=1023)
     emotion_id: Optional[int] = Field(default=None, ge=0, le=31)
+    length_scale: Optional[float] = Field(default=None, ge=0.5, le=2.0)
 
 
 class LowMemoryRequest(BaseModel):
@@ -132,7 +133,7 @@ async def load_model(model_id: str) -> Dict[str, Any]:
             elif model_id == "indicconformer_stt":
                 stt = get_stt_service()
                 await asyncio.to_thread(stt.load, True)
-            elif model_id == "rasa_tts":
+            elif model_id == "pocket_tts":
                 tts = get_tts_service()
                 await asyncio.to_thread(tts.load, True)
         except Exception as exc:
@@ -149,7 +150,7 @@ async def unload_model(model_id: str) -> Dict[str, Any]:
     queue = get_inference_queue()
     if model_id == "indicconformer_stt":
         get_stt_service().unload()
-    elif model_id == "rasa_tts":
+    elif model_id == "pocket_tts":
         get_tts_service().unload()
     queue.release_unused_memory()
     return get_model_manager().get_all_statuses()
@@ -230,6 +231,7 @@ async def generate_tts(body: TTSRequest) -> Response:
                 body.text,
                 speaker_id=body.speaker_id,
                 emotion_id=body.emotion_id,
+                length_scale=body.length_scale,
             )
         except TTSServiceError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -238,7 +240,7 @@ async def generate_tts(body: TTSRequest) -> Response:
         "X-TTS-Generation-Ms": str(result.generation_ms),
         "X-Audio-Duration-S": str(result.duration_s),
         "X-Sample-Rate": str(result.sample_rate),
-        "X-TTS-Model": "MatiasLin/sherpa-onnx-vits-rasa-13",
+        "X-TTS-Model": "prasadvittaldev/pocket-tts-tamil-onnx-int4",
         "X-TTS-Speaker-Id": str(result.speaker_id),
         "X-TTS-Emotion-Id": str(result.emotion_id),
         "Cache-Control": "no-store",
