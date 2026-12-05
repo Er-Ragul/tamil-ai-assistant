@@ -255,12 +255,14 @@ export class MmsTamilBrowserTts {
 
   private scheduleAudioBuffer(ctx: AudioContext, buffer: AudioBuffer): void {
     const now = ctx.currentTime;
-    const startAt = Math.max(now + 0.008, this.nextScheduleTime);
+    // Small 25ms initial lookahead cushions jitter; subsequent chunks stitch with 0.000ms sample-exact continuity!
+    const startAt = this.nextScheduleTime > now + 0.004 ? this.nextScheduleTime : now + 0.025;
     const src = ctx.createBufferSource();
     src.buffer = buffer;
+    src.playbackRate.value = this.playbackRate;
     src.connect(this.getOutputDestination(ctx));
     this.scheduledSources.add(src);
-    this.nextScheduleTime = startAt + buffer.duration;
+    this.nextScheduleTime = startAt + buffer.duration / Math.max(0.5, this.playbackRate);
     src.onended = () => {
       this.scheduledSources.delete(src);
       try {

@@ -15,9 +15,9 @@ export const ModelStatusBar: React.FC<ModelStatusBarProps> = ({
   const m = modelsStatus?.models;
   const items = [
     { label: "VAD", status: m?.silero_vad?.status ?? "loading" },
-    { label: "STT", status: m?.indicconformer_stt?.status ?? "loading" },
+    { label: "STT", status: m?.parakeet_tamil_stt?.status ?? "loading" },
     { label: "Gemma 4", status: m?.gemma_llm?.status ?? "loading" },
-    { label: "TTS", status: m?.pocket_tts?.status ?? "loading" },
+    { label: "TTS", status: m?.ninada_tts?.status ?? "loading" },
   ];
 
   return (

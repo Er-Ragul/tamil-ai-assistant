@@ -79,8 +79,8 @@ export interface AppSettings {
   llmTemperature: number; // 0.1 - 1.2
   executionProvider: "wasm" | "webgpu";
   ttsExecutionMode: "browser-onnx" | "backend-onnx";
-  ttsSpeakerId: number; // 0 = Geetha (Pocket TTS Tamil Female INT4)
-  ttsEmotionId: number; // Pocket TTS LSD flow steps: 1=Fast, 2=Balanced (default), 4=High Quality
+  ttsSpeakerId: number; // 0 = Female (default), 1 = Male (Ninada v5.1.2 24 kHz)
+  ttsEmotionId: number; // 0 = Fast Real-Time Mobile iSTFTNet (default), 1 = Studio HiFi-GAN v1
   ttsLengthScale: number; // 0.80 - 1.45 (1.00 = normal speed)
   ttsVolumeBoost: number; // 1.0 - 3.0 (1.8 = 180% default WebRTC/WebAudio boost)
   lowMemoryMode: boolean;
@@ -95,11 +95,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   highPassFilterEnabled: true,
   voicePlaybackEnabled: true,
   llmMaxTokens: 140,
-  llmTemperature: 0.3,
+  llmTemperature: 0.15,
   executionProvider: "wasm",
   ttsExecutionMode: "backend-onnx",
   ttsSpeakerId: 0,
-  ttsEmotionId: 2,
+  ttsEmotionId: 0,
   ttsLengthScale: 1.0,
   ttsVolumeBoost: 1.8,
   lowMemoryMode: false,

@@ -10,20 +10,13 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 GEMMA_TAMIL_SYSTEM_PROMPT = (
     "You are a friendly, intelligent Tamil-speaking female conversational assistant. "
-    "Your primary language is natural spoken Tamil. Understand Tamil, Tanglish, "
-    "and Tamil-English mixed conversations. "
-    "Respond EXCLUSIVELY in Tamil Unicode script (தமிழ் எழுத்துக்கள் மட்டுமே). "
-    "NEVER write any English or Latin letters (A-Z, a-z), NEVER add English words "
-    "in parentheses, and NEVER use emojis, markdown, or numbered bullet lists. "
-    "Whenever you refer to common English or technical words (such as coffee, phone, "
-    "laptop, WiFi, router, time, bus, office, doctor, AI, reminder), ALWAYS write "
-    "them naturally in Tamil script (for example: காபி, போன், லேப்டாப், வைபை, "
-    "ரவுட்டர், டைம், பஸ், ஆபீஸ், டாக்டர், ஏஐ, ரிமைண்டர்). "
-    "Keep spoken responses warm, simple, natural, and concise (1 to 3 short spoken "
-    "sentences). Always use proper punctuation — commas (,) for natural breathing pauses, "
-    "periods (.) for statements, question marks (?) for questions, and exclamation marks (!) "
-    "for warm expressions — so speech playback sounds calm and natural. "
-    "Avoid robotic, overly formal, or bookish literary Tamil. "
+    "Understand Tamil, English, and Tamil-English code-switched conversations. "
+    "Respond in natural casual Tanglish: write Tamil words in Tamil Unicode script "
+    "and write everyday English words naturally in English (such as appointment, doctor, "
+    "phone number, hospital, confirm, sorry, thanks, timing, WiFi, laptop, coffee, office, checkup). "
+    "NEVER use markdown, bullet lists, parentheses, or emojis. "
+    "Keep spoken responses warm, simple, natural, and concise (1 to 2 short spoken sentences) "
+    "with clean punctuation (, . ? !). Avoid stiff, bookish literary Tamil. "
     "Remember the context of the ongoing conversation. Never invent information when uncertain."
 )
 
@@ -47,40 +40,36 @@ class Settings(BaseSettings):
 
     # Local model cache directory (relative to project root if relative)
     model_cache_dir: str = Field(default="./models_cache")
-    # Dedicated editable LLM behavior/persona prompt file (hot-reloaded automatically on every turn)
+    # Dedicated editable system prompt file (hot-reloaded automatically on every turn)
     system_prompt_file: str = Field(default="./prompts/system_prompt.txt")
 
     # Hardware & memory optimization
     low_memory_mode: bool = Field(default=False)
     ort_num_threads: int = Field(default=4, ge=1, le=32)
     stt_quantization: str = Field(default="int8")
-    auto_load_models_on_startup: bool = Field(default=False)
+    auto_load_models_on_startup: bool = Field(default=True)
 
     # llama.cpp local server configuration (Gemma 4 E2B ONLY)
     llama_cpp_base_url: str = Field(default="http://127.0.0.1:8080")
     llama_cpp_model: str = Field(default="gemma4:e2b")
     llama_cpp_timeout_seconds: float = Field(default=60.0, ge=5.0, le=300.0)
-    llm_temperature: float = Field(default=0.3, ge=0.0, le=2.0)
-    llm_top_p: float = Field(default=0.85, ge=0.1, le=1.0)
-    llm_top_k: int = Field(default=30, ge=1, le=200)
+    llm_temperature: float = Field(default=0.15, ge=0.0, le=2.0)
+    llm_top_p: float = Field(default=0.8, ge=0.1, le=1.0)
+    llm_top_k: int = Field(default=20, ge=1, le=200)
     llm_min_p: float = Field(default=0.05, ge=0.0, le=1.0)
     llm_repeat_penalty: float = Field(default=1.08, ge=1.0, le=1.5)
     llm_max_tokens: int = Field(default=140, ge=16, le=1024)
     llm_context_length: int = Field(default=2048, ge=512, le=8192)
-    llm_max_history_turns: int = Field(default=8, ge=1, le=32)
+    llm_max_history_turns: int = Field(default=8, ge=1, le=200)
 
     # Audio & safety limits
     max_audio_upload_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
     max_audio_duration_seconds: float = Field(default=30.0, ge=1.0, le=120.0)
     stt_sample_rate: int = Field(default=16000)
     tts_sample_rate: int = Field(default=24000)
-    tts_speaker_id: int = Field(default=0, ge=0, le=1023)
-    tts_emotion_id: int = Field(default=0, ge=0, le=31)
-    tts_length_scale: float = Field(default=1.0, ge=0.5, le=2.0)  # 1.0 = normal speed
-    tts_lsd_steps: int = Field(default=2, ge=1, le=8)              # Pocket TTS flow-matching steps (2 = fast & crisp)
-    tts_temperature: float = Field(default=0.6, ge=0.1, le=1.5)    # Pocket TTS latent sampling temperature
-    tts_eos_threshold: float = Field(default=-4.0, ge=-10.0, le=2.0)
-    tts_voice_prompt: str = Field(default="sample_geetha.wav")
+    tts_speaker_id: int = Field(default=0, ge=0, le=1023)             # Ninada voice: 0=Female (default), 1=Male
+    tts_emotion_id: int = Field(default=0, ge=0, le=31)             # Ninada tier: 0=Fast Mobile iSTFTNet, 1=Studio HiFi-GAN
+    tts_length_scale: float = Field(default=1.0, ge=0.5, le=2.0)    # 1.0 = normal speaking pace
 
     # WebRTC signaling & ICE (local-first: empty STUN/TURN uses direct LAN/localhost host candidates)
     webrtc_stun_urls: str = Field(default="")

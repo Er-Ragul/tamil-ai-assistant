@@ -30,7 +30,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <span className="diag-v">{metrics?.vadDetectionMs !== undefined ? `${metrics.vadDetectionMs} ms` : "—"}</span>
         </div>
         <div className="diag-item">
-          <span className="diag-k">STT (INT8)</span>
+          <span className="diag-k">STT (Parakeet)</span>
           <span className="diag-v">{metrics?.sttRecognitionMs !== undefined ? `${metrics.sttRecognitionMs} ms` : "—"}</span>
         </div>
         <div className="diag-item">
@@ -42,7 +42,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <span className="diag-v">{metrics?.llmCompletionMs !== undefined ? `${metrics.llmCompletionMs} ms` : "—"}</span>
         </div>
         <div className="diag-item">
-          <span className="diag-k">TTS (Pocket INT4)</span>
+          <span className="diag-k">TTS (Ninada 24k)</span>
           <span className="diag-v">{metrics?.ttsGenerationMs !== undefined ? `${metrics.ttsGenerationMs} ms` : "—"}</span>
         </div>
         <div className="diag-item">

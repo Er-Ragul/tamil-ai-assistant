@@ -130,10 +130,10 @@ async def load_model(model_id: str) -> Dict[str, Any]:
         try:
             if model_id == "silero_vad":
                 await asyncio.to_thread(manager.ensure_downloaded, model_id)
-            elif model_id == "indicconformer_stt":
+            elif model_id == "parakeet_tamil_stt":
                 stt = get_stt_service()
                 await asyncio.to_thread(stt.load, True)
-            elif model_id == "pocket_tts":
+            elif model_id == "ninada_tts":
                 tts = get_tts_service()
                 await asyncio.to_thread(tts.load, True)
         except Exception as exc:
@@ -148,9 +148,9 @@ async def unload_model(model_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Unknown model_id '{model_id}'")
 
     queue = get_inference_queue()
-    if model_id == "indicconformer_stt":
+    if model_id == "parakeet_tamil_stt":
         get_stt_service().unload()
-    elif model_id == "pocket_tts":
+    elif model_id == "ninada_tts":
         get_tts_service().unload()
     queue.release_unused_memory()
     return get_model_manager().get_all_statuses()
@@ -215,7 +215,7 @@ async def transcribe_speech(
         "audio_duration_s": round(duration_s, 3),
         "stt_recognition_ms": result.recognition_ms,
         "quantization": result.quantization,
-        "model": "OpenVoiceOS/ai4bharat-indicconformer-ta-onnx",
+        "model": "shrirajh/parakeet-tamil-kili",
     }
 
 
@@ -240,7 +240,7 @@ async def generate_tts(body: TTSRequest) -> Response:
         "X-TTS-Generation-Ms": str(result.generation_ms),
         "X-Audio-Duration-S": str(result.duration_s),
         "X-Sample-Rate": str(result.sample_rate),
-        "X-TTS-Model": "prasadvittaldev/pocket-tts-tamil-onnx-int4",
+        "X-TTS-Model": "gnumanth/ninada",
         "X-TTS-Speaker-Id": str(result.speaker_id),
         "X-TTS-Emotion-Id": str(result.emotion_id),
         "Cache-Control": "no-store",

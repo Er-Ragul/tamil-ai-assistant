@@ -14,9 +14,9 @@ interface MicOrbProps {
 const STATE_LABELS: Record<ConversationState, { ta: string; en: string }> = {
   IDLE: { ta: "பேச மைக் பொத்தானை அழுத்தவும்", en: "Tap microphone to speak Tamil" },
   LISTENING: { ta: "கேட்டுக் கொண்டிருக்கிறேன்...", en: "Listening (Silero VAD active)" },
-  PROCESSING_SPEECH: { ta: "தமிழ் பேச்சை உரையாக மாற்றுகிறேன்...", en: "Transcribing speech (IndicConformer INT8)" },
+  PROCESSING_SPEECH: { ta: "தமிழ் பேச்சை உரையாக மாற்றுகிறேன்...", en: "Transcribing speech (Parakeet-Tamil-Kili INT8)" },
   GENERATING_RESPONSE: { ta: "பதில் உருவாக்குகிறேன்...", en: "Thinking locally (Gemma 4 E2B)" },
-  SPEAKING: { ta: "பேசுகிறேன்... குறுக்கிட அழுத்தவும்", en: "Speaking Tamil (Pocket TTS INT4)" },
+  SPEAKING: { ta: "பேசுகிறேன்... குறுக்கிட அழுத்தவும்", en: "Speaking Tamil / Tanglish (Ninada 24 kHz)" },
   ERROR: { ta: "பிழை ஏற்பட்டது — மீண்டும் முயற்சிக்கவும்", en: "Error — tap to retry" },
 };
 

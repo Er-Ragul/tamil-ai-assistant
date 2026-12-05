@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import mimetypes
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Optional
 
 # Ensure ES module (.mjs) and WebAssembly (.wasm) MIME types are always set for ONNX Runtime Web
 mimetypes.add_type("application/javascript", ".mjs")
@@ -20,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api import api_router, webrtc_router, ws_router
 from app.config import get_settings
 from app.models.manager import get_model_manager
+from app.services.llm_service import get_llm_service
 from app.services.stt_service import get_stt_service
 from app.services.tts_service import get_tts_service
 from app.services.webrtc_service import get_webrtc_manager
@@ -31,24 +34,66 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+async def _background_startup_warmup() -> None:
+    """Preload Parakeet-Tamil-Kili STT, warm up Ninada v5.1.2 TTS kernels (Tamil + English),
+    and prefill Gemma 4 E2B's system-prompt KV-cache so Turn 1 responds immediately."""
+    try:
+        # 1. Load & warm up Ninada v5.1.2 ONNX TTS (Tamil + Indian English 24 kHz)
+        try:
+            tts = get_tts_service()
+            await asyncio.to_thread(tts.load, False)
+            await asyncio.to_thread(tts.synthesize_waveform, "வணக்கம்.", unload_after=False)
+            logger.info("Startup warmup: Ninada v5.1.2 ONNX TTS is hot and ready.")
+        except Exception as exc:
+            logger.warning("Startup warmup skipped Ninada TTS: %s", exc)
+
+        # 2. Load Parakeet-Tamil-Kili INT8 FastConformer-TDT STT
+        try:
+            stt = get_stt_service()
+            await asyncio.to_thread(stt.load, False)
+            logger.info("Startup warmup: Parakeet-Tamil-Kili INT8 STT is hot and ready.")
+        except Exception as exc:
+            logger.warning("Startup warmup skipped Parakeet STT: %s", exc)
+
+        # 3. Pre-fill Gemma 4 E2B system-prompt KV-cache on llama-server (retry briefly if llama-server is still booting)
+        llm = get_llm_service()
+        for attempt in range(8):
+            if await llm.warmup():
+                break
+            await asyncio.sleep(2.0 if attempt < 4 else 3.0)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.warning("Background startup warmup ended early: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     manager = get_model_manager()
     manager.refresh_disk_status()
     logger.info(
-        "Starting Tamil Voice AI backend on %s:%d (low_memory_mode=%s, cache=%s)",
+        "Starting Tamil Voice AI backend on %s:%d (low_memory_mode=%s, auto_warmup=%s, cache=%s)",
         settings.app_host,
         settings.app_port,
         settings.low_memory_mode,
+        settings.auto_load_models_on_startup,
         settings.resolved_model_cache_dir,
     )
-    if settings.auto_load_models_on_startup and not settings.low_memory_mode:
-        try:
-            get_stt_service().load(download_if_missing=False)
-        except Exception as exc:
-            logger.warning("Skipping startup STT auto-load: %s", exc)
+    warmup_task: Optional[asyncio.Task[None]] = None
+    if (
+        settings.auto_load_models_on_startup
+        and not settings.low_memory_mode
+        and not os.getenv("PYTEST_CURRENT_TEST")
+    ):
+        warmup_task = asyncio.create_task(_background_startup_warmup())
     yield
+    if warmup_task is not None and not warmup_task.done():
+        warmup_task.cancel()
+        try:
+            await warmup_task
+        except (asyncio.CancelledError, Exception):
+            pass
     # Cleanly close all active WebRTC peers & release ONNX sessions on shutdown
     await get_webrtc_manager().close_all()
     get_stt_service().unload()
@@ -59,8 +104,8 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="Tamil Voice AI",
-        description="Local-first Tamil conversational voice assistant (Silero VAD + AI4Bharat IndicConformer INT8 + Gemma 4 E2B + Pocket TTS Tamil INT4 ONNX).",
-        version="1.0.0",
+        description="Local-first Tamil/Tanglish conversational voice assistant (Silero VAD + Parakeet-Tamil-Kili INT8 + Gemma 4 E2B + Ninada v5.1.2 24 kHz ONNX).",
+        version="2.0.0",
         lifespan=lifespan,
     )
 

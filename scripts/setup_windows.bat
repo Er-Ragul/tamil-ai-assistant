@@ -25,7 +25,7 @@ call npm --prefix frontend install --onnxruntime-node-install-cuda=skip
 
 echo [3/3] Downloading exact pinned local AI models into models_cache...
 set PYTHONPATH=%ROOT_DIR%\backend
-backend\.venv\Scripts\python.exe -c "from app.models.manager import get_model_manager; mgr = get_model_manager(); [mgr.ensure_downloaded(m) for m in ['silero_vad','indicconformer_stt','rasa_tts','gemma_llm']]"
+backend\.venv\Scripts\python.exe -c "from app.models.manager import get_model_manager; mgr = get_model_manager(); [mgr.ensure_downloaded(m) for m in ['silero_vad','parakeet_tamil_stt','ninada_tts','gemma_llm']]"
 
 echo.
 echo Setup complete!

@@ -18,7 +18,7 @@ for %%f in ("%ROOT_DIR%\models_cache\gemma-4-E2B-it-GGUF\*.gguf") do (
 
 if defined LLAMA_BIN if defined GGUF_FILE (
   echo Starting local llama-server (Gemma 4 E2B) on 127.0.0.1:8080...
-  start "TamilVoiceAI-Gemma4" "%LLAMA_BIN%" -m "%GGUF_FILE%" --alias gemma4:e2b --host 127.0.0.1 --port 8080 -c 2048 -np 1 --threads 4 --jinja
+  start "TamilVoiceAI-Gemma4" "%LLAMA_BIN%" -m "%GGUF_FILE%" --alias gemma4:e2b --host 127.0.0.1 --port 8080 -c 2048 -np 1 --threads 4 --jinja --reasoning off --reasoning-budget 0
   timeout /t 3 /nobreak >nul
 ) else (
   echo WARNING: llama-server.exe or Gemma 4 E2B GGUF not found. Start llama-server manually on 127.0.0.1:8080.

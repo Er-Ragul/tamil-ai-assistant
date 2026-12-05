@@ -43,7 +43,8 @@ if ! curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1; then
   if [ -n "$LLAMA_BIN" ] && [ -n "$GGUF_FILE" ]; then
     echo "Starting local llama-server (Gemma 4 E2B) on 127.0.0.1:8080..."
     "$LLAMA_BIN" -m "$GGUF_FILE" --alias "$LLAMA_CPP_MODEL" \
-      --host 127.0.0.1 --port 8080 -c "$LLM_CONTEXT_LENGTH" -np 1 --threads "$ORT_NUM_THREADS" --jinja &
+      --host 127.0.0.1 --port 8080 -c "$LLM_CONTEXT_LENGTH" -np 1 --threads "$ORT_NUM_THREADS" \
+      --jinja --reasoning off --reasoning-budget 0 &
     PIDS+=($!)
     sleep 3
   else

@@ -20,4 +20,5 @@ runtime/
 # Environment & logs
 .env
 *.log
+logs/
 certs/

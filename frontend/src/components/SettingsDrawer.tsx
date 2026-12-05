@@ -245,11 +245,26 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 checked={settings.voicePlaybackEnabled}
                 onChange={(e) => onUpdateSettings({ voicePlaybackEnabled: e.target.checked })}
               />
-              <span>Enable Tamil voice playback (Pocket TTS Tamil INT4 — Geetha)</span>
+              <span>Enable Tamil / Tanglish voice playback (Ninada v5.1.2 24 kHz ONNX)</span>
             </label>
 
             <label className="setting-row">
-              <span>Pocket TTS Quality (Flow-Matching LSD Steps)</span>
+              <span>Ninada Voice</span>
+              <select
+                value={settings.ttsSpeakerId}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    ttsSpeakerId: Number(e.target.value),
+                  })
+                }
+              >
+                <option value={0}>Female — Tamil &amp; Indian English (Default)</option>
+                <option value={1}>Male — Tamil &amp; Indian English</option>
+              </select>
+            </label>
+
+            <label className="setting-row">
+              <span>Ninada ONNX Tier</span>
               <select
                 value={settings.ttsEmotionId}
                 onChange={(e) =>
@@ -258,9 +273,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   })
                 }
               >
-                <option value={1}>Fast (1 LSD Step — Lowest Latency)</option>
-                <option value={2}>Balanced (2 LSD Steps — Default)</option>
-                <option value={4}>High Quality (4 LSD Steps — Highest Clarity)</option>
+                <option value={0}>Fast Real-Time (Mobile iSTFTNet 24 kHz — Default)</option>
+                <option value={1}>Studio Quality (HiFi-GAN v1 24 kHz — Highest Clarity)</option>
               </select>
             </label>
 
@@ -340,7 +354,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             </label>
 
             <label className="setting-row">
-              <span>Pocket TTS Execution Location</span>
+              <span>Ninada TTS Execution Location</span>
               <select
                 value={settings.ttsExecutionMode}
                 onChange={(e) =>
@@ -349,8 +363,8 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   })
                 }
               >
-                <option value="backend-onnx">Local ONNX WebRTC Streaming (Default — Pocket TTS Tamil INT4)</option>
-                <option value="browser-onnx">Client Request Mode (Auto-delegates to Local Pocket TTS)</option>
+                <option value="backend-onnx">Local ONNX WebRTC Streaming (Default — Ninada v5.1.2 24 kHz)</option>
+                <option value="browser-onnx">Client Request Mode (Auto-delegates to Local Ninada TTS)</option>
               </select>
             </label>
 
@@ -413,7 +427,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                     </div>
                     <div className="model-runtime">
                       {m.runtime}
-                      {m.id === "pocket_tts" && settings.ttsExecutionMode === "browser-onnx" && (
+                      {m.id === "ninada_tts" && settings.ttsExecutionMode === "browser-onnx" && (
                         <span> · Browser session: {browserTtsStatus}</span>
                       )}
                     </div>

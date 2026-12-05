@@ -246,6 +246,12 @@ _LOANWORD_DICT: Dict[str, str] = {
     "exam": "எக்ஸாம்",
     "class": "கிளாஸ்",
     "hospital": "ஹாஸ்பிடல்",
+    "multi": "மல்டி",
+    "speciality": "ஸ்பெஷாலிட்டி",
+    "specialty": "ஸ்பெஷாலிட்டி",
+    "multispeciality": "மல்டி ஸ்பெஷாலிட்டி",
+    "multispecialty": "மல்டி ஸ்பெஷாலிட்டி",
+    "rahul": "ராகுல்",
     "doctor": "டாக்டர்",
     "appointment": "அப்பாயிண்ட்மென்ட்",
     "booking": "புக்கிங்",
@@ -254,21 +260,73 @@ _LOANWORD_DICT: Dict[str, str] = {
     "confirmed": "கன்பார்ம்",
     "correct": "கரெக்ட்",
     "verify": "வெரிபை",
+    "check": "செக்",
     "details": "டீடெயில்ஸ்",
+    "detail": "டீடெயில்",
     "patient": "பேஷண்ட்",
+    "name": "நேம்",
+    "age": "ஏஜ்",
+    "issue": "இஷ்யூ",
+    "issues": "இஷ்யூஸ்",
+    "reason": "ரீசன்",
+    "symptom": "சிம்டம்",
+    "symptoms": "சிம்டம்ஸ்",
     "checkup": "செக்கப்",
     "emergency": "எமர்ஜென்சி",
+    "ward": "வார்டு",
     "ambulance": "ஆம்புலன்ஸ்",
+    "call": "கால்",
     "fever": "பீவர்",
     "headache": "ஹெடேக்",
     "cold": "கோல்ட்",
     "cough": "காப்",
     "pain": "பெயின்",
     "stomach": "ஸ்டமக்",
+    "knee": "நீ",
+    "joint": "ஜாயிண்ட்",
+    "back": "பேக்",
+    "tooth": "டூத்",
+    "dental": "டென்டல்",
+    "throat": "த்ரோட்",
+    "skin": "ஸ்கின்",
+    "allergy": "அலர்ஜி",
+    "sugar": "சுகர்",
+    "bp": "பி பி",
     "medicine": "மெடிசின்",
+    "tablet": "டேப்லெட்",
+    "tablets": "டேப்லெட்ஸ்",
+    "suggest": "சஜெஸ்ட்",
+    "prescribe": "பிரஸ்கிரைப்",
     "health": "ஹெல்த்",
     "number": "நம்பர்",
     "contact": "காண்டாக்ட்",
+    "daily": "டெய்லி",
+    "open": "ஓப்பன்",
+    "close": "க்ளோஸ்",
+    "closed": "க்ளோஸ்",
+    "timing": "டைமிங்",
+    "timings": "டைமிங்ஸ்",
+    "hour": "ஹவர்",
+    "hours": "ஹவர்ஸ்",
+    "clear": "க்ளியர்",
+    "change": "சேஞ்ச்",
+    "wrong": "ராங்",
+    "repeat": "ரிப்பீட்",
+    "slowly": "ஸ்லோவா",
+    "take": "டேக்",
+    "care": "கேர்",
+    "sure": "ஷ்யூர்",
+    "fine": "பைன்",
+    "great": "கிரேட்",
+    "ready": "ரெடி",
+    "wait": "வெயிட்",
+    "minute": "மினிட்",
+    "minutes": "மினிட்ஸ்",
+    "second": "செகண்ட்",
+    "seconds": "செகண்ட்ஸ்",
+    "free": "ஃப்ரீ",
+    "slot": "ஸ்லாட்",
+    "available": "அவைலபிள்",
     "zero": "ஜீரோ",
     "one": "ஒன்",
     "two": "டூ",
@@ -425,7 +483,60 @@ def transliterate_latin_word(word: str) -> str:
     return "".join(out)
 
 
-def _replace_number_match(match: re.Match[str]) -> str:
+def _split_phone_digits_for_tamil_tts(digits: str) -> List[str]:
+    """Group phone digits into natural spoken Tamil breath chunks (5+5 for 10-digit Indian numbers).
+
+    Also shifts/splits boundaries if a chunk ends with two identical adjacent digits (e.g. '...00', '...22')
+    because Pocket TTS FlowLM occasionally echoes a clause-final repeated digit word.
+    """
+    if len(digits) == 10:
+        groups = [digits[:5], digits[5:]]
+    elif len(digits) > 5:
+        mid = len(digits) // 2
+        groups = [digits[:mid], digits[mid:]]
+    else:
+        groups = [digits]
+
+    i = 0
+    while i < len(groups):
+        g = groups[i]
+        if len(g) >= 2 and g[-1] == g[-2]:
+            if i + 1 < len(groups):
+                groups[i] = g[:-1]
+                groups[i + 1] = g[-1] + groups[i + 1]
+                continue
+            groups[i] = g[:-1]
+            groups.insert(i + 1, g[-1])
+            continue
+        i += 1
+    return [g for g in groups if g]
+
+
+def format_phone_digits_for_tamil_tts(
+    digits: str,
+    *,
+    include_plus91: bool = False,
+    phone_lang: str = "ta",
+) -> str:
+    """Render a 7-12 digit phone number into spoken Tamil or English-in-Tamil digit clauses separated by '|' breath markers.
+
+    - phone_lang == "ta": natural Tamil digits ("ஏழு பூஜ்யம் ஒன்று பூஜ்யம் ஆறு | இரண்டு மூன்று நான்கு எட்டு இரண்டு")
+    - phone_lang == "en": natural Indian-English digits in Tamil script ("செவன் ஜீரோ ஒன் ஜீரோ சிக்ஸ் | டூ த்ரீ போர் எய்ட் டூ")
+      so the assistant matches the language in which the caller recited their phone number without a jarring voice switch!
+    """
+    groups = _split_phone_digits_for_tamil_tts(digits)
+    if phone_lang == "en":
+        spoken_groups = [" ".join(_ENGLISH_DIGITS_TAMIL[d] for d in g) for g in groups]
+        if include_plus91:
+            spoken_groups.insert(0, "பிளஸ் நைன் ஒன்")
+    else:
+        spoken_groups = [" ".join(_ONES[int(d)] for d in g) for g in groups]
+        if include_plus91:
+            spoken_groups.insert(0, "பிளஸ் ஒன்பது ஒன்று")
+    return " | " + " | ".join(spoken_groups) + " | "
+
+
+def _replace_number_match(match: re.Match[str], *, phone_lang: str = "ta") -> str:
     token = match.group(0)
     if "." in token:
         parts = token.split(".", 1)
@@ -434,13 +545,9 @@ def _replace_number_match(match: re.Match[str]) -> str:
         return f"{left} புள்ளி {right}".strip()
     if token.isdigit():
         val = int(token)
-        # Phone-length digit strings (7+ digits) pronounce naturally in English-style Tanglish digits
-        # with a natural breath comma after the first 5 digits for 10-digit Indian mobile numbers.
+        # Phone-length digit strings (7+ digits) pronounce digit-by-digit matching user's Tamil/English style
         if len(token) >= 7:
-            spoken = [_ENGLISH_DIGITS_TAMIL[d] for d in token]
-            if len(spoken) == 10:
-                return f"{' '.join(spoken[:5])}, {' '.join(spoken[5:])}"
-            return " ".join(spoken)
+            return format_phone_digits_for_tamil_tts(token, phone_lang=phone_lang)
         if (len(token) > 1 and token.startswith("0")) or len(token) > 5:
             return " ".join(_ONES[int(d)] for d in token)
         return number_to_tamil(val)
@@ -449,6 +556,583 @@ def _replace_number_match(match: re.Match[str]) -> str:
 
 def _replace_latin_match(match: re.Match[str]) -> str:
     return transliterate_latin_word(match.group(0))
+
+
+_TAMIL_UNICODE_DIGITS = str.maketrans("௦௧௨௩௪௫௬௭௮௯０１２３４５６７８９", "01234567890123456789")
+
+# Grouped phone numbers like "+91 98765 43210", "98765-43210", "987-654-3210"
+_GROUPED_PHONE_RE = re.compile(r"(?<!\d)(\+91[\s\-]*)?(\d{3,5}(?:[\s\-]+\d{2,5}){1,3})(?!\d)")
+
+
+def _replace_grouped_phone(match: re.Match[str], *, phone_lang: str = "ta") -> str:
+    prefix = match.group(1) or ""
+    body = match.group(2)
+    digits = re.sub(r"\D", "", body)
+    # Only treat as a grouped phone number if total digits is 7..12
+    if len(digits) < 7 or len(digits) > 12:
+        return match.group(0)
+    # Don't mangle DD-MM-YYYY or YYYY-MM-DD dates
+    if re.fullmatch(r"\d{2}-\d{2}-\d{4}|\d{4}-\d{2}-\d{2}", body.strip()):
+        return match.group(0)
+    return format_phone_digits_for_tamil_tts(digits, include_plus91=bool(prefix), phone_lang=phone_lang)
+
+
+def expand_numbers_for_tamil_tts(text: str, *, phone_lang: str = "ta") -> str:
+    """Convert ALL numeric formats (standalone, Tamil-attached like 30வயசு / 108க்கு, phone numbers,
+    decimals, times, percentages, comma numbers, Tamil numerals) into spoken Tamil words for TTS."""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFC", text).translate(_TAMIL_UNICODE_DIGITS)
+
+    # 1. Percentages (e.g. 25%, 100 %)
+    s = re.sub(r"(?<!\d)(\d+)\s*%", lambda m: f" {number_to_tamil(int(m.group(1)))} சதவீதம் ", s)
+
+    # 2. Times (e.g. 10:30, 9:00; avoid duplicating 'மணி' when text already says '10:30 மணிக்கு')
+    def _replace_time(m: re.Match[str]) -> str:
+        hr = int(m.group(1))
+        mn = int(m.group(2))
+        has_mani = bool(m.group(3))
+        if has_mani:
+            if mn == 0:
+                return f" {number_to_tamil(hr)} {m.group(3)}"
+            return f" {number_to_tamil(hr)} {number_to_tamil(mn)} {m.group(3)}"
+        if mn == 0:
+            return f" {number_to_tamil(hr)} மணி "
+        return f" {number_to_tamil(hr)} மணி {number_to_tamil(mn)} நிமிடம் "
+
+    s = re.sub(r"(?<!\d)(\d{1,2}):(\d{2})(?:\s*(மணி\S*))?(?!\d)", _replace_time, s)
+
+    # 3. Grouped/spaced/hyphenated phone numbers (+91 98765 43210, 98765-43210, 987 654 3210)
+    s = _GROUPED_PHONE_RE.sub(lambda m: _replace_grouped_phone(m, phone_lang=phone_lang), s)
+
+    # 4. Comma-formatted integers (e.g. 1,500 -> 1500, 10,000 -> 10000)
+    s = re.sub(r"(?<!\d)\d{1,3}(?:,\d{2,3})+(?!\d)", lambda m: m.group(0).replace(",", ""), s)
+
+    # 5. Any remaining number — including numbers directly attached to Tamil suffixes (30வயசு, 108க்கு, 10மணிக்கு)
+    s = re.sub(r"(?<!\d)\d+(?:\.\d+)?(?!\d)", lambda m: f" {_replace_number_match(m, phone_lang=phone_lang)} ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+_PURE_TAMIL_DIGIT_WORDS = frozenset({
+    "பூஜ்ஜியம்", "பூஜ்யம்", "பூச்சியம்", "சைபர்",
+    "ஒன்று", "ஒன்னு", "ஒண்ணு", "ஒண்னு",
+    "இரண்டு", "ரெண்டு", "ரென்டு",
+    "மூன்று", "மூணு", "மூனு",
+    "நான்கு", "நாலு",
+    "ஐந்து", "அஞ்சு", "அஞ்சி",
+    "ஆறு", "ஆரு",
+    "ஏழு", "ஏலு",
+    "எட்டு",
+    "ஒன்பது", "ஒம்போது", "ஒன்போது", "ஒம்பது",
+})
+
+_ENGLISH_OR_TANGLISH_DIGIT_WORDS = frozenset({
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "double", "triple",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+    "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+    "ஜீரோ", "சீரோ", "ஜிரோ", "ஜெரோ", "ஜெரொ", "ஸீரோ", "சிரோ",
+    "ஒன்", "வன்", "டூ", "டு", "டூவ்", "த்ரீ", "திரீ", "திறீ", "த்ரி",
+    "போர்", "ஃபோர்", "ஃபார்", "பைவ்", "ஃபைவ்", "பைப்", "ஃபைப்",
+    "சிக்ஸ்", "ஸிக்ஸ்", "சிக்சு", "சிக்ஸ", "செவன்", "ஸெவன்", "செவென்", "சவன்",
+    "எய்ட்", "எயிட்", "எய்டு", "ஏய்ட்", "ஏட்", "ஏஐட்", "ஏயிட்", "ஏயட்", "எயட்", "எட்", "ஏ்",
+    "நைன்", "நயன்", "நைனு", "நீன்", "நய்ன்", "நாயன்", "நைன", "நன்", "நின்",
+    "டபுள்", "டபில்", "டபிள்", "டபள்", "டப்ள்", "டோபள்", "ட்ரிபிள்",
+    "டென்", "ட்வென்டி", "தர்டி", "பார்டி", "ஃபார்டி", "பிப்டி", "ஃபிஃப்டி", "சிக்ஸ்டி", "செவன்டி", "எய்டி", "நைன்டி",
+})
+
+ENGLISH_INITIAL_TO_TAMIL: Dict[str, str] = {
+    "a": "ஏ", "b": "பீ", "c": "சீ", "d": "டீ", "e": "ஈ", "f": "எஃப்",
+    "g": "ஜீ", "h": "ஹெச்", "i": "ஐ", "j": "ஜே", "k": "கே", "l": "எல்",
+    "m": "எம்", "n": "என்", "o": "ஓ", "p": "பீ", "q": "க்யூ", "r": "ஆர்",
+    "s": "எஸ்", "t": "டீ", "u": "யூ", "v": "வீ", "w": "டபிள்யூ",
+    "x": "எக்ஸ்", "y": "வை", "z": "ஸெட்",
+}
+
+_INITIAL_PREFIX_RE = re.compile(
+    r"(?<![A-Za-z\u0B80-\u0BFF])([A-Za-z])\.(?:\s*(?=[A-Za-z\u0B80-\u0BFF]))"
+)
+_BARE_INITIAL_BEFORE_NAME_RE = re.compile(
+    r"(?<![A-Za-z\u0B80-\u0BFF])([A-Z])\s+(?=[A-Z][a-z]{2,}|[\u0B80-\u0BFF]{2,})"
+)
+_TAMIL_INITIAL_DOT_RE = re.compile(
+    r"(?<![\u0B80-\u0BFF])(ஏ|பீ|சீ|டீ|ஈ|எஃப்|ஜீ|ஹெச்|ஐ|ஜே|கே|எல்|எம்|என்|ஓ|க்யூ|ஆர்|எஸ்|யூ|வீ|டபிள்யூ|எக்ஸ்|வை|ஸெட்)\.\s*(?=[\u0B80-\u0BFF])"
+)
+
+
+def expand_initials_for_tamil_tts(text: str) -> str:
+    """Convert person name initials ('V. பானு', 'V.Banu', 'S. K. Rahul', 'வீ. பானு') into crisp spoken Tamil with a short pause."""
+    if not text:
+        return text
+    s = _INITIAL_PREFIX_RE.sub(lambda m: f"{ENGLISH_INITIAL_TO_TAMIL[m.group(1).lower()]}, ", text)
+    s = _BARE_INITIAL_BEFORE_NAME_RE.sub(lambda m: f"{ENGLISH_INITIAL_TO_TAMIL[m.group(1).lower()]}, ", s)
+    s = _TAMIL_INITIAL_DOT_RE.sub(lambda m: f"{m.group(1)}, ", s)
+    return s
+
+
+def detect_spoken_phone_language(raw_stt_text: str) -> str | None:
+    """Detect whether the caller recited a phone number in Tamil ('ta') or English ('en') digits.
+
+    Inspects the raw STT transcript BEFORE spoken-number-to-digit normalization.
+    Supports both single-digit Tamil ('ஏழு பூஜ்யம்...') and formal Tamil pairs ('எழுபது பத்து அறுவத்தி இரண்டு...').
+    Returns 'ta', 'en', or None if the utterance does not contain a phone-length digit sequence.
+    """
+    if not raw_stt_text or not raw_stt_text.strip():
+        return None
+    s = unicodedata.normalize("NFC", raw_stt_text).translate(_TAMIL_UNICODE_DIGITS)
+    s = re.sub(
+        r"\b(zero|one|two|three|four|five|six|seven|eight|nine)-(zero|one|two|three|four|five|six|seven|eight|nine)\b",
+        r"\1 \2",
+        s,
+        flags=re.IGNORECASE,
+    )
+    ta_count = 0
+    en_count = 0
+    for tok in s.split():
+        clean = tok.strip(".,!?;:\"'()[]+").lower()
+        if not clean:
+            continue
+        digits_only = clean.replace("-", "")
+        if digits_only.isdigit():
+            # Parakeet writes English digits as ASCII digits/words and Tamil numbers as Tamil words
+            en_count += len(digits_only)
+        elif clean in _PURE_TAMIL_DIGIT_WORDS:
+            ta_count += 1
+        elif clean in _ENGLISH_OR_TANGLISH_DIGIT_WORDS:
+            en_count += 1
+        elif (
+            clean in _SPOKEN_TEENS
+            or clean in _SPOKEN_TENS_STANDALONE
+            or clean in _SPOKEN_SANDHI_COMPOUNDS
+        ):
+            ta_count += 2
+        elif clean in _SPOKEN_TENS_COMBINE:
+            ta_count += 1
+
+    total = ta_count + en_count
+    if total < 5:
+        return None
+    return "ta" if ta_count >= en_count else "en"
+
+
+# ---------------------------------------------------------------------------
+# Spoken Tamil / Tanglish / English Number -> Numeric Digit Parser (for STT -> LLM)
+# ---------------------------------------------------------------------------
+
+_SPOKEN_SINGLE_DIGITS: Dict[str, int] = {
+    # Tamil (standard + colloquial)
+    "பூஜ்ஜியம்": 0, "பூஜ்யம்": 0, "பூச்சியம்": 0, "சைபர்": 0,
+    "ஒன்று": 1, "ஒன்னு": 1, "ஒண்ணு": 1, "ஒண்னு": 1,
+    "இரண்டு": 2, "ரெண்டு": 2, "ரென்டு": 2,
+    "மூன்று": 3, "மூணு": 3, "மூனு": 3,
+    "நான்கு": 4, "நாலு": 4,
+    "ஐந்து": 5, "அஞ்சு": 5, "அஞ்சி": 5,
+    "ஆறு": 6, "ஆரு": 6,
+    "ஏழு": 7, "ஏலு": 7,
+    "எட்டு": 8,
+    "ஒன்பது": 9, "ஒம்போது": 9, "ஒன்போது": 9, "ஒம்பது": 9,
+    # Tanglish English digits in Tamil script (IndicConformer variants)
+    "ஜீரோ": 0, "சீரோ": 0, "ஜிரோ": 0, "ஜெரோ": 0, "ஜெரொ": 0, "ஸீரோ": 0, "சிரோ": 0,
+    "ஒன்": 1, "வன்": 1,
+    "டூ": 2, "டு": 2, "டூவ்": 2,
+    "த்ரீ": 3, "திரீ": 3, "திறீ": 3, "த்ரி": 3,
+    "போர்": 4, "ஃபோர்": 4, "ஃபார்": 4,
+    "பைவ்": 5, "ஃபைவ்": 5, "பைப்": 5, "ஃபைப்": 5,
+    "சிக்ஸ்": 6, "ஸிக்ஸ்": 6, "சிக்சு": 6, "சிக்ஸ": 6,
+    "செவன்": 7, "ஸெவன்": 7, "செவென்": 7, "சவன்": 7,
+    "எய்ட்": 8, "எயிட்": 8, "எய்டு": 8, "ஏய்ட்": 8, "ஏட்": 8, "ஏஐட்": 8, "ஏயிட்": 8, "ஏயட்": 8, "எயட்": 8, "எட்": 8, "ஏ்": 8, "எய்ட்ஸ்": 8,
+    "நைன்": 9, "நயன்": 9, "நைனு": 9, "நீன்": 9, "நய்ன்": 9, "நாயன்": 9, "நைன": 9, "நன்": 9, "நின்": 9,
+    # English digits
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+}
+
+_SPOKEN_TEENS: Dict[str, int] = {
+    "பத்து": 10, "பது": 10, "டென்": 10, "ten": 10,
+    "பதினொன்று": 11, "பதினொன்னு": 11, "பதினொண்ணு": 11, "eleven": 11,
+    "பன்னிரண்டு": 12, "பன்னெண்டு": 12, "பனிரெண்டு": 12, "பன்னிரெண்டு": 12, "twelve": 12,
+    "பதிமூன்று": 13, "பதிமூணு": 13, "பதின்மூன்று": 13, "thirteen": 13,
+    "பதினான்கு": 14, "பதினாலு": 14, "fourteen": 14,
+    "பதினைந்து": 15, "பதினஞ்சு": 15, "பதினஞ்சி": 15, "fifteen": 15,
+    "பதினாறு": 16, "sixteen": 16,
+    "பதினேழு": 17, "seventeen": 17,
+    "பதினெட்டு": 18, "eighteen": 18,
+    "பத்தொன்பது": 19, "பத்தொம்போது": 19, "பத்தொன்போது": 19, "nineteen": 19,
+}
+
+_SPOKEN_TENS_STANDALONE: Dict[str, int] = {
+    "இருபது": 20, "இருவது": 20, "இருபதுவு": 20, "twenty": 20, "ட்வென்டி": 20,
+    "முப்பது": 30, "முப்பதுவு": 30, "thirty": 30, "தர்டி": 30,
+    "நாற்பது": 40, "நாப்பது": 40, "நாற்பதுவு": 40, "forty": 40, "பார்டி": 40, "ஃபார்டி": 40,
+    "ஐம்பது": 50, "அம்பது": 50, "ஐம்பதுவு": 50, "fifty": 50, "பிப்டி": 50, "ஃபிஃப்டி": 50,
+    "அறுபது": 60, "அருபது": 60, "அறுவது": 60, "அருவது": 60, "sixty": 60, "சிக்ஸ்டி": 60,
+    "எழுபது": 70, "எழுவது": 70, "seventy": 70, "செவன்டி": 70,
+    "எண்பது": 80, "எம்பது": 80, "eighty": 80, "எய்டி": 80,
+    "தொண்ணூறு": 90, "தொன்னூறு": 90, "ninety": 90, "நைன்டி": 90,
+}
+
+_SPOKEN_TENS_COMBINE: Dict[str, int] = {
+    "இருபத்தி": 20, "இருவத்தி": 20, "இருபத்து": 20, "இருவத்து": 20, "இருபத்த": 20, "இருவத்த": 20,
+    "முப்பத்தி": 30, "முப்பத்து": 30, "முப்பத்த": 30,
+    "நாற்பத்தி": 40, "நாப்பத்தி": 40, "நாற்பத்து": 40, "நாப்பத்து": 40, "நாற்பத்த": 40, "நாப்பத்த": 40,
+    "ஐம்பத்தி": 50, "அம்பத்தி": 50, "ஐம்பத்து": 50, "அம்பத்து": 50, "ஐம்பத்த": 50, "அம்பத்த": 50,
+    "அறுபத்தி": 60, "அருபத்தி": 60, "அறுவத்தி": 60, "அருவத்தி": 60,
+    "அறுபத்து": 60, "அறுவத்து": 60, "அறுபத்த": 60, "அருபத்த": 60, "அறுவத்த": 60, "அருவத்த": 60,
+    "எழுபத்தி": 70, "எழுவத்தி": 70, "எழுபத்து": 70, "எழுவத்து": 70, "எழுபத்த": 70, "எழுவத்த": 70,
+    "எண்பத்தி": 80, "எம்பத்தி": 80, "எண்பத்து": 80, "எண்பத்த": 80, "எம்பத்த": 80,
+    "தொண்ணூற்றி": 90, "தொண்ணூத்தி": 90, "தொன்னூற்றி": 90, "தொன்னூத்தி": 90, "தொண்ணூற்ற": 90, "தொண்ணூத்த": 90, "தொன்னூத்த": 90,
+}
+
+_SPOKEN_HUNDREDS: Dict[str, int] = {
+    "நூறு": 100, "நூற்றி": 100, "நூத்தி": 100, "நூற்று": 100, "நூத்து": 100, "நூற்ற": 100,
+    "இருநூறு": 200, "இருநூற்றி": 200, "இருநூத்தி": 200, "இருநூற்று": 200, "இருநூற்ற": 200,
+    "முன்னூறு": 300, "முன்னூற்றி": 300, "முன்னூத்தி": 300, "முன்னூற்று": 300, "முன்னூற்ற": 300,
+    "நானூறு": 400, "நானூற்றி": 400, "நானூத்தி": 400, "நானூற்று": 400, "நானூற்ற": 400,
+    "ஐநூறு": 500, "ஐநூற்றி": 500, "ஐநூத்தி": 500, "ஐநூற்று": 500, "ஐநூற்ற": 500,
+    "அறுநூறு": 600, "அறுநூற்றி": 600, "அறுநூத்தி": 600,
+    "எழுநூறு": 700, "எழுநூற்றி": 700, "எழுநூத்தி": 700,
+    "எண்ணூறு": 800, "எண்ணூற்றி": 800, "எண்ணூத்தி": 800,
+    "தொள்ளாயிரம்": 900, "தொள்ளாயிரத்தி": 900, "தொள்ளாயிரத்து": 900,
+}
+
+# Build fused Tamil sandhi compounds (e.g. முப்பத்தைந்து=35, இருபத்தொன்று=21, தொண்ணூற்றெட்டு=98, நூற்றெட்டு=108)
+def _build_tamil_sandhi_compounds() -> Dict[str, int]:
+    compounds: Dict[str, int] = {}
+    t_stems = [
+        ("இருபத்", 20), ("இருவத்", 20),
+        ("முப்பத்", 30),
+        ("நாற்பத்", 40), ("நாப்பத்", 40),
+        ("ஐம்பத்", 50), ("அம்பத்", 50),
+        ("அறுபத்", 60), ("அருபத்", 60), ("அறுவத்", 60), ("அருவத்", 60),
+        ("எழுபத்", 70), ("எழுவத்", 70),
+        ("எண்பத்", 80), ("எம்பத்", 80),
+    ]
+    t_tails = [
+        ("தொன்று", 1), ("தொன்னு", 1), ("தொண்ணு", 1),
+        ("திரண்டு", 2), ("திரெண்டு", 2),
+        ("துமூன்று", 3), ("துமூணு", 3), ("திமூன்று", 3), ("திமூணு", 3),
+        ("துநான்கு", 4), ("துநாலு", 4), ("திநான்கு", 4), ("திநாலு", 4),
+        ("தினாலு", 4), ("துனாலு", 4), ("தினான்கு", 4), ("துனான்கு", 4),
+        ("தைந்து", 5), ("தந்து", 5), ("தஞ்சு", 5), ("தஞ்சி", 5),
+        ("தாறு", 6),
+        ("தேழு", 7),
+        ("தெட்டு", 8),
+        ("தொன்பது", 9), ("தொம்போது", 9),
+    ]
+    for stem, base in t_stems:
+        for tail, d in t_tails:
+            compounds[stem + tail] = base + d
+
+    r_stems = [
+        ("தொண்ணூற்", 90), ("தொன்னூற்", 90),
+        ("நூற்", 100), ("இருநூற்", 200), ("முன்னூற்", 300),
+        ("நானூற்", 400), ("ஐநூற்", 500), ("அறுநூற்", 600),
+        ("எழுநூற்", 700), ("எண்ணூற்", 800),
+    ]
+    r_tails = [
+        ("றொன்று", 1), ("றொன்னு", 1),
+        ("றிரண்டு", 2), ("றிரெண்டு", 2),
+        ("றுமூன்று", 3), ("றுமூணு", 3),
+        ("றுநான்கு", 4), ("றுநாலு", 4), ("றினாலு", 4), ("றுனாலு", 4),
+        ("றைந்து", 5), ("றந்து", 5), ("றஞ்சு", 5),
+        ("றாறு", 6),
+        ("றேழு", 7),
+        ("றெட்டு", 8),
+        ("றொன்பது", 9), ("றொம்போது", 9),
+    ]
+    for stem, base in r_stems:
+        for tail, d in r_tails:
+            compounds[stem + tail] = base + d
+    return compounds
+
+
+_SPOKEN_SANDHI_COMPOUNDS: Dict[str, int] = _build_tamil_sandhi_compounds()
+
+_SPOKEN_THOUSANDS: Dict[str, int] = {
+    "ஆயிரம்": 1000, "ஆயிரத்து": 1000, "ஆயிரத்தி": 1000,
+    "இரண்டாயிரம்": 2000, "ரெண்டாயிரம்": 2000, "இரண்டாயிரத்து": 2000, "ரெண்டாயிரத்து": 2000, "இரண்டாயிரத்தி": 2000,
+    "மூவாயிரம்": 3000, "மூவாயிரத்து": 3000, "மூவாயிரத்தி": 3000,
+    "நாலாயிரம்": 4000, "நான்காயிரம்": 4000, "நாலாயிரத்து": 4000,
+    "ஐயாயிரம்": 5000, "அஞ்சாயிரம்": 5000, "ஐயாயிரத்து": 5000,
+    "ஆறாயிரம்": 6000, "ஆறாயிரத்து": 6000,
+    "ஏழாயிரம்": 7000, "ஏழாயிரத்து": 7000,
+    "எட்டாயிரம்": 8000, "எட்டாயிரத்து": 8000,
+    "ஒன்பதாயிரம்": 9000, "ஒன்பதாயிரத்து": 9000,
+}
+
+_SPOKEN_REPEAT_MULT: Dict[str, int] = {
+    "டபுள்": 2, "டபில்": 2, "டபிள்": 2, "டபள்": 2, "டப்ள்": 2, "டோபள்": 2, "டோப்ல்": 2, "டோபிள்": 2, "டோபுள்": 2, "double": 2,
+    "ட்ரிபிள்": 3, "திரிபிள்": 3, "ட்ரிபள்": 3, "ட்ரிப்ள்": 3, "triple": 3,
+}
+
+# Filler syllables IndicConformer occasionally inserts inside English digit runs (e.g. "ஓ" before "ஃபோர்")
+_DIGIT_RUN_SKIP = frozenset({"ஓ", "அ"})
+
+
+def _classify_number_token(raw: str) -> Tuple[str, int | str]:
+    """Classify a stripped word token into a spoken-number category or ('none', raw)."""
+    clean = raw.strip(".,!?;:\"'()[]")
+    low = clean.lower()
+    if not clean:
+        return ("none", raw)
+    if clean.isdigit():
+        return ("raw_digits", clean)
+    # Whisper often transcribes "double 3" / "double 9" as "W3" / "W9" in Indian-English phone numbers!
+    if len(clean) == 2 and clean[0] in ("W", "w") and clean[1].isdigit():
+        return ("raw_digits", clean[1] * 2)
+    # IndicConformer sometimes fuses "ஜெரோ" + "சிக்ஸ்" -> "ஜெரோிக்ஸ்" (06)
+    if clean in ("ஜெரோிக்ஸ்", "ஜீரோிக்ஸ்", "ஜிரோிக்ஸ்"):
+        return ("raw_digits", "06")
+    if low in _SPOKEN_REPEAT_MULT:
+        return ("repeat", _SPOKEN_REPEAT_MULT[low])
+    if low in _SPOKEN_SINGLE_DIGITS:
+        return ("digit", _SPOKEN_SINGLE_DIGITS[low])
+    if low in _SPOKEN_TEENS:
+        return ("teen", _SPOKEN_TEENS[low])
+    if low in _SPOKEN_TENS_COMBINE:
+        return ("tens_comb", _SPOKEN_TENS_COMBINE[low])
+    if low in _SPOKEN_TENS_STANDALONE:
+        return ("tens", _SPOKEN_TENS_STANDALONE[low])
+    if low in _SPOKEN_HUNDREDS:
+        return ("hundred", _SPOKEN_HUNDREDS[low])
+    if low in _SPOKEN_THOUSANDS:
+        return ("thousand", _SPOKEN_THOUSANDS[low])
+    if clean in _SPOKEN_SANDHI_COMPOUNDS:
+        return ("compound_val", _SPOKEN_SANDHI_COMPOUNDS[clean])
+    if low in ("hundred",):
+        return ("scale_100", 100)
+    if low in ("thousand",):
+        return ("scale_1000", 1000)
+    # Check fused Tamil compound like "முப்பத்திஅஞ்சு" or "இருபத்திஐந்து" without space
+    for prefix, tval in _SPOKEN_TENS_COMBINE.items():
+        if clean.startswith(prefix) and len(clean) > len(prefix):
+            rem = clean[len(prefix):]
+            if rem in _SPOKEN_SINGLE_DIGITS and 1 <= _SPOKEN_SINGLE_DIGITS[rem] <= 9:
+                return ("compound_val", tval + _SPOKEN_SINGLE_DIGITS[rem])
+    for prefix, hval in _SPOKEN_HUNDREDS.items():
+        if clean.startswith(prefix) and len(clean) > len(prefix):
+            rem = clean[len(prefix):]
+            if rem in _SPOKEN_SINGLE_DIGITS:
+                return ("compound_val", hval + _SPOKEN_SINGLE_DIGITS[rem])
+            if rem in _SPOKEN_TEENS:
+                return ("compound_val", hval + _SPOKEN_TEENS[rem])
+            if rem in _SPOKEN_TENS_STANDALONE:
+                return ("compound_val", hval + _SPOKEN_TENS_STANDALONE[rem])
+    return ("none", raw)
+
+
+def _resolve_number_run(run: List[Tuple[str, int | str, str]]) -> str:
+    """Resolve a contiguous run of spoken-number tokens into clean ASCII digits."""
+    kinds = [k for k, _, _ in run]
+    has_scale = any(k in ("hundred", "thousand", "scale_100", "scale_1000") for k in kinds)
+
+    # 1. No hundred/thousand scales: first fold local (tens_comb + 1..9), (English tens + 1..9),
+    #    and (double/triple + digit) pairs into atomic number chunks, then concatenate multiple chunks!
+    #    Examples:
+    #      - "முப்பத்தி அஞ்சு" -> [35] -> "35"
+    #      - "thirty five" -> [35] -> "35"
+    #      - "எழுபது பத்து அறுவத்தி இரண்டு முப்பத்தினாலு எண்பத்தி இரண்டு" -> [70, 10, 62, 34, 82] -> "7010623482"
+    #      - "493 எண்பத்த 2" -> ["493", 82] -> "49382"
+    #      - "எட்டு இரண்டு" -> [8, 2] -> "82" (NEVER 8+2=10!)
+    if not has_scale:
+        chunks: List[str] = []
+        idx = 0
+        while idx < len(run):
+            k, v, raw_tok = run[idx]
+            if k == "repeat" and idx + 1 < len(run):
+                nk, nv, _ = run[idx + 1]
+                if nk in ("digit", "raw_digits"):
+                    chunks.append(str(nv) * int(v))
+                    idx += 2
+                    continue
+            if k == "tens_comb" and idx + 1 < len(run):
+                nk, nv, _ = run[idx + 1]
+                if nk == "digit" and 1 <= int(nv) <= 9:
+                    chunks.append(str(int(v) + int(nv)))
+                    idx += 2
+                    continue
+                if nk == "raw_digits" and len(str(nv)) == 1 and str(nv) != "0":
+                    chunks.append(str(int(v) + int(str(nv))))
+                    idx += 2
+                    continue
+            if k == "tens" and idx + 1 < len(run):
+                # English/Tanglish tens ("thirty five", "twenty eight") combine with following 1..9;
+                # Tamil standalone tens ("எழுபது பத்து" = 70 10, "எழுபது இரண்டு" = 70 2) stay distinct!
+                nk, nv, _ = run[idx + 1]
+                raw_clean = raw_tok.strip(".,!?;:\"'()[]").lower()
+                is_english_ten = raw_clean.isascii() or raw_clean in _ENGLISH_OR_TANGLISH_DIGIT_WORDS
+                if is_english_ten and nk == "digit" and 1 <= int(nv) <= 9:
+                    chunks.append(str(int(v) + int(nv)))
+                    idx += 2
+                    continue
+                if is_english_ten and nk == "raw_digits" and len(str(nv)) == 1 and str(nv) != "0":
+                    chunks.append(str(int(v) + int(str(nv))))
+                    idx += 2
+                    continue
+            if k != "repeat":
+                chunks.append(str(v))
+            idx += 1
+        joined = "".join(chunks)
+        if joined:
+            return joined
+
+    # 2. Compound arithmetic number with hundreds/thousands (e.g. "இரண்டாயிரத்து இருபத்தி ஆறு" -> 2026, "நூற்ற எட்டு" -> 108)
+    total = 0
+    current = 0
+    idx = 0
+    while idx < len(run):
+        k, v, _ = run[idx]
+        if k == "repeat" and idx + 1 < len(run) and run[idx + 1][0] in ("digit", "raw_digits"):
+            rep_s = str(run[idx + 1][1]) * int(v)
+            return rep_s if len(run) == 2 else str(total + current) + rep_s
+        if k == "thousand":
+            total += int(v)
+        elif k == "scale_1000":
+            total += (current if current > 0 else 1) * 1000
+            current = 0
+        elif k == "hundred":
+            current += int(v)
+        elif k == "scale_100":
+            current = (current if current > 0 else 1) * 100
+        elif k in ("tens_comb", "tens", "teen", "digit", "compound_val"):
+            current += int(v)
+        elif k == "raw_digits":
+            if total == 0 and current == 0:
+                current = int(str(v))
+            elif len(str(v)) == 1 and current > 0 and current % 10 == 0:
+                # Combining ten/hundred + single digit (e.g. "இருபத்த 8" -> 28, "எண்பத்த 2" -> 82)
+                current += int(str(v))
+            elif len(str(v)) <= 2 and current >= 100 and current % 100 == 0:
+                # Combining hundred + 1-2 digits (e.g. "நூற்றி 25" -> 125)
+                current += int(str(v))
+            else:
+                return str(total + current) + str(v)
+        idx += 1
+
+    return str(total + current)
+
+
+def convert_spoken_tamil_numbers_to_digits(text: str) -> str:
+    """Convert spoken Tamil, Tanglish, and English numbers in an STT transcript into clean numeric digits
+    so the LLM always receives exact numbers (age, phone numbers, counts, times, etc.).
+
+    Examples:
+      - 'என் வயசு முப்பத்தி அஞ்சு' -> 'என் வயசு 35'
+      - 'ஒன்பது எட்டு ஏழு ஆறு ஐந்து நான்கு மூன்று இரண்டு ஒன்று பூஜ்ஜியம்' -> '9876543210'
+      - 'நைன் எயிட் செவன் சிக்ஸ் ஃபைவ் ஃபோர் த்ரீ டூ ஒன் ஜீரோ' -> '9876543210'
+      - '987-654-3210' -> '9876543210'
+      - 'ஒரு அப்பாயிண்ட்மென்ட் வேணும்' -> 'ஒரு அப்பாயிண்ட்மென்ட் வேணும்' (preserves article 'ஒரு')
+    """
+    if not text or not text.strip():
+        return text
+
+    s = unicodedata.normalize("NFC", text).translate(_TAMIL_UNICODE_DIGITS)
+
+    # First normalize spaced/hyphenated phone numbers from Whisper (e.g. '987-654-3210' -> '9876543210')
+    def _compact_phone(m: re.Match[str]) -> str:
+        prefix = m.group(1) or ""
+        body = m.group(2)
+        if re.fullmatch(r"\d{2}-\d{2}-\d{4}|\d{4}-\d{2}-\d{2}", body.strip()):
+            return m.group(0)
+        digits = re.sub(r"\D", "", body)
+        if 7 <= len(digits) <= 12:
+            return f"{'+91 ' if prefix else ''}{digits}"
+        return m.group(0)
+
+    s = _GROUPED_PHONE_RE.sub(_compact_phone, s)
+
+    # Split hyphenated English number words (e.g. Parakeet's "six-two", "twenty-eight") into separate tokens
+    s = re.sub(
+        r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-"
+        r"(zero|one|two|three|four|five|six|seven|eight|nine)\b",
+        r"\1 \2",
+        s,
+        flags=re.IGNORECASE,
+    )
+
+    tokens = s.split()
+    out: List[str] = []
+    i = 0
+    n = len(tokens)
+
+    while i < n:
+        tok = tokens[i]
+        lead_p = ""
+        trail_p = ""
+        m_p = re.match(r"^([(\"'“‘]*)(.*?)([.,!?;:\"'”’)\]]*)$", tok)
+        core = tok
+        if m_p:
+            lead_p, core, trail_p = m_p.group(1), m_p.group(2), m_p.group(3)
+
+        # Handle "ஒரு" only when directly preceding a scale word (e.g. "ஒரு நூறு", "ஒரு ஆயிரம்")
+        if core == "ஒரு" and i + 1 < n:
+            nk, _ = _classify_number_token(tokens[i + 1])
+            if nk in ("hundred", "thousand"):
+                i += 1
+                continue
+
+        kind, val = _classify_number_token(core)
+        tamil_suffix = ""
+        if kind == "none" and core.endswith("க்கு") and len(core) > 4:
+            sk, sv = _classify_number_token(core[:-4])
+            if sk not in ("none", "repeat", "raw_digits"):
+                kind, val, tamil_suffix = sk, sv, "க்கு"
+        if kind == "none" or (kind == "repeat" and i + 1 >= n):
+            out.append(tok)
+            i += 1
+            continue
+
+        # Single standalone "double"/"triple" not followed by a digit is NOT a number
+        if kind == "repeat":
+            nk, _ = _classify_number_token(tokens[i + 1])
+            if nk not in ("digit", "raw_digits"):
+                out.append(tok)
+                i += 1
+                continue
+
+        # Collect contiguous run of number tokens
+        run: List[Tuple[str, int | str, str]] = [(kind, val, tok)]
+        end_trail = f"{tamil_suffix}{trail_p}"
+        j = i + 1
+        while j < n and not tamil_suffix:
+            if end_trail and end_trail not in (",", "-"):
+                break
+            nxt = tokens[j]
+            nm = re.match(r"^([(\"'“‘]*)(.*?)([.,!?;:\"'”’)\]]*)$", nxt)
+            n_lead, n_core, n_trail = (nm.group(1), nm.group(2), nm.group(3)) if nm else ("", nxt, "")
+            if n_lead:
+                break
+            nk, nv = _classify_number_token(n_core)
+            n_suffix = ""
+            if nk == "none" and n_core.endswith("க்கு") and len(n_core) > 4:
+                sk, sv = _classify_number_token(n_core[:-4])
+                if sk not in ("none", "repeat", "raw_digits"):
+                    nk, nv, n_suffix = sk, sv, "க்கு"
+            if nk == "none":
+                # Allow skipping a single stray IndicConformer vowel filler (e.g. "ஓ") inside a long digit sequence
+                if n_core in _DIGIT_RUN_SKIP and len(run) >= 3 and j + 1 < n:
+                    nnk, _ = _classify_number_token(tokens[j + 1])
+                    if nnk in ("digit", "repeat", "raw_digits"):
+                        j += 1
+                        continue
+                break
+            # Allow comma pauses inside spoken phone sequences (single digits OR formal Tamil pairs like "எழுபது, பத்து, அறுவத்தி இரண்டு")
+            if end_trail == "," and nk not in ("digit", "repeat", "raw_digits", "teen", "tens", "tens_comb", "compound_val"):
+                break
+            run.append((nk, nv, nxt))
+            end_trail = f"{n_suffix}{n_trail}"
+            j += 1
+            if n_suffix:
+                break
+
+        # If a single raw digit token wasn't combined with anything else, keep original token intact
+        if len(run) == 1 and run[0][0] == "raw_digits":
+            out.append(tok)
+        else:
+            resolved = _resolve_number_run(run)
+            out.append(f"{lead_p}{resolved}{end_trail}")
+        i = j
+
+    return " ".join(out)
 
 
 def normalize_tamil_for_mms_tts(text: str, allowed_chars: Set[str] | None = None) -> str:
@@ -460,13 +1144,7 @@ def normalize_tamil_for_mms_tts(text: str, allowed_chars: Set[str] | None = None
     s = s.replace("ஃப", "ப").replace("ஃஜ", "ஜ").replace("ஃ", "ஹ")
     s = s.replace("ஶ்ரீ", "ஸ்ரீ").replace("ஶ", "ஷ")
 
-    s = re.sub(r"(\d+)\s*%", lambda m: f"{number_to_tamil(int(m.group(1)))} சதவீதம்", s)
-    s = re.sub(
-        r"\b(\d{1,2}):(\d{2})\b",
-        lambda m: f"{number_to_tamil(int(m.group(1)))} மணி {number_to_tamil(int(m.group(2)))} நிமிடம்",
-        s,
-    )
-    s = re.sub(r"\b\d+(?:\.\d+)?\b", _replace_number_match, s)
+    s = expand_numbers_for_tamil_tts(s)
     s = re.sub(r"[A-Za-z]+(?:-[A-Za-z]+)*", _replace_latin_match, s)
     s = re.sub(r"[.,!?;:()\[\]{}\"'“”‘’/\\|—–\-…।]+", " ", s)
 

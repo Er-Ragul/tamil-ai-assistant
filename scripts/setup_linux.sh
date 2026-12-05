@@ -30,7 +30,7 @@ echo "=== Downloading exact pinned local AI models ==="
 PYTHONPATH="$ROOT_DIR/backend" "$ROOT_DIR/backend/.venv/bin/python" -c '
 from app.models.manager import get_model_manager
 mgr = get_model_manager()
-for mid in ["silero_vad", "indicconformer_stt", "rasa_tts", "gemma_llm"]:
+for mid in ["silero_vad", "parakeet_tamil_stt", "ninada_tts", "gemma_llm"]:
     print(f"--> Verifying/downloading {mid} ...")
     mgr.ensure_downloaded(mid)
 print("All 4 models are cached in:", mgr.settings.resolved_model_cache_dir)

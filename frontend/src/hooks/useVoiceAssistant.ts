@@ -512,7 +512,7 @@ export function useVoiceAssistant() {
           await ttsRef.current.waitForQueueIdle();
         } catch (fallbackErr) {
           setErrorBanner(
-            `Pocket TTS Tamil INT4 synthesis failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`
+            `Ninada v5.1.2 TTS synthesis failed: ${fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr)}`
           );
         }
       } finally {
@@ -555,8 +555,9 @@ export function useVoiceAssistant() {
       stateRef.current = "SPEAKING";
       setState("SPEAKING");
       vadRef.current?.setBargeInMode(true);
-      // Play via unlocked HTMLAudioElement Media pipeline (identical full volume & speed as Replay!)
-      ttsRef.current?.enqueueMediaWaveform(chunk.pcm, chunk.sampleRate);
+      // Sample-exact 0.000ms gapless Web Audio scheduling for real-time streamed 24 kHz Mimi frames
+      // (WebRTC is DataChannel-only with zero m=audio transceiver, so OS Media volume stays at 100%!)
+      ttsRef.current?.enqueueWaveform(chunk.pcm, chunk.sampleRate);
     });
 
     const unsubEvent = client.onEvent((ev: WebRtcIncomingEvent) => {

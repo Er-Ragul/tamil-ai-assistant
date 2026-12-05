@@ -45,7 +45,7 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({ messages, showDi
       <div className="transcript-empty">
         <p className="empty-ta">வணக்கம்! தமிழில் பேசுங்கள் அல்லது கீழே தட்டச்சு செய்யுங்கள்.</p>
         <p className="empty-en">
-          100% local voice assistant — Silero VAD, AI4Bharat IndicConformer INT8, Gemma 4 E2B, and Pocket TTS Tamil INT4 ONNX.
+          100% local voice assistant — Silero VAD, Parakeet-Tamil-Kili INT8, Gemma 4 E2B (Casual Tanglish), and Ninada v5.1.2 24 kHz ONNX.
         </p>
         <div className="sample-hints">
           <span>"வணக்கம், எப்படி இருக்கிறீர்கள்?"</span>

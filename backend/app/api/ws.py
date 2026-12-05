@@ -7,16 +7,26 @@ import base64
 import logging
 import re
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.audio.processing import AudioValidationError, validate_and_prepare_pcm16k
 from app.config import get_settings
+from app.services.conversation_memory import (
+    AppointmentMemoryState,
+    build_hospital_memory_state,
+    validate_reply_against_state,
+)
 from app.services.llm_service import LLMServiceError, get_llm_service
 from app.services.pipeline_queue import get_inference_queue
+from app.services.session_store import get_session_store
 from app.services.stt_service import STTServiceError, get_stt_service
-from app.services.tamil_normalizer import extract_ready_streaming_phrases as _extract_ready_sentences
+from app.services.tamil_normalizer import (
+    detect_spoken_phone_language,
+    extract_ready_streaming_phrases as _extract_ready_sentences,
+)
 from app.services.tts_service import TTSServiceError, get_tts_service
 
 logger = logging.getLogger(__name__)
@@ -34,6 +44,9 @@ async def conversation_ws(websocket: WebSocket) -> None:
 
     active_task: Optional[asyncio.Task[None]] = None
     active_cancel: Optional[asyncio.Event] = None
+    phone_digit_style: str = "ta"
+    ws_session_id = f"ws-{uuid.uuid4().hex[:12]}"
+    session_store = get_session_store()
 
     async def safe_send(payload: Dict[str, Any]) -> None:
         try:
@@ -55,6 +68,7 @@ async def conversation_ws(websocket: WebSocket) -> None:
         active_cancel = None
 
     async def run_turn(msg: Dict[str, Any], cancel_event: asyncio.Event) -> None:
+        nonlocal phone_digit_style
         turn_id = msg.get("turn_id") or str(int(time.time() * 1000))
         history: List[Dict[str, str]] = msg.get("history") or []
         req_settings: Dict[str, Any] = msg.get("settings") or {}
@@ -112,6 +126,10 @@ async def conversation_ws(websocket: WebSocket) -> None:
                     )
 
                 user_text = stt_res.text.strip()
+                if not history:
+                    phone_digit_style = "ta"
+                if stt_res.spoken_number_lang in ("ta", "en"):
+                    phone_digit_style = stt_res.spoken_number_lang
                 metrics["stt_recognition_ms"] = stt_res.recognition_ms
                 metrics["audio_duration_s"] = round(duration_s, 3)
 
@@ -142,15 +160,45 @@ async def conversation_ws(websocket: WebSocket) -> None:
                         "message": "Message cannot be empty.",
                     })
                     return
+                if not history:
+                    phone_digit_style = "ta"
+                typed_phone_lang = detect_spoken_phone_language(user_text)
+                if typed_phone_lang in ("ta", "en"):
+                    has_tamil_script = bool(re.search(r"[\u0B80-\u0BFF]", user_text))
+                    has_en_digit_word = bool(re.search(r"\b(zero|one|two|three|four|five|six|seven|eight|nine|double|triple)\b", user_text, re.IGNORECASE))
+                    if has_tamil_script and typed_phone_lang == "en" and not has_en_digit_word:
+                        phone_digit_style = "ta"
+                    else:
+                        phone_digit_style = typed_phone_lang
 
             if cancel_event.is_set():
                 return
 
-            # Step 2: Streaming Gemma 4 E2B + Real-Time Sentence-by-Sentence MMS-TTS ONNX
+            # Step 2: Update durable per-session JSON booking store BEFORE invoking Gemma 4 E2B
             await safe_send({"type": "state", "turn_id": turn_id, "state": "GENERATING_RESPONSE"})
             reply_text = ""
+            mem_state: Optional[AppointmentMemoryState] = None
+            if llm.is_hospital_booking_prompt():
+                is_new_session = len(history) == 0
+                session_rec = session_store.load_session(ws_session_id, reset=is_new_session)
+                mem_state = build_hospital_memory_state(
+                    history,
+                    user_text,
+                    prior_booking=session_rec["booking"],
+                    prior_last_assistant=session_rec.get("last_assistant_text", ""),
+                )
+                session_store.save_user_turn(
+                    ws_session_id,
+                    user_text=user_text,
+                    booking_updates=mem_state.to_booking_dict(),
+                    extracted_fields=mem_state.extracted_fields,
+                    action_code=mem_state.action_code,
+                    phone_digit_style=phone_digit_style,
+                    reset=is_new_session,
+                )
 
             stream_backend_tts = voice_playback and tts_mode == "backend-onnx" and not settings.low_memory_mode
+            overlap_llm_tts = stream_backend_tts and mem_state is None
             tts_sentence_queue: Optional[asyncio.Queue[Optional[str]]] = (
                 asyncio.Queue() if stream_backend_tts else None
             )
@@ -185,6 +233,7 @@ async def conversation_ws(websocket: WebSocket) -> None:
                             emotion_id=emotion_id,
                             length_scale=length_scale,
                             is_continuation=prev_ended_mid_sentence,
+                            phone_lang=phone_digit_style,
                         )
                     except TTSServiceError as tts_err:
                         logger.warning("Skipping non-synthesizable TTS chunk: %s", tts_err)
@@ -220,18 +269,20 @@ async def conversation_ws(websocket: WebSocket) -> None:
                         temperature=temperature,
                         max_tokens=max_tokens,
                         cancel_event=cancel_event,
+                        memory_state=mem_state,
                     ):
                         if cancel_event.is_set():
                             return
                         if ev["type"] == "delta":
                             tok = ev["token"]
-                            await safe_send({
-                                "type": "llm_delta",
-                                "turn_id": turn_id,
-                                "token": tok,
-                                "first_token_ms": ev["first_token_ms"],
-                            })
-                            if tts_sentence_queue is not None:
+                            if overlap_llm_tts or mem_state is None:
+                                await safe_send({
+                                    "type": "llm_delta",
+                                    "turn_id": turn_id,
+                                    "token": tok,
+                                    "first_token_ms": ev["first_token_ms"],
+                                })
+                            if overlap_llm_tts and tts_sentence_queue is not None:
                                 sentence_buf += tok
                                 ready_sents, sentence_buf = _extract_ready_sentences(
                                     sentence_buf,
@@ -248,6 +299,22 @@ async def conversation_ws(websocket: WebSocket) -> None:
                 if cancel_event.is_set():
                     return
 
+                if mem_state is not None:
+                    reply_text, guardrail_reason = validate_reply_against_state(reply_text, mem_state)
+                    if guardrail_reason:
+                        logger.warning("WS guardrail (%s) corrected reply -> %r", guardrail_reason, reply_text)
+                    session_store.save_assistant_turn(
+                        ws_session_id,
+                        assistant_text=reply_text,
+                        action_code=mem_state.action_code,
+                        hospital_introduced=(
+                            mem_state.hospital_introduced
+                            or mem_state.action_code in ("BARE_GREETING", "DIRECT_GREETING")
+                        ),
+                        verified=(mem_state.already_verified or mem_state.action_code == "VERIFY"),
+                        confirmed=(mem_state.already_confirmed or mem_state.action_code == "CONFIRM"),
+                    )
+
                 await safe_send({
                     "type": "llm_done",
                     "turn_id": turn_id,
@@ -257,8 +324,11 @@ async def conversation_ws(websocket: WebSocket) -> None:
 
                 # Flush remaining tail text into real-time TTS worker
                 if tts_sentence_queue is not None and tts_worker_task is not None:
-                    if sentence_buf.strip():
-                        await tts_sentence_queue.put(sentence_buf.strip())
+                    if overlap_llm_tts:
+                        if sentence_buf.strip():
+                            await tts_sentence_queue.put(sentence_buf.strip())
+                    elif reply_text:
+                        await tts_sentence_queue.put(reply_text)
                     await tts_sentence_queue.put(None)
                     await tts_worker_task
                     metrics["tts_generation_ms"] = round(tts_total_gen_ms, 2)
@@ -292,6 +362,7 @@ async def conversation_ws(websocket: WebSocket) -> None:
                         speaker_id=speaker_id,
                         emotion_id=emotion_id,
                         length_scale=length_scale,
+                        phone_lang=phone_digit_style,
                     )
 
                 if cancel_event.is_set():
