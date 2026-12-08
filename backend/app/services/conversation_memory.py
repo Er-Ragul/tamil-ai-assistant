@@ -18,6 +18,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.services.tamil_normalizer import convert_spoken_tamil_numbers_to_digits
+
 
 @dataclass
 class AppointmentMemoryState:
@@ -235,18 +237,18 @@ _NON_NAME_WORDS = frozenset({
 
 _CLEAN_SYMPTOM_MAP = [
     (re.compile(r"காய்ச்சல்|ஜுரம்|\bfever\b", re.IGNORECASE), "fever"),
-    (re.compile(r"தலைவலி|தலை\s*வலி|தல\s*வலி|தளவளி|தலவலி|செலவலி|\bheadache\b", re.IGNORECASE), "headache"),
+    (re.compile(r"தலைவலி|தலை\s*வ(?:லி|ளி|ழி)|தல\s*வ(?:லி|ளி|ழி)|தள\s*வ(?:லி|ளி|ழி)|தளவளி|தலவலி|செலவலி|\bheadache\b", re.IGNORECASE), "headache"),
     (re.compile(r"தொண்டை\s*வலி|த்ரோட்\s*பெயின்|\bthroat\s*pain\b|\bthroat\b", re.IGNORECASE), "throat pain"),
     (re.compile(r"குமட்ட|கொமட்ட|கொோமட்ட|\bnausea\b", re.IGNORECASE), "nausea"),
     (re.compile(r"சளி|\bcold\b", re.IGNORECASE), "cold"),
-    (re.compile(r"இருமல்|இரும்பல்|\bcough\b", re.IGNORECASE), "cough"),
+    (re.compile(r"இருமல்|இரும்பல்|இரும்பல|எரும்பல்|எரும்பல|\bcough\b", re.IGNORECASE), "cough"),
     (re.compile(r"rumat[a-z]*|romat[a-z]*|rheumat[a-z]*|arthritis", re.IGNORECASE), "rheumatoid problem"),
     (re.compile(r"மூட்டு\s*வலி|\bknee\s*pain\b|\bjoint\s*pain\b", re.IGNORECASE), "joint pain"),
     (re.compile(r"கை\s*வலி|கைவலி|கைவளி|கை\s*வளி|\b(?:hand|arm)\s*pain\b", re.IGNORECASE), "hand pain"),
     (re.compile(r"கால்\s*வலி|கால்வலி|கால்வளி|கால்\s*வளி|\bleg\s*pain\b", re.IGNORECASE), "leg pain"),
     (re.compile(r"வ(?:யி|ைி|ை)(?:று|த்து|ற|ரு)?\s*வலி|\bstomach\s*pain\b|\babdominal\s*pain\b", re.IGNORECASE), "stomach pain"),
     (re.compile(r"முதுகு\s*வலி|\bback\s*pain\b", re.IGNORECASE), "back pain"),
-    (re.compile(r"உடம்பு\s*வலி|\bbody\s*pain\b", re.IGNORECASE), "body pain"),
+    (re.compile(r"உடம்பு\s*வ(?:லி|ளி|ழி)|\bbody\s*pain\b", re.IGNORECASE), "body pain"),
     (re.compile(r"பல்\s*வலி|\btooth\s*pain\b|\bdental\b", re.IGNORECASE), "tooth pain"),
     (re.compile(r"\bthyroid\b", re.IGNORECASE), "thyroid issue"),
     (re.compile(r"\bmigraine\b", re.IGNORECASE), "migraine"),
@@ -390,14 +392,25 @@ def _is_valid_phone(digits: str) -> bool:
 
 
 def _extract_phone(text: str) -> Optional[str]:
-    m = _PHONE_RE.search(text)
-    if m and _is_valid_phone(m.group(1)):
-        return m.group(1)
-    m2 = _PHONE_GROUPED_RE.search(text)
-    if m2:
-        digits = re.sub(r"\D", "", m2.group(1))
-        if _is_valid_phone(digits):
-            return digits
+    for candidate in (text, convert_spoken_tamil_numbers_to_digits(text)):
+        # 1. Exact 10-digit (with optional +91 prefix)
+        m = _PHONE_RE.search(candidate)
+        if m and _is_valid_phone(m.group(1)):
+            return m.group(1)
+        # 2. 12-digit Indian country code (91[6-9]XXXXXXXXX) or 11-digit trunk zero (0[6-9]XXXXXXXXX)
+        m_cc = re.search(r"(?<!\d)(?:91|0)([6-9]\d{9})(?!\d)", candidate)
+        if m_cc and _is_valid_phone(m_cc.group(1)):
+            return m_cc.group(1)
+        # 3. Spaced / hyphenated phone groups (e.g. "70106 23482", "07010-623482", "91 70106 23482")
+        m2 = _PHONE_GROUPED_RE.search(candidate)
+        if m2:
+            digits = re.sub(r"\D", "", m2.group(1))
+            if len(digits) == 12 and digits.startswith("91") and digits[2] in "6789":
+                digits = digits[2:]
+            elif len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
+                digits = digits[1:]
+            if _is_valid_phone(digits):
+                return digits
     return None
 
 
@@ -720,7 +733,7 @@ def build_hospital_memory_state(
         and (
             _AFFIRM_RE.match(cur)
             or re.search(
-                r"\b(?:yes|ok|okay|correct|confirm)\b|ஆமா|சரி|கரெக்ட்|கன்பார்ம்|correct[\-]?ஆ",
+                r"\b(?:yes|ok|okay|correct|confirm|perfect)\b|ஆமா|சரி|கரெக்ட்|கன்பார்ம்|correct[\-]?ஆ|perfect[\-]?ஆ",
                 cur,
                 re.IGNORECASE,
             )

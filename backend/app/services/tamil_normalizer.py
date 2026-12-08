@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 _ONES = {
     0: "பூஜ்யம்",
@@ -686,32 +686,40 @@ def detect_spoken_phone_language(raw_stt_text: str) -> str | None:
         flags=re.IGNORECASE,
     )
     ta_count = 0
-    en_count = 0
+    en_word_count = 0
+    raw_digit_count = 0
     for tok in s.split():
         clean = tok.strip(".,!?;:\"'()[]+").lower()
         if not clean:
             continue
         digits_only = clean.replace("-", "")
         if digits_only.isdigit():
-            # Parakeet writes English digits as ASCII digits/words and Tamil numbers as Tamil words
-            en_count += len(digits_only)
+            # Parakeet converts English digits (and occasionally spoken Tamil tens like "10", "3482") to ASCII
+            raw_digit_count += len(digits_only)
         elif clean in _PURE_TAMIL_DIGIT_WORDS:
             ta_count += 1
         elif clean in _ENGLISH_OR_TANGLISH_DIGIT_WORDS:
-            en_count += 1
+            en_word_count += 1
         elif (
             clean in _SPOKEN_TEENS
             or clean in _SPOKEN_TENS_STANDALONE
             or clean in _SPOKEN_SANDHI_COMPOUNDS
+            or clean in _SPOKEN_HUNDREDS
         ):
             ta_count += 2
+        elif clean in _SPOKEN_THOUSANDS:
+            ta_count += 4
         elif clean in _SPOKEN_TENS_COMBINE:
             ta_count += 1
 
-    total = ta_count + en_count
+    total = ta_count + en_word_count + raw_digit_count
     if total < 5:
         return None
-    return "ta" if ta_count >= en_count else "en"
+    # Parakeet never emits Tamil number words when caller speaks English digits;
+    # if any Tamil number words appear without spoken English digit words, caller spoke Tamil!
+    if ta_count >= 2 and en_word_count == 0:
+        return "ta"
+    return "ta" if ta_count >= (en_word_count + raw_digit_count) else "en"
 
 
 # ---------------------------------------------------------------------------
@@ -727,7 +735,7 @@ _SPOKEN_SINGLE_DIGITS: Dict[str, int] = {
     "நான்கு": 4, "நாலு": 4,
     "ஐந்து": 5, "அஞ்சு": 5, "அஞ்சி": 5,
     "ஆறு": 6, "ஆரு": 6,
-    "ஏழு": 7, "ஏலு": 7,
+    "ஏழு": 7, "ஏலு": 7, "ஏளு": 7,
     "எட்டு": 8,
     "ஒன்பது": 9, "ஒம்போது": 9, "ஒன்போது": 9, "ஒம்பது": 9,
     # Tanglish English digits in Tamil script (IndicConformer variants)
@@ -765,7 +773,7 @@ _SPOKEN_TENS_STANDALONE: Dict[str, int] = {
     "நாற்பது": 40, "நாப்பது": 40, "நாற்பதுவு": 40, "forty": 40, "பார்டி": 40, "ஃபார்டி": 40,
     "ஐம்பது": 50, "அம்பது": 50, "ஐம்பதுவு": 50, "fifty": 50, "பிப்டி": 50, "ஃபிஃப்டி": 50,
     "அறுபது": 60, "அருபது": 60, "அறுவது": 60, "அருவது": 60, "sixty": 60, "சிக்ஸ்டி": 60,
-    "எழுபது": 70, "எழுவது": 70, "seventy": 70, "செவன்டி": 70,
+    "எழுபது": 70, "எழுவது": 70, "எலுவது": 70, "எலுபது": 70, "எளுவது": 70, "எளுபது": 70, "seventy": 70, "செவன்டி": 70,
     "எண்பது": 80, "எம்பது": 80, "eighty": 80, "எய்டி": 80,
     "தொண்ணூறு": 90, "தொன்னூறு": 90, "ninety": 90, "நைன்டி": 90,
 }
@@ -776,25 +784,28 @@ _SPOKEN_TENS_COMBINE: Dict[str, int] = {
     "நாற்பத்தி": 40, "நாப்பத்தி": 40, "நாற்பத்து": 40, "நாப்பத்து": 40, "நாற்பத்த": 40, "நாப்பத்த": 40,
     "ஐம்பத்தி": 50, "அம்பத்தி": 50, "ஐம்பத்து": 50, "அம்பத்து": 50, "ஐம்பத்த": 50, "அம்பத்த": 50,
     "அறுபத்தி": 60, "அருபத்தி": 60, "அறுவத்தி": 60, "அருவத்தி": 60,
-    "அறுபத்து": 60, "அறுவத்து": 60, "அறுபத்த": 60, "அருபத்த": 60, "அறுவத்த": 60, "அருவத்த": 60,
-    "எழுபத்தி": 70, "எழுவத்தி": 70, "எழுபத்து": 70, "எழுவத்து": 70, "எழுபத்த": 70, "எழுவத்த": 70,
-    "எண்பத்தி": 80, "எம்பத்தி": 80, "எண்பத்து": 80, "எண்பத்த": 80, "எம்பத்த": 80,
+    "அறுபத்து": 60, "அறுவத்து": 60, "அருபத்து": 60, "அருவத்து": 60,
+    "அறுபத்த": 60, "அருபத்த": 60, "அறுவத்த": 60, "அருவத்த": 60,
+    "எழுபத்தி": 70, "எழுவத்தி": 70, "எலுவத்தி": 70, "எலுபத்தி": 70, "எளுவத்தி": 70,
+    "எழுபத்து": 70, "எழுவத்து": 70, "எலுவத்து": 70, "எலுபத்து": 70,
+    "எழுபத்த": 70, "எழுவத்த": 70, "எலுவத்த": 70, "எலுபத்த": 70,
+    "எண்பத்தி": 80, "எம்பத்தி": 80, "எண்பத்து": 80, "எம்பத்து": 80, "எண்பத்த": 80, "எம்பத்த": 80,
     "தொண்ணூற்றி": 90, "தொண்ணூத்தி": 90, "தொன்னூற்றி": 90, "தொன்னூத்தி": 90, "தொண்ணூற்ற": 90, "தொண்ணூத்த": 90, "தொன்னூத்த": 90,
 }
 
 _SPOKEN_HUNDREDS: Dict[str, int] = {
     "நூறு": 100, "நூற்றி": 100, "நூத்தி": 100, "நூற்று": 100, "நூத்து": 100, "நூற்ற": 100,
-    "இருநூறு": 200, "இருநூற்றி": 200, "இருநூத்தி": 200, "இருநூற்று": 200, "இருநூற்ற": 200,
-    "முன்னூறு": 300, "முன்னூற்றி": 300, "முன்னூத்தி": 300, "முன்னூற்று": 300, "முன்னூற்ற": 300,
-    "நானூறு": 400, "நானூற்றி": 400, "நானூத்தி": 400, "நானூற்று": 400, "நானூற்ற": 400,
-    "ஐநூறு": 500, "ஐநூற்றி": 500, "ஐநூத்தி": 500, "ஐநூற்று": 500, "ஐநூற்ற": 500,
-    "அறுநூறு": 600, "அறுநூற்றி": 600, "அறுநூத்தி": 600,
-    "எழுநூறு": 700, "எழுநூற்றி": 700, "எழுநூத்தி": 700,
-    "எண்ணூறு": 800, "எண்ணூற்றி": 800, "எண்ணூத்தி": 800,
+    "இருநூறு": 200, "இருநூற்றி": 200, "இருநூத்தி": 200, "இருநூற்று": 200, "இருநூற்ற": 200, "ரெண்டுநூறு": 200, "ரெண்டுநூத்தி": 200,
+    "முன்னூறு": 300, "முன்னூற்றி": 300, "முன்னூத்தி": 300, "முன்னூற்று": 300, "முன்னூற்ற": 300, "மூணுநூறு": 300, "மூணுநூத்தி": 300,
+    "நானூறு": 400, "நானூற்றி": 400, "நானூத்தி": 400, "நானூற்று": 400, "நானூற்ற": 400, "நாலுநூறு": 400, "நாலுநூத்தி": 400,
+    "ஐநூறு": 500, "ஐநூற்றி": 500, "ஐநூத்தி": 500, "ஐநூற்று": 500, "ஐநூற்ற": 500, "அஞ்சுநூறு": 500, "அஞ்சுநூத்தி": 500,
+    "அறுநூறு": 600, "அறுநூற்றி": 600, "அறுநூத்தி": 600, "ஆறுநூறு": 600, "ஆறுநூத்தி": 600,
+    "எழுநூறு": 700, "எழுநூற்றி": 700, "எழுநூத்தி": 700, "எலுநூறு": 700, "எலுநூத்தி": 700, "ஏழுநூறு": 700, "ஏழுநூத்தி": 700,
+    "எண்ணூறு": 800, "எண்ணூற்றி": 800, "எண்ணூத்தி": 800, "எட்நூறு": 800, "எட்நூற்றி": 800, "எட்நூத்தி": 800, "எட்டுநூறு": 800, "எட்டுநூத்தி": 800,
     "தொள்ளாயிரம்": 900, "தொள்ளாயிரத்தி": 900, "தொள்ளாயிரத்து": 900,
 }
 
-# Build fused Tamil sandhi compounds (e.g. முப்பத்தைந்து=35, இருபத்தொன்று=21, தொண்ணூற்றெட்டு=98, நூற்றெட்டு=108)
+# Build fused Tamil sandhi compounds (e.g. முப்பத்தைந்து=35, அறுவத்ரெண்டு=62, முப்பத்ரெண்டு=32, தொண்ணூற்றெட்டு=98, நூற்றெட்டு=108)
 def _build_tamil_sandhi_compounds() -> Dict[str, int]:
     compounds: Dict[str, int] = {}
     t_stems = [
@@ -803,20 +814,20 @@ def _build_tamil_sandhi_compounds() -> Dict[str, int]:
         ("நாற்பத்", 40), ("நாப்பத்", 40),
         ("ஐம்பத்", 50), ("அம்பத்", 50),
         ("அறுபத்", 60), ("அருபத்", 60), ("அறுவத்", 60), ("அருவத்", 60),
-        ("எழுபத்", 70), ("எழுவத்", 70),
+        ("எழுபத்", 70), ("எழுவத்", 70), ("எலுவத்", 70), ("எலுபத்", 70), ("எளுவத்", 70),
         ("எண்பத்", 80), ("எம்பத்", 80),
     ]
     t_tails = [
-        ("தொன்று", 1), ("தொன்னு", 1), ("தொண்ணு", 1),
-        ("திரண்டு", 2), ("திரெண்டு", 2),
-        ("துமூன்று", 3), ("துமூணு", 3), ("திமூன்று", 3), ("திமூணு", 3),
+        ("தொன்று", 1), ("தொன்னு", 1), ("தொண்ணு", 1), ("ஒன்று", 1), ("ஒன்னு", 1), ("ஒண்ணு", 1),
+        ("திரண்டு", 2), ("திரெண்டு", 2), ("துரண்டு", 2), ("துரெண்டு", 2), ("ரெண்டு", 2), ("ரண்டு", 2),
+        ("துமூன்று", 3), ("துமூணு", 3), ("திமூன்று", 3), ("திமூணு", 3), ("மூன்று", 3), ("மூணு", 3),
         ("துநான்கு", 4), ("துநாலு", 4), ("திநான்கு", 4), ("திநாலு", 4),
-        ("தினாலு", 4), ("துனாலு", 4), ("தினான்கு", 4), ("துனான்கு", 4),
-        ("தைந்து", 5), ("தந்து", 5), ("தஞ்சு", 5), ("தஞ்சி", 5),
-        ("தாறு", 6),
-        ("தேழு", 7),
-        ("தெட்டு", 8),
-        ("தொன்பது", 9), ("தொம்போது", 9),
+        ("தினாலு", 4), ("துனாலு", 4), ("தினான்கு", 4), ("துனான்கு", 4), ("நாலு", 4), ("னாலு", 4), ("நான்கு", 4),
+        ("தைந்து", 5), ("தந்து", 5), ("தஞ்சு", 5), ("தஞ்சி", 5), ("ஐந்து", 5), ("அஞ்சு", 5), ("அஞ்சி", 5),
+        ("தாறு", 6), ("ஆறு", 6),
+        ("தேழு", 7), ("தேலு", 7), ("ஏழு", 7), ("ஏலு", 7),
+        ("தெட்டு", 8), ("எட்டு", 8),
+        ("தொன்பது", 9), ("தொம்போது", 9), ("ஒன்பது", 9), ("ஒம்போது", 9),
     ]
     for stem, base in t_stems:
         for tail, d in t_tails:
@@ -849,14 +860,14 @@ _SPOKEN_SANDHI_COMPOUNDS: Dict[str, int] = _build_tamil_sandhi_compounds()
 
 _SPOKEN_THOUSANDS: Dict[str, int] = {
     "ஆயிரம்": 1000, "ஆயிரத்து": 1000, "ஆயிரத்தி": 1000,
-    "இரண்டாயிரம்": 2000, "ரெண்டாயிரம்": 2000, "இரண்டாயிரத்து": 2000, "ரெண்டாயிரத்து": 2000, "இரண்டாயிரத்தி": 2000,
+    "இரண்டாயிரம்": 2000, "ரெண்டாயிரம்": 2000, "இரண்டாயிரத்து": 2000, "ரெண்டாயிரத்து": 2000, "இரண்டாயிரத்தி": 2000, "ரெண்டாயிரத்தி": 2000,
     "மூவாயிரம்": 3000, "மூவாயிரத்து": 3000, "மூவாயிரத்தி": 3000,
-    "நாலாயிரம்": 4000, "நான்காயிரம்": 4000, "நாலாயிரத்து": 4000,
-    "ஐயாயிரம்": 5000, "அஞ்சாயிரம்": 5000, "ஐயாயிரத்து": 5000,
-    "ஆறாயிரம்": 6000, "ஆறாயிரத்து": 6000,
-    "ஏழாயிரம்": 7000, "ஏழாயிரத்து": 7000,
-    "எட்டாயிரம்": 8000, "எட்டாயிரத்து": 8000,
-    "ஒன்பதாயிரம்": 9000, "ஒன்பதாயிரத்து": 9000,
+    "நாலாயிரம்": 4000, "நான்காயிரம்": 4000, "நாலாயிரத்து": 4000, "நாலாயிரத்தி": 4000, "நான்காயிரத்து": 4000,
+    "ஐயாயிரம்": 5000, "அஞ்சாயிரம்": 5000, "ஐயாயிரத்து": 5000, "ஐயாயிரத்தி": 5000, "அஞ்சாயிரத்து": 5000, "அஞ்சாயிரத்தி": 5000,
+    "ஆறாயிரம்": 6000, "ஆறாயிரத்து": 6000, "ஆறாயிரத்தி": 6000,
+    "ஏழாயிரம்": 7000, "ஏழாயிரத்து": 7000, "ஏழாயிரத்தி": 7000, "ஏலாயிரம்": 7000, "ஏலாயிரத்து": 7000, "ஏலாயிரத்தி": 7000,
+    "எட்டாயிரம்": 8000, "எட்டாயிரத்து": 8000, "எட்டாயிரத்தி": 8000,
+    "ஒன்பதாயிரம்": 9000, "ஒன்பதாயிரத்து": 9000, "ஒன்பதாயிரத்தி": 9000, "ஒம்பதாயிரம்": 9000, "ஒம்பதாயிரத்து": 9000,
 }
 
 _SPOKEN_REPEAT_MULT: Dict[str, int] = {
@@ -864,8 +875,11 @@ _SPOKEN_REPEAT_MULT: Dict[str, int] = {
     "ட்ரிபிள்": 3, "திரிபிள்": 3, "ட்ரிபள்": 3, "ட்ரிப்ள்": 3, "triple": 3,
 }
 
-# Filler syllables IndicConformer occasionally inserts inside English digit runs (e.g. "ஓ" before "ஃபோர்")
-_DIGIT_RUN_SKIP = frozenset({"ஓ", "அ"})
+# Spoken hesitation fillers that callers or STT may insert mid-phone-number (e.g. "7010 அறுவத்ரெண்டு ஆஹ் 3482")
+_DIGIT_RUN_SKIP = frozenset({
+    "ஓ", "அ", "ஆ", "ஆஹ்", "ஆஹ", "அஹ்", "உம்", "ம்", "ஹம்",
+    "um", "uh", "ah", "and",
+})
 
 
 def _classify_number_token(raw: str) -> Tuple[str, int | str]:
@@ -921,94 +935,155 @@ def _classify_number_token(raw: str) -> Tuple[str, int | str]:
 
 
 def _resolve_number_run(run: List[Tuple[str, int | str, str]]) -> str:
-    """Resolve a contiguous run of spoken-number tokens into clean ASCII digits."""
-    kinds = [k for k, _, _ in run]
-    has_scale = any(k in ("hundred", "thousand", "scale_100", "scale_1000") for k in kinds)
+    """Resolve a contiguous run of spoken-number tokens into clean ASCII digits.
 
-    # 1. No hundred/thousand scales: first fold local (tens_comb + 1..9), (English tens + 1..9),
-    #    and (double/triple + digit) pairs into atomic number chunks, then concatenate multiple chunks!
-    #    Examples:
-    #      - "முப்பத்தி அஞ்சு" -> [35] -> "35"
-    #      - "thirty five" -> [35] -> "35"
-    #      - "எழுபது பத்து அறுவத்தி இரண்டு முப்பத்தினாலு எண்பத்தி இரண்டு" -> [70, 10, 62, 34, 82] -> "7010623482"
-    #      - "493 எண்பத்த 2" -> ["493", 82] -> "49382"
-    #      - "எட்டு இரண்டு" -> [8, 2] -> "82" (NEVER 8+2=10!)
-    if not has_scale:
-        chunks: List[str] = []
-        idx = 0
-        while idx < len(run):
-            k, v, raw_tok = run[idx]
-            if k == "repeat" and idx + 1 < len(run):
-                nk, nv, _ = run[idx + 1]
-                if nk in ("digit", "raw_digits"):
-                    chunks.append(str(nv) * int(v))
-                    idx += 2
-                    continue
-            if k == "tens_comb" and idx + 1 < len(run):
-                nk, nv, _ = run[idx + 1]
-                if nk == "digit" and 1 <= int(nv) <= 9:
-                    chunks.append(str(int(v) + int(nv)))
-                    idx += 2
-                    continue
-                if nk == "raw_digits" and len(str(nv)) == 1 and str(nv) != "0":
-                    chunks.append(str(int(v) + int(str(nv))))
-                    idx += 2
-                    continue
-            if k == "tens" and idx + 1 < len(run):
-                # English/Tanglish tens ("thirty five", "twenty eight") combine with following 1..9;
-                # Tamil standalone tens ("எழுபது பத்து" = 70 10, "எழுபது இரண்டு" = 70 2) stay distinct!
-                nk, nv, _ = run[idx + 1]
-                raw_clean = raw_tok.strip(".,!?;:\"'()[]").lower()
-                is_english_ten = raw_clean.isascii() or raw_clean in _ENGLISH_OR_TANGLISH_DIGIT_WORDS
-                if is_english_ten and nk == "digit" and 1 <= int(nv) <= 9:
-                    chunks.append(str(int(v) + int(nv)))
-                    idx += 2
-                    continue
-                if is_english_ten and nk == "raw_digits" and len(str(nv)) == 1 and str(nv) != "0":
-                    chunks.append(str(int(v) + int(str(nv))))
-                    idx += 2
-                    continue
-            if k != "repeat":
-                chunks.append(str(v))
-            idx += 1
-        joined = "".join(chunks)
-        if joined:
-            return joined
-
-    # 2. Compound arithmetic number with hundreds/thousands (e.g. "இரண்டாயிரத்து இருபத்தி ஆறு" -> 2026, "நூற்ற எட்டு" -> 108)
-    total = 0
-    current = 0
+    Uses a 3-pass magnitude-aware folder so:
+      - Genuine descending arithmetic numbers add accurately:
+          * "முப்பத்தி அஞ்சு" -> "35"
+          * "நானூத்தி எண்பத்தி ரெண்டு" -> "482"
+          * "நூற்ற எட்டு" -> "108"
+          * "இரண்டாயிரத்து இருபத்தி ஆறு" -> "2026"
+          * "ஆயிரத்து ஐநூறு" -> "1500"
+      - Phone / serial digit sequences concatenate independent groups EVEN when a 3-digit
+        hundred appears inside the phone number (NEVER adding 70+10+62+34+400+82 = 658!):
+          * "எழுபது பத்து அறுவத்தி ரெண்டு மூணு நானூத்தி எண்பத்தி ரெண்டு" -> "7010623482"
+          * "எலுவது 10 அறுவத்ரெண்டு 3482" -> "7010623482"
+          * "493 எண்பத்த 2" -> "49382"
+          * "எட்டு இரண்டு" -> "82"
+    """
+    # Pass 1: Fold local (repeat + digit), (tens_comb + 1..9), and (English/Tanglish tens + 1..9)
+    #         preserving leading zeros on raw_digits / single zero ("0") via ("raw", str).
+    stage1: List[Tuple[str, int | str]] = []
     idx = 0
-    while idx < len(run):
-        k, v, _ = run[idx]
-        if k == "repeat" and idx + 1 < len(run) and run[idx + 1][0] in ("digit", "raw_digits"):
-            rep_s = str(run[idx + 1][1]) * int(v)
-            return rep_s if len(run) == 2 else str(total + current) + rep_s
-        if k == "thousand":
-            total += int(v)
-        elif k == "scale_1000":
-            total += (current if current > 0 else 1) * 1000
-            current = 0
-        elif k == "hundred":
-            current += int(v)
-        elif k == "scale_100":
-            current = (current if current > 0 else 1) * 100
-        elif k in ("tens_comb", "tens", "teen", "digit", "compound_val"):
-            current += int(v)
+    n = len(run)
+    while idx < n:
+        k, v, raw_tok = run[idx]
+        if k == "repeat" and idx + 1 < n:
+            nk, nv, _ = run[idx + 1]
+            if nk in ("digit", "raw_digits"):
+                stage1.append(("raw", str(nv) * int(v)))
+                idx += 2
+                continue
+            idx += 1
+            continue
+        if k == "tens_comb" and idx + 1 < n:
+            nk, nv, _ = run[idx + 1]
+            if nk == "digit" and 1 <= int(nv) <= 9:
+                stage1.append(("num", int(v) + int(nv)))
+                idx += 2
+                continue
+            if nk == "raw_digits" and len(str(nv)) == 1 and str(nv) != "0":
+                stage1.append(("num", int(v) + int(str(nv))))
+                idx += 2
+                continue
+        if k == "tens" and idx + 1 < n:
+            nk, nv, _ = run[idx + 1]
+            raw_clean = raw_tok.strip(".,!?;:\"'()[]").lower()
+            is_english_ten = raw_clean.isascii() or raw_clean in _ENGLISH_OR_TANGLISH_DIGIT_WORDS
+            if is_english_ten and nk == "digit" and 1 <= int(nv) <= 9:
+                stage1.append(("num", int(v) + int(nv)))
+                idx += 2
+                continue
+            if is_english_ten and nk == "raw_digits" and len(str(nv)) == 1 and str(nv) != "0":
+                stage1.append(("num", int(v) + int(str(nv))))
+                idx += 2
+                continue
+
+        if k in ("thousand", "hundred", "scale_1000", "scale_100"):
+            stage1.append((k, int(v)))
         elif k == "raw_digits":
-            if total == 0 and current == 0:
-                current = int(str(v))
-            elif len(str(v)) == 1 and current > 0 and current % 10 == 0:
-                # Combining ten/hundred + single digit (e.g. "இருபத்த 8" -> 28, "எண்பத்த 2" -> 82)
-                current += int(str(v))
-            elif len(str(v)) <= 2 and current >= 100 and current % 100 == 0:
-                # Combining hundred + 1-2 digits (e.g. "நூற்றி 25" -> 125)
-                current += int(str(v))
-            else:
-                return str(total + current) + str(v)
+            stage1.append(("raw", str(v)))
+        elif k == "digit" and int(v) == 0:
+            stage1.append(("raw", "0"))
+        elif k in ("digit", "teen", "tens", "tens_comb", "compound_val"):
+            stage1.append(("num", int(v)))
         idx += 1
 
-    return str(total + current)
+    # Pass 2: Fold English standalone scales ("five hundred" -> hundred(500), "two thousand" -> thousand(2000))
+    stage2: List[Tuple[str, int | str]] = []
+    for k, v in stage1:
+        if k == "scale_100":
+            if stage2 and stage2[-1][0] == "num" and 1 <= int(stage2[-1][1]) <= 9:
+                mult = int(stage2.pop()[1])
+                stage2.append(("hundred", mult * 100))
+            else:
+                stage2.append(("hundred", 100))
+        elif k == "scale_1000":
+            if stage2 and stage2[-1][0] == "num" and 1 <= int(stage2[-1][1]) <= 99:
+                mult = int(stage2.pop()[1])
+                stage2.append(("thousand", mult * 1000))
+            else:
+                stage2.append(("thousand", 1000))
+        else:
+            stage2.append((k, v))
+
+    # Pass 3: Fold strictly descending (thousand -> [hundred] -> [<100]) and (hundred -> [<100])
+    #         then concatenate all independent groups cleanly!
+    out_groups: List[str] = []
+    idx = 0
+    m = len(stage2)
+    while idx < m:
+        k, v = stage2[idx]
+        if k == "thousand":
+            val = int(v)
+            idx += 1
+            if idx < m and stage2[idx][0] == "hundred":
+                val += int(stage2[idx][1])
+                idx += 1
+            if idx < m:
+                nk, nv = stage2[idx]
+                if nk == "num" and 1 <= int(nv) < 100:
+                    val += int(nv)
+                    idx += 1
+                elif nk == "raw" and 1 <= len(str(nv)) <= 2 and not str(nv).startswith("0"):
+                    val += int(str(nv))
+                    idx += 1
+            out_groups.append(str(val))
+        elif k == "hundred":
+            val = int(v)
+            idx += 1
+            if idx < m:
+                nk, nv = stage2[idx]
+                if nk == "num" and 1 <= int(nv) < 100:
+                    val += int(nv)
+                    idx += 1
+                elif nk == "raw" and 1 <= len(str(nv)) <= 2 and not str(nv).startswith("0"):
+                    val += int(str(nv))
+                    idx += 1
+            out_groups.append(str(val))
+        else:
+            out_groups.append(str(v))
+            idx += 1
+
+    joined = "".join(out_groups)
+
+    # Adaptive 11-digit boundary-overlap recovery for mixed spoken phone groupings:
+    # Callers often chunk a 10-digit number like 7010623482 as "70, 10, 62, 34, 482"
+    # (saying '34' then '482', naturally overlapping the boundary digit '4').
+    # When an 11-digit multi-group recital (not starting with trunk '0') has a single unambiguous
+    # boundary overlap between multi-digit groups, deduplicate that shared boundary digit to form
+    # the 10-digit candidate (always read back to caller during VERIFY for confirmation).
+    if len(joined) == 11 and not joined.startswith("0") and len(out_groups) >= 3:
+        overlap_indices = [
+            gi
+            for gi in range(len(out_groups) - 1)
+            if len(out_groups[gi]) >= 2
+            and len(out_groups[gi + 1]) >= 2
+            and out_groups[gi][-1] == out_groups[gi + 1][0]
+        ]
+        # Prefer a single overlap involving a 3-digit hundred group (e.g. "34" + "482") if multiple exist
+        hundred_overlaps = [gi for gi in overlap_indices if len(out_groups[gi + 1]) == 3]
+        chosen_idx: Optional[int] = None
+        if len(overlap_indices) == 1:
+            chosen_idx = overlap_indices[0]
+        elif len(hundred_overlaps) == 1:
+            chosen_idx = hundred_overlaps[0]
+        if chosen_idx is not None:
+            fixed_groups = list(out_groups)
+            fixed_groups[chosen_idx + 1] = fixed_groups[chosen_idx + 1][1:]
+            return "".join(fixed_groups)
+
+    return joined
 
 
 def convert_spoken_tamil_numbers_to_digits(text: str) -> str:
@@ -1108,15 +1183,21 @@ def convert_spoken_tamil_numbers_to_digits(text: str) -> str:
                 if sk not in ("none", "repeat", "raw_digits"):
                     nk, nv, n_suffix = sk, sv, "க்கு"
             if nk == "none":
-                # Allow skipping a single stray IndicConformer vowel filler (e.g. "ஓ") inside a long digit sequence
-                if n_core in _DIGIT_RUN_SKIP and len(run) >= 3 and j + 1 < n:
+                # Spoken English "o" / "oh" inside a phone digit run means zero ("seven oh one oh" -> 7010)
+                if n_core.lower() in ("o", "oh") and j + 1 < n:
                     nnk, _ = _classify_number_token(tokens[j + 1])
-                    if nnk in ("digit", "repeat", "raw_digits"):
-                        j += 1
-                        continue
-                break
-            # Allow comma pauses inside spoken phone sequences (single digits OR formal Tamil pairs like "எழுபது, பத்து, அறுவத்தி இரண்டு")
-            if end_trail == "," and nk not in ("digit", "repeat", "raw_digits", "teen", "tens", "tens_comb", "compound_val"):
+                    if nnk != "none":
+                        nk, nv = "digit", 0
+                if nk == "none":
+                    # Skip brief spoken hesitation fillers ("ஆஹ்", "உம்", "and") inside a phone number run
+                    if n_core.lower() in _DIGIT_RUN_SKIP and len(run) >= 2 and j + 1 < n:
+                        nnk, _ = _classify_number_token(tokens[j + 1])
+                        if nnk != "none":
+                            j += 1
+                            continue
+                    break
+            # Allow comma pauses inside spoken phone sequences (digits, pairs, hundreds, thousands)
+            if end_trail == "," and nk not in ("digit", "repeat", "raw_digits", "teen", "tens", "tens_comb", "compound_val", "hundred", "thousand"):
                 break
             run.append((nk, nv, nxt))
             end_trail = f"{n_suffix}{n_trail}"

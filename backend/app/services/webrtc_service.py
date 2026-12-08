@@ -401,6 +401,8 @@ class WebRTCPeerSession:
         self._pending_audio_chunks: Dict[str, Dict[str, Any]] = {}
         self._replay_wavs: "OrderedDict[str, bytes]" = OrderedDict()
         self.phone_digit_style: str = "ta"
+        self._cancelled_phone_prefix: str = ""
+        self._cancelled_phone_ts: float = 0.0
         self._closed = False
 
     def get_status(self) -> Dict[str, Any]:
@@ -630,6 +632,8 @@ class WebRTCPeerSession:
         t_e2e_start = time.perf_counter()
         metrics: Dict[str, Any] = {"transport": "webrtc"}
         user_text = ""
+        raw_stt_text = ""
+        mem_state: Optional[AppointmentMemoryState] = None
 
         try:
             msg_type = msg.get("type")
@@ -701,8 +705,10 @@ class WebRTCPeerSession:
                     )
 
                 user_text = stt_res.text.strip()
+                raw_stt_text = stt_res.raw_text.strip()
                 if not history:
                     self.phone_digit_style = "ta"
+                    self._cancelled_phone_prefix = ""
                 if stt_res.spoken_number_lang in ("ta", "en"):
                     self.phone_digit_style = stt_res.spoken_number_lang
                 metrics["stt_recognition_ms"] = stt_res.recognition_ms
@@ -782,11 +788,32 @@ class WebRTCPeerSession:
             reply_text = ""
             raw_llm_text = ""
             guardrail_reason: Optional[str] = None
-            mem_state: Optional[AppointmentMemoryState] = None
             session_store = get_session_store()
             if llm.is_hospital_booking_prompt():
                 is_new_session = len(history) == 0
                 session_rec = session_store.load_session(self.peer_id, reset=is_new_session)
+                # If caller paused mid-phone-number and kept speaking (cancelling the previous partial turn),
+                # stitch the buffered digit prefix onto this continuation chunk automatically!
+                if (
+                    not is_new_session
+                    and self._cancelled_phone_prefix
+                    and (time.monotonic() - self._cancelled_phone_ts) <= 15.0
+                    and session_rec["booking"].get("phone_number") is None
+                    and session_rec.get("last_action_code") in ("ASK_PHONE", "UNCLEAR_PHONE")
+                ):
+                    new_digits = "".join(re.findall(r"\d", user_text))
+                    if 1 <= len(new_digits) <= 9 and (len(self._cancelled_phone_prefix) + len(new_digits)) <= 10:
+                        combined_digits = f"{self._cancelled_phone_prefix}{new_digits}"
+                        user_text = combined_digits
+                        logger.info(
+                            "Stitched split phone continuation for %s: %s + %s -> %s",
+                            self.peer_id,
+                            self._cancelled_phone_prefix,
+                            new_digits,
+                            combined_digits,
+                        )
+                self._cancelled_phone_prefix = ""
+
                 mem_state = build_hospital_memory_state(
                     history,
                     user_text,
@@ -1040,6 +1067,8 @@ class WebRTCPeerSession:
                     "tts_slices": tts_slice_log,
                     "metrics": metrics,
                 }
+                if raw_stt_text and raw_stt_text != user_text:
+                    log_payload["raw_stt_text"] = raw_stt_text
                 if guardrail_reason:
                     log_payload["guardrail_triggered"] = guardrail_reason
                     log_payload["raw_llm_text"] = raw_llm_text
@@ -1103,6 +1132,11 @@ class WebRTCPeerSession:
 
         except asyncio.CancelledError:
             self.assistant_audio.clear()
+            if mem_state is not None and mem_state.action_code == "UNCLEAR_PHONE" and not mem_state.phone_number:
+                partial_digits = "".join(re.findall(r"\d", user_text))
+                if 1 <= len(partial_digits) <= 9:
+                    self._cancelled_phone_prefix = partial_digits
+                    self._cancelled_phone_ts = time.monotonic()
             log_conversation_event({
                 "event": "turn_cancelled",
                 "peer_id": self.peer_id,

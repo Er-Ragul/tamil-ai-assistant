@@ -53,6 +53,7 @@ class STTResult:
     quantization: str
     words: List[Tuple[str, float, float]] = field(default_factory=list)
     spoken_number_lang: Optional[str] = None
+    raw_text: str = ""
 
 
 @dataclass
@@ -543,10 +544,11 @@ class ParakeetTamilSTTService:
 
             if self.settings.log_conversation_text:
                 logger.info(
-                    "STT recognized [parakeet-tamil-kili] (%.1fms, num_lang=%s): %s",
+                    "STT recognized [parakeet-tamil-kili] (%.1fms, num_lang=%s): %s%s",
                     elapsed_ms,
                     spoken_num_lang,
                     cleaned,
+                    f" [raw: {raw_stripped}]" if raw_stripped != cleaned else "",
                 )
             else:
                 logger.info(
@@ -563,6 +565,7 @@ class ParakeetTamilSTTService:
                 quantization=self.settings.stt_quantization,
                 words=words,
                 spoken_number_lang=spoken_num_lang,
+                raw_text=raw_stripped,
             )
 
 

@@ -490,3 +490,47 @@ def test_session_json_store_and_anti_repetition_guardrail(tmp_path) -> None:
     )
     assert reason_hindi == "foreign_script_leak"
     assert "बुखार" not in fixed_hindi
+
+    # 5. peer-1403f95c1900.json Turn 5: formal/syncopated Tamil phone + 'perfect-ஆ இருக்கு' confirmation + 'எரும்பலா'
+    st_formal_ph = build_hospital_memory_state(
+        [
+            {"role": "user", "content": "என்னோட பேரு ராகுல், age 28, சளி புடிச்சிருக்கு"},
+            {"role": "assistant", "content": "சரிங்க, உங்க 10-digit phone number சொல்ல முடியுமா?"},
+        ],
+        "எஸ், ஆஹ், phone number வந்து எலுவது 10 அறுவத்ரெண்டு 3482.",
+    )
+    assert st_formal_ph.phone_number == "7010623482"
+    assert st_formal_ph.action_code == "VERIFY"
+
+    st_perf = build_hospital_memory_state(
+        [
+            {"role": "user", "content": "என் பேரு ராகுல், 28 வயசு, சளி, 7010623482"},
+            {
+                "role": "assistant",
+                "content": "சரிங்க, உங்க name ராகுல், age 28, cold-க்காக doctor-அ பாக்கணும், phone number 7010623482. எல்லாம் correct-ஆ இருக்கா?",
+            },
+        ],
+        "ஹம், எல்லாமே perfect-ஆ இருக்கு.",
+    )
+    assert st_perf.user_confirmed is True
+    assert st_perf.action_code == "CONFIRM"
+
+    st_dry_cough = build_hospital_memory_state(
+        [{"role": "assistant", "content": "என்ன health issue?"}],
+        "ஆஹ் எனக்கு கொஞ்சம் சளி புடிச்சிருக்கு அப்புறம் வரட்டு எரும்பலா இருக்கு.",
+    )
+    assert st_dry_cough.consultation_reason == "cold, cough"
+
+    st_thala_vazhi = build_hospital_memory_state(
+        [{"role": "assistant", "content": "என்ன health issue?"}],
+        "தள வழியா இருக்கு.",
+    )
+    assert st_thala_vazhi.consultation_reason == "headache"
+
+    # Trunk '0' (11 digits) and country code '91' (12 digits) + overlapping formal Tamil phone all extract cleanly
+    assert build_hospital_memory_state([], "07010623482").phone_number == "7010623482"
+    assert build_hospital_memory_state([], "917010623482").phone_number == "7010623482"
+    assert (
+        build_hospital_memory_state([], "எழுவது பத்து அறுவத்ரெண்டு முப்பத்தி நாலு நானூத்தி எண்பத்தி ரெண்டு.").phone_number
+        == "7010623482"
+    )

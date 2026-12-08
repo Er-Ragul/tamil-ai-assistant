@@ -97,8 +97,38 @@ def test_spoken_tamil_tanglish_and_english_numbers_convert_to_digits() -> None:
     assert convert_spoken_tamil_numbers_to_digits("Your phone number is 7010 six-two 3482") == "Your phone number is 7010623482"
     assert convert_spoken_tamil_numbers_to_digits("My phone is 987-654-3210 and age thirty five") == "My phone is 9876543210 and age 35"
 
-    # Formal Tamil paired phone numbers (peer-e120371b3f7a.json Turns 6 & 7: 70 10 62 34 82 -> 7010623482)
+    # Formal Tamil paired phone numbers (peer-e120371b3f7a.json & peer-1403f95c1900.json Turn 5)
     assert convert_spoken_tamil_numbers_to_digits("எழுபது பத்து அறுவத்தி 2 முப்பத்தினாலு 82.") == "7010623482."
+    assert (
+        convert_spoken_tamil_numbers_to_digits("எஸ், ஆஹ், phone number வந்து எலுவது 10 அறுவத்ரெண்டு 3482.")
+        == "எஸ், ஆஹ், phone number வந்து 7010623482."
+    )
+    assert convert_spoken_tamil_numbers_to_digits("7010 அறுவத்ரெண்டு 34 எம்பத்து 2.") == "7010623482."
+    assert convert_spoken_tamil_numbers_to_digits("எட்நூத்தி 42") == "842"
+    # Regression (peer-39df05371f97.json & peer-217e2a31cdb7.json): adaptive multi-style formal/mixed phone numbers
+    assert (
+        convert_spoken_tamil_numbers_to_digits("எழுபது பத்து அறுவத்தி ரெண்டு மூணு நானூத்தி எண்பத்தி ரெண்டு")
+        == "7010623482"
+    )
+    # Natural boundary overlap ('34' + '482' -> 11 digits with shared boundary '4') recovers clean 10-digit 7010623482
+    assert (
+        convert_spoken_tamil_numbers_to_digits("எழுவது பத்து அறுவத்ரெண்டு முப்பத்தி நாலு நானூத்தி எண்பத்தி ரெண்டு.")
+        == "7010623482."
+    )
+    # Hundreds + pairs (3+2+2+3), thousands, hesitation fillers mid-number, English 'oh' as zero, mixed Tamil+English
+    assert (
+        convert_spoken_tamil_numbers_to_digits("எழுநூத்தி முப்பத்தி மூணு தொண்ணூத்தி ஒன்னு எண்பத்தி ரெண்டு நூத்தி முப்பத்தெட்டு.")
+        == "7339182138."
+    )
+    assert (
+        convert_spoken_tamil_numbers_to_digits("ஏழாயிரத்து பத்து அறுவத்ரெண்டு மூவாயிரத்து நானூத்தி எண்பத்தி ரெண்டு")
+        == "7010623482"
+    )
+    assert convert_spoken_tamil_numbers_to_digits("7010 அறுவத்ரெண்டு ஆஹ் 3482") == "7010623482"
+    assert convert_spoken_tamil_numbers_to_digits("seven oh one oh six two three four eight two") == "7010623482"
+    assert convert_spoken_tamil_numbers_to_digits("எழுபது 10 six-two முப்பத்தி நாலு eight two") == "7010623482"
+    assert convert_spoken_tamil_numbers_to_digits("ஆயிரத்து ஐநூறு") == "1500"
+    assert convert_spoken_tamil_numbers_to_digits("five hundred twenty three") == "523"
     assert (
         convert_spoken_tamil_numbers_to_digits("எழுபது, பத்து, அறுபத்தி இரண்டு, முப்பத்தி நான்கு, எண்பத்தி இரண்டு")
         == "7010623482"
@@ -118,6 +148,8 @@ def test_parakeet_bilingual_stt_converts_spoken_tamil_numbers_to_digits() -> Non
 
     assert detect_spoken_phone_language("ஏழு பூஜ்யம் ஒன்று பூஜ்யம் ஆறு இரண்டு மூன்று நான்கு எட்டு இரண்டு") == "ta"
     assert detect_spoken_phone_language("எழுபது பத்து அறுவத்தி 2 முப்பத்தினாலு 82.") == "ta"
+    assert detect_spoken_phone_language("எஸ், ஆஹ், phone number வந்து எலுவது 10 அறுவத்ரெண்டு 3482.") == "ta"
+    assert detect_spoken_phone_language("7010 அறுவத்ரெண்டு 34 எம்பத்து 2.") == "ta"
     assert detect_spoken_phone_language("எழுபது, பத்து, அறுபத்தி இரண்டு, முப்பத்தி நான்கு, எண்பத்தி இரண்டு") == "ta"
     assert detect_spoken_phone_language("seven zero one zero six two three four eight two") == "en"
     assert detect_spoken_phone_language("செவன் ஜீரோ ஒன் ஜீரோ சிக்ஸ் டூ த்ரீ போர் எய்ட் டூ") == "en"
