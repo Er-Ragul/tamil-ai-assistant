@@ -819,6 +819,7 @@ class WebRTCPeerSession:
                     user_text,
                     prior_booking=session_rec["booking"],
                     prior_last_assistant=session_rec.get("last_assistant_text", ""),
+                    system_prompt_text=llm.prompt_manager.get_system_prompt(),
                 )
                 session_store.save_user_turn(
                     self.peer_id,
@@ -1054,8 +1055,10 @@ class WebRTCPeerSession:
                     "assistant_text": reply_text,
                     "memory": {
                         "turn": mem.turn_number,
+                        "state_name": mem.state_name,
                         "action_code": mem.action_code,
                         "booking_for": mem.booking_for,
+                        "booking_for_known": mem.booking_for_known,
                         "name": mem.patient_name,
                         "age": mem.patient_age,
                         "reason": mem.consultation_reason,

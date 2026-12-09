@@ -534,3 +534,92 @@ def test_session_json_store_and_anti_repetition_guardrail(tmp_path) -> None:
         build_hospital_memory_state([], "எழுவது பத்து அறுவத்ரெண்டு முப்பத்தி நாலு நானூத்தி எண்பத்தி ரெண்டு.").phone_number
         == "7010623482"
     )
+
+
+def test_five_state_machine_templates_from_system_prompt() -> None:
+    from app.services.conversation_memory import (
+        build_hospital_memory_state,
+        parse_state_templates,
+        validate_reply_against_state,
+    )
+
+    llm = LlamaCppLLMService()
+    prompt_text = llm.prompt_manager.get_system_prompt()
+    tmpls = parse_state_templates(prompt_text)
+
+    assert len(tmpls["Greeting"]) == 2
+    assert len(tmpls["Booking Query"]) == 2
+    assert len(tmpls["Collecting Info"]) == 3
+    assert len(tmpls["Verification"]) == 2
+    assert len(tmpls["Confirmation"]) == 2
+
+    # 1. State: Greeting
+    st_greet = build_hospital_memory_state([], "hello", system_prompt_text=prompt_text)
+    assert st_greet.state_name == "Greeting"
+    assert st_greet.action_code == "BARE_GREETING"
+    assert st_greet.fallback_reply in tmpls["Greeting"]
+
+    # 2. State: Booking Query (caller wants appointment but hasn't said for whom yet)
+    hist_q = [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": tmpls["Greeting"][0]},
+    ]
+    st_bq = build_hospital_memory_state(hist_q, "ஆமா, appointment புக் பண்ணணும்.", system_prompt_text=prompt_text)
+    assert st_bq.state_name == "Booking Query"
+    assert st_bq.action_code == "ASK_BOOKING_FOR"
+    assert st_bq.fallback_reply in tmpls["Booking Query"]
+    assert validate_reply_against_state(tmpls["Booking Query"][0], st_bq)[1] is None
+    assert validate_reply_against_state("உங்க age எத்தனைங்க?", st_bq)[1] == "missed_booking_query"
+
+    # 3. State: Collecting Info (caller answers 'எனக்கு தான்' -> self, picks a Collecting Info template)
+    hist_ci = hist_q + [
+        {"role": "user", "content": "ஆமா, appointment புக் பண்ணணும்."},
+        {"role": "assistant", "content": tmpls["Booking Query"][0]},
+    ]
+    st_ci = build_hospital_memory_state(hist_ci, "எனக்கு தான்.", system_prompt_text=prompt_text)
+    assert st_ci.state_name == "Collecting Info"
+    assert st_ci.booking_for == "self"
+    assert st_ci.booking_for_known is True
+    assert st_ci.fallback_reply in tmpls["Collecting Info"]
+    for t in tmpls["Collecting Info"]:
+        assert validate_reply_against_state(t, st_ci)[1] is None
+
+    # Third-party Collecting Info must NOT pick "உங்க பேரு..."
+    st_ci_mom = build_hospital_memory_state(hist_ci, "என்னோட அம்மாக்கு.", system_prompt_text=prompt_text)
+    assert st_ci_mom.state_name == "Collecting Info"
+    assert st_ci_mom.booking_for == "அம்மா"
+    assert not st_ci_mom.fallback_reply.startswith("உங்க பேரு")
+
+    # 4. State: Verification -> uses Verification template + all 4 slots cleanly
+    hist_v = hist_ci + [
+        {"role": "user", "content": "எனக்கு தான்."},
+        {"role": "assistant", "content": tmpls["Collecting Info"][1]},
+        {"role": "user", "content": "என் பேரு ராகுல், age 28, headache"},
+        {"role": "assistant", "content": "சரிங்க, உங்க 10-digit phone number சொல்ல முடியுமா?"},
+    ]
+    st_v = build_hospital_memory_state(hist_v, "7010623482", system_prompt_text=prompt_text)
+    assert st_v.state_name == "Verification"
+    assert st_v.action_code == "VERIFY"
+    assert "ராகுல்" in st_v.fallback_reply and "28" in st_v.fallback_reply and "7010623482" in st_v.fallback_reply
+    assert validate_reply_against_state(st_v.fallback_reply, st_v)[1] is None
+
+    # 5. State: Confirmation -> recognizes 'கன்ஃபார்ம் ஆயிடுச்சு' & passes guardrail
+    hist_c = hist_v + [
+        {"role": "user", "content": "7010623482"},
+        {"role": "assistant", "content": st_v.fallback_reply},
+    ]
+    st_c = build_hospital_memory_state(hist_c, "ஆமா சரி", system_prompt_text=prompt_text)
+    assert st_c.state_name == "Confirmation"
+    assert st_c.action_code == "CONFIRM"
+    assert st_c.fallback_reply in tmpls["Confirmation"]
+    for t in tmpls["Confirmation"]:
+        assert validate_reply_against_state(t, st_c)[1] is None
+
+    # After Confirmation template ('கன்ஃபார்ம் ஆயிடுச்சு'), already_confirmed must be True!
+    hist_after = hist_c + [
+        {"role": "user", "content": "ஆமா சரி"},
+        {"role": "assistant", "content": tmpls["Confirmation"][0]},
+    ]
+    st_after = build_hospital_memory_state(hist_after, "சரி ஓகே", system_prompt_text=prompt_text)
+    assert st_after.already_confirmed is True
+    assert st_after.action_code == "ALREADY_CONFIRMED"

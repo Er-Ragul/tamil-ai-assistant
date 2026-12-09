@@ -186,6 +186,7 @@ async def conversation_ws(websocket: WebSocket) -> None:
                     user_text,
                     prior_booking=session_rec["booking"],
                     prior_last_assistant=session_rec.get("last_assistant_text", ""),
+                    system_prompt_text=llm.prompt_manager.get_system_prompt(),
                 )
                 session_store.save_user_turn(
                     ws_session_id,

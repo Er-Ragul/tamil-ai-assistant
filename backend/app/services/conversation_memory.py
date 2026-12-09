@@ -14,11 +14,81 @@ per-session JSON store (`logs/sessions/<session_id>.json`) so Gemma 4 E2B:
 from __future__ import annotations
 
 import json
+import random
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.tamil_normalizer import convert_spoken_tamil_numbers_to_digits
+
+_DEFAULT_STATE_TEMPLATES: Dict[str, List[str]] = {
+    "Greeting": [
+        "வணக்கம்! ராகுல் மல்டி ஸ்பெஷாலிட்டி ஹாஸ்பிடல். உங்களுக்கு அப்பாயிண்ட்மென்ட் புக் பண்ணணுமா?",
+        "ஹலோ, ஹாஸ்பிடல் புக்கிங். சொல்லுங்க, எப்படி உதவட்டும்?",
+    ],
+    "Booking Query": [
+        "இந்த அப்பாயிண்ட்மென்ட் உங்களுக்கா, இல்ல வேற யாருக்கா?",
+        "யாருக்கு அப்பாயிண்ட்மென்ட் புக் பண்ணனும்னு சொல்றீங்களா?",
+    ],
+    "Collecting Info": [
+        "உங்க பேரு மற்றும் போன் நம்பர் சொல்லுங்க.",
+        "பேஷன்ட் பேரு, ஏஜ் அப்புறம் என்ன பிரச்சனைக்காக வர்றீங்கன்னு சொல்ல முடியுமா?",
+        "டாக்டர் கன்சல்ட் பண்ண போறவங்களோட டீடெயில்ஸ் கொஞ்சம் சொல்லுங்க.",
+    ],
+    "Verification": [
+        "நான் சொல்ற டீடெயில்ஸ் கரெக்ட்டான்னு செக் பண்ணிக்கோங்க.",
+        "உங்க பேரு மற்றும் விவரங்கள் எல்லாம் சரியா இருக்கா?",
+    ],
+    "Confirmation": [
+        "இப்போ உங்க அப்பாயிண்ட்மென்ட் கன்ஃபார்ம் ஆயிடுச்சு. நீங்க இந்த குறிப்பிட்ட நேரத்திற்கு வந்துடுங்க.",
+        "கன்ஃபார்ம் ஆயிடுச்சு, டாக்டர் உங்களுக்காகக் காத்திருப்பாங்க.",
+    ],
+}
+
+_STATE_HEADER_RE = re.compile(r"^\s*State\s*:\s*(.+?)\s*$", re.IGNORECASE)
+_TEMPLATE_BULLET_RE = re.compile(r"^\s*[*•\-]\s+(.+?)\s*$")
+_SELF_BOOKING_RE = re.compile(
+    r"எனக்கு(?:தான்|\s*தான்|\s|$)|என்னோட|என்னுடைய|என்\s*(?:பேரு|பேர்|பேறு|பெயர்|வயசு|name|age)|"
+    r"(?:எம்பேரு|எம்பேறு|எம்பேர்)|நான்\s*தான்|நானே|"
+    r"\b(?:for\s+me|myself|self|my\s+name|my\s+age|i\s+am|i'm)\b",
+    re.IGNORECASE,
+)
+_ASKED_BOOKING_FOR_RE = re.compile(
+    r"உங்களுக்கா|வேற\s*யாருக்கா|யாருக்கு\s*அப்பாயிண்ட்மென்ட்|யாருக்கு\s*book",
+    re.IGNORECASE,
+)
+
+
+def parse_state_templates(prompt_text: Optional[str]) -> Dict[str, List[str]]:
+    """Extract `State: <Name>` bullet templates from system_prompt.txt with safe defaults."""
+    templates: Dict[str, List[str]] = {k: list(v) for k, v in _DEFAULT_STATE_TEMPLATES.items()}
+    if not prompt_text:
+        return templates
+
+    parsed: Dict[str, List[str]] = {}
+    current_state: Optional[str] = None
+    canonical_map = {k.lower(): k for k in _DEFAULT_STATE_TEMPLATES}
+
+    for line in prompt_text.splitlines():
+        m_state = _STATE_HEADER_RE.match(line)
+        if m_state:
+            raw_name = m_state.group(1).strip()
+            current_state = canonical_map.get(raw_name.lower(), raw_name)
+            parsed.setdefault(current_state, [])
+            continue
+        if current_state:
+            m_bul = _TEMPLATE_BULLET_RE.match(line)
+            if m_bul:
+                tmpl = m_bul.group(1).strip()
+                if tmpl:
+                    parsed[current_state].append(tmpl)
+            elif line.strip() and not line.strip().startswith("#"):
+                current_state = None
+
+    for key, vals in parsed.items():
+        if vals:
+            templates[key] = vals
+    return templates
 
 
 @dataclass
@@ -26,6 +96,8 @@ class AppointmentMemoryState:
     turn_number: int = 1
     hospital_introduced: bool = False
     booking_for: str = "self"
+    booking_for_known: bool = False
+    state_name: str = "Greeting"
     patient_name: Optional[str] = None
     patient_age: Optional[str] = None
     consultation_reason: Optional[str] = None
@@ -49,7 +121,9 @@ class AppointmentMemoryState:
     def to_booking_dict(self) -> Dict[str, Any]:
         return {
             "booking_for": self.booking_for,
+            "booking_for_known": self.booking_for_known,
             "is_third_party": self.is_third_party,
+            "state_name": self.state_name,
             "patient_name": self.patient_name,
             "patient_age": self.patient_age,
             "health_issue": self.consultation_reason,
@@ -60,11 +134,17 @@ class AppointmentMemoryState:
         }
 
     def format_prompt_block(self) -> str:
-        """Render a tiny, unambiguous JSON record + single exact task for Gemma 4 E2B (~55 tokens)."""
+        """Render a tiny, unambiguous JSON record + state-machine template guide for Gemma 4 E2B (~60 tokens)."""
+        who = (
+            f"{self.booking_for} (guardian calling)"
+            if self.is_third_party
+            else ("self" if self.booking_for_known else "UNKNOWN")
+        )
         booking_json = json.dumps(
             {
                 "turn": self.turn_number,
-                "for": f"{self.booking_for} (guardian calling)" if self.is_third_party else "self",
+                "state": self.state_name,
+                "for": who,
                 "name": self.patient_name or "MISSING",
                 "age": self.patient_age or "MISSING",
                 "issue": self.consultation_reason or "MISSING",
@@ -78,7 +158,7 @@ class AppointmentMemoryState:
         )
         return (
             f"\n\n[BOOKING_JSON]\n{booking_json}\n"
-            f"[TASK: {self.action_code}] {self.next_action}\n"
+            f"[STATE: {self.state_name}] [TASK: {self.action_code}] {self.next_action}\n"
             f"[GUIDE] {self.fallback_reply}"
         )
 
@@ -420,7 +500,7 @@ def _extract_age(text: str, prev_assistant: str) -> Optional[str]:
         val = int(m.group(1) or m.group(2))
         if 1 <= val <= 110:
             return str(val)
-    asked_age = bool(re.search(r"வயசு|வயது|வைசு|\bage\b", prev_assistant, re.IGNORECASE))
+    asked_age = bool(re.search(r"வயசு|வயது|வைசு|ஏஜ்|\bage\b", prev_assistant, re.IGNORECASE))
     if asked_age and not _PHONE_RE.search(text):
         m_bare = _BARE_AGE_RE.match(text)
         if m_bare:
@@ -453,7 +533,7 @@ def _extract_name(text: str, prev_assistant: str, *, has_existing_name: bool = F
         return None
     if len(text.split()) > 4:
         return None
-    asked_name = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|\bname\b", prev_assistant, re.IGNORECASE))
+    asked_name = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|டீடெயில்ஸ்|\bname\b|\bdetails\b", prev_assistant, re.IGNORECASE))
     if asked_name and not _PHONE_RE.search(text) and not _BARE_AGE_RE.match(text):
         cleaned = _clean_extracted_name(text)
         if cleaned:
@@ -552,9 +632,11 @@ def build_hospital_memory_state(
     *,
     prior_booking: Optional[Dict[str, Any]] = None,
     prior_last_assistant: str = "",
+    system_prompt_text: Optional[str] = None,
 ) -> AppointmentMemoryState:
     """Parse durable session JSON + conversation history and current turn into AppointmentMemoryState."""
     state = AppointmentMemoryState()
+    templates = parse_state_templates(system_prompt_text)
     prior_msgs = history or []
 
     assistant_turns = [m.get("content", "") for m in prior_msgs if m.get("role") == "assistant" and m.get("content")]
@@ -564,10 +646,14 @@ def build_hospital_memory_state(
     # If a durable session JSON record exists, seed from it first so slots NEVER disappear across long chats!
     if prior_booking:
         state.booking_for = str(prior_booking.get("booking_for") or "self")
+        state.booking_for_known = bool(prior_booking.get("booking_for_known")) or (state.booking_for != "self")
+        state.state_name = str(prior_booking.get("state_name") or "Greeting")
         state.patient_name = prior_booking.get("patient_name") or None
         state.patient_age = prior_booking.get("patient_age") or None
         state.consultation_reason = prior_booking.get("health_issue") or None
         state.phone_number = prior_booking.get("phone_number") or None
+        if any((state.patient_name, state.patient_age, state.consultation_reason, state.phone_number)):
+            state.booking_for_known = True
         state.hospital_introduced = bool(prior_booking.get("hospital_introduced")) or state.hospital_introduced
         state.already_verified = bool(prior_booking.get("verified"))
         state.already_confirmed = bool(prior_booking.get("confirmed"))
@@ -596,13 +682,13 @@ def build_hospital_memory_state(
         if role == "assistant":
             last_assistant = content
             if state.phone_number and state.phone_number in content and re.search(
-                r"சரியா|கரெக்டா|correct|வெரிபை|செக்\s*பண்ணிக்கலாம்|check\s*பண்ணிக்கலாம்|confirm\s*பண்ணிக்கலாம்",
+                r"சரியா|கரெக்டா|கரெக்ட்டா|correct|வெரிபை|செக்\s*பண்ணிக்க|விவரங்கள்\s*எல்லாம்|check\s*பண்ணிக்கலாம்|confirm\s*பண்ணிக்கலாம்",
                 content,
                 re.IGNORECASE,
             ):
                 state.already_verified = True
             if re.search(
-                r"(?:கன்பார்ம்|confirm)\s*ஆகிடுச்சு|(?:கன்பார்ம்|confirm)\s*பண்ணிட்டேன்|புக்\s*ஆகிடுச்சு|confirmed",
+                r"(?:கன்பார்ம்|கன்ஃபார்ம்|confirm)\s*(?:ஆகிடுச்சு|ஆயிடுச்சு|பண்ணிட்டேன்)|புக்\s*(?:ஆகிடுச்சு|ஆயிடுச்சு)|confirmed",
                 content,
                 re.IGNORECASE,
             ):
@@ -614,6 +700,7 @@ def build_hospital_memory_state(
         # Allow starting a fresh appointment after an earlier one was confirmed
         if state.already_confirmed and _NEW_BOOKING_RE.search(content):
             state.booking_for = "self"
+            state.booking_for_known = False
             state.patient_name = None
             state.patient_age = None
             state.consultation_reason = None
@@ -661,6 +748,7 @@ def build_hospital_memory_state(
         # Detect caller clarifying they are the guardian (e.g. "பானு பேசல நான் அவங்க பையன் பேசுறேன்")
         # -> NEVER overwrite existing booking_for (e.g. "அம்மா" stays "அம்மா"!)
         if _CALLER_IDENTITY_RE.search(content):
+            state.booking_for_known = True
             if state.booking_for == "self":
                 state.booking_for = "patient"
                 if is_current:
@@ -673,22 +761,32 @@ def build_hospital_memory_state(
             matched_rel = False
             for pat, rel in _FAMILY_RELATIONS:
                 if pat.search(content):
-                    if is_current and state.booking_for != rel:
+                    if is_current and (state.booking_for != rel or not state.booking_for_known):
                         booking_for_updated_on_current = True
                         extracted_on_current["booking_for"] = rel
                     state.booking_for = rel
+                    state.booking_for_known = True
                     matched_rel = True
                     break
             if not matched_rel and state.booking_for == "self":
                 if _THIRD_PERSON_HINT_RE.search(content) and not _SELF_PRONOUN_RE.search(content):
                     state.booking_for = "patient"
+                    state.booking_for_known = True
                     if is_current:
                         booking_for_updated_on_current = True
                         extracted_on_current["booking_for"] = "patient"
+                elif _SELF_BOOKING_RE.search(content) or (
+                    _ASKED_BOOKING_FOR_RE.search(last_assistant) and (_AFFIRM_RE.match(content) or re.search(r"எனக்கு|நான்|\bme\b|\bself\b", content, re.IGNORECASE))
+                ):
+                    if is_current and not state.booking_for_known:
+                        booking_for_updated_on_current = True
+                        extracted_on_current["booking_for"] = "self"
+                    state.booking_for_known = True
 
         ph = _extract_phone(content)
         if ph:
             state.phone_number = ph
+            state.booking_for_known = True
             state.already_verified = False
             if is_current:
                 extracted_on_current["phone_number"] = ph
@@ -698,6 +796,7 @@ def build_hospital_memory_state(
         age = _extract_age(content, last_assistant)
         if age:
             state.patient_age = age
+            state.booking_for_known = True
             if is_current:
                 extracted_on_current["patient_age"] = age
                 if corrected_field_current and "Age" in corrected_field_current:
@@ -706,6 +805,7 @@ def build_hospital_memory_state(
         name = _extract_name(content, last_assistant, has_existing_name=bool(state.patient_name))
         if name:
             state.patient_name = name
+            state.booking_for_known = True
             if is_current:
                 extracted_on_current["patient_name"] = name
                 if corrected_field_current and "Name" in corrected_field_current:
@@ -714,6 +814,7 @@ def build_hospital_memory_state(
         reason = _extract_reason(content, last_assistant)
         if reason:
             state.consultation_reason = reason
+            state.booking_for_known = True
             if is_current:
                 extracted_on_current["health_issue"] = reason
                 if corrected_field_current and "Issue" in corrected_field_current:
@@ -741,12 +842,17 @@ def build_hospital_memory_state(
     )
 
     is_verify_prev = bool(
-        re.search(r"சரியா|கரெக்டா|correct|check\s*பண்ணிக்கலாம்|confirm\s*பண்ணிக்கலாம்", last_assistant, re.IGNORECASE)
+        re.search(
+            r"சரியா|கரெக்டா|கரெக்ட்டா|correct|செக்\s*பண்ணிக்க|விவரங்கள்\s*எல்லாம்|check\s*பண்ணிக்கலாம்|confirm\s*பண்ணிக்கலாம்",
+            last_assistant,
+            re.IGNORECASE,
+        )
     )
-    asked_name_prev = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|\bname\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
-    asked_age_prev = bool(re.search(r"வயசு|வயது|வைசு|\bage\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
+    asked_name_prev = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|டீடெயில்ஸ்|\bname\b|\bdetails\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
+    asked_age_prev = bool(re.search(r"வயசு|வயது|வைசு|ஏஜ்|\bage\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
     asked_reason_prev = bool(re.search(r"பிரச்சனை|எதுக்கு|செக்கப்|checkup|health\s*issue|\breason\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
     asked_phone_prev = bool(re.search(r"போன்|ஃபோன்|நம்பர்|\bphone\b|\bcontact\s*number\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
+    already_collecting = asked_name_prev or asked_age_prev or asked_reason_prev or asked_phone_prev
 
     got_any_new_slot = any(k in extracted_on_current for k in ("patient_name", "patient_age", "health_issue", "phone_number"))
     cur_digits = "".join(re.findall(r"\d", cur))
@@ -769,11 +875,42 @@ def build_hospital_memory_state(
         else "Self booking."
     )
 
+    def _pick_collecting_template() -> str:
+        pool = templates.get("Collecting Info") or _DEFAULT_STATE_TEMPLATES["Collecting Info"]
+        if state.is_third_party:
+            tp_pool = [t for t in pool if not t.startswith("உங்க பேரு")]
+            return random.choice(tp_pool or pool)
+        return random.choice(pool)
+
+    def _pick_verify_reply() -> str:
+        v_tmpl = random.choice(templates.get("Verification") or _DEFAULT_STATE_TEMPLATES["Verification"])
+        if state.is_third_party:
+            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
+            summary = f"{subj}-க்கு, age {state.patient_age}, {state.consultation_reason}-க்காக appointment, contact number {state.phone_number}"
+            if v_tmpl.startswith("உங்க பேரு"):
+                v_tmpl = "விவரங்கள் எல்லாம் சரியா இருக்கா?"
+        else:
+            summary = f"உங்க name {state.patient_name}, age {state.patient_age}, {state.consultation_reason}-க்காக doctor-அ பாக்கணும், phone number {state.phone_number}"
+        if v_tmpl.endswith("?"):
+            return f"சரிங்க, {summary}. {v_tmpl}"
+        return f"{v_tmpl} {summary}."
+
+    def _pick_confirm_reply() -> str:
+        c_tmpl = random.choice(templates.get("Confirmation") or _DEFAULT_STATE_TEMPLATES["Confirmation"])
+        if state.is_third_party:
+            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
+            if "காத்திருப்பாங்க" in c_tmpl:
+                return f"கன்ஃபார்ம் ஆயிடுச்சு, {subj}-க்காக டாக்டர் காத்திருப்பாங்க."
+            return f"இப்போ {subj}-க்கு அப்பாயிண்ட்மென்ட் கன்ஃபார்ம் ஆயிடுச்சு. நீங்க இந்த குறிப்பிட்ட நேரத்திற்கு கூட்டிட்டு வந்துடுங்க."
+        return c_tmpl
+
     if state.is_emergency:
+        state.state_name = "Collecting Info"
         state.action_code = "EMERGENCY"
         state.next_action = "EMERGENCY! Advise coming to the emergency ward immediately or calling 108 ambulance."
         state.fallback_reply = "இது emergency மாதிரி இருக்குங்க, உடனே emergency ward-க்கு வாங்க இல்லனா 108 ambulance-க்கு call பண்ணுங்க."
     elif state.asked_medicine:
+        state.state_name = "Collecting Info"
         state.action_code = "MEDICINE"
         next_key, next_label = missing[0] if missing else ("verify", "verify all 4 details")
         state.next_action = f"Politely say doctor must examine before medicine, then ask for {next_label}."
@@ -784,22 +921,27 @@ def build_hospital_memory_state(
         )
         state.fallback_reply = f"Sorry-ங்க, நான் medicine suggest பண்ண முடியாது, doctor நேர்ல பாத்துட்டு தான் சொல்வாங்க. {tail}"
     elif state.asked_timings:
+        state.state_name = "Collecting Info"
         state.action_code = "TIMINGS"
         state.next_action = "Share timings (8 AM to 9 PM daily, 24x7 emergency) and offer to continue booking."
         state.fallback_reply = "Daily morning 8 AM-ல இருந்து night 9 PM வரைக்கும் open-ஆ இருக்கும். Emergency 24 hours-உம் இருக்கும்."
     elif corrected_field_current:
+        state.state_name = "Collecting Info"
         state.action_code = "CORRECTION"
         state.next_action = f"CORRECTION! Apologize and ask for the correct {corrected_field_current}."
         state.fallback_reply = f"Sorry-ங்க, தப்பா கேட்டுட்டேன். Correct-ஆன {corrected_field_current.split(' (')[0]} இன்னொரு தடவை சொல்றீங்களா?"
     elif generic_correction_current:
+        state.state_name = "Collecting Info"
         state.action_code = "CORRECTION"
         state.next_action = "CORRECTION! Apologize and ask which detail to change (Name, Age, Issue, or Phone)."
         state.fallback_reply = "Sorry-ங்க, எந்த detail மாத்தணும்னு சொல்றீங்களா — name, age, health issue, இல்ல phone number-ஆ?"
     elif state.is_goodbye and state.turn_number > 1:
+        state.state_name = "Confirmation" if state.already_confirmed else "Greeting"
         state.action_code = "GOODBYE"
         state.next_action = "Reply with warm casual Tanglish goodbye."
         state.fallback_reply = "ரொம்ப thanks-ங்க, take care! தேவைப்பட்டா எப்ப வேணாலும் call பண்ணுங்க."
     elif state.already_confirmed:
+        state.state_name = "Confirmation"
         if is_audio_check:
             state.action_code = "AUDIO_CHECK"
             state.next_action = "AUDIO CHECK! Say yes clear-ஆ கேக்குது and ask if they need any other help."
@@ -809,15 +951,16 @@ def build_hospital_memory_state(
             state.next_action = "ALREADY CONFIRMED! Say You're welcome and ask if they need anything else. DO NOT say 'clear-ஆ கேக்குது'."
             state.fallback_reply = "You're welcome-ங்க! வேற ஏதாவது help வேணுமா?"
     elif state.user_confirmed and not missing:
+        state.state_name = "Confirmation"
         state.action_code = "CONFIRM"
         if state.is_third_party:
             subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
-            state.next_action = f"CONFIRM appointment warmly for {subj}."
-            state.fallback_reply = f"ரொம்ப thanks-ங்க, {subj}-க்கு appointment confirm ஆகிடுச்சு. Time-க்கு கூட்டிட்டு வாங்க!"
+            state.next_action = f"State: Confirmation — CONFIRM appointment warmly for {subj} using a Confirmation template."
         else:
-            state.next_action = "CONFIRM appointment warmly right now."
-            state.fallback_reply = "ரொம்ப thanks-ங்க, உங்க appointment confirm ஆகிடுச்சு. Time-க்கு வாங்க, take care!"
+            state.next_action = "State: Confirmation — CONFIRM appointment warmly right now using a Confirmation template."
+        state.fallback_reply = _pick_confirm_reply()
     elif not missing:
+        state.state_name = "Verification"
         if state.already_verified and not got_any_new_slot:
             state.action_code = "CLARIFY_CONFIRMATION"
             state.next_action = "CLARIFY CONFIRMATION! Ask concisely if details are correct or need changes."
@@ -825,19 +968,14 @@ def build_hospital_memory_state(
         elif state.is_third_party:
             state.action_code = "VERIFY"
             subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
-            state.next_action = f"VERIFY all 4 details for {subj}. {party_note}"
-            state.fallback_reply = (
-                f"சரிங்க, ஒரு தடவை confirm பண்ணிக்கலாம் — {subj}-க்கு, age {state.patient_age}, "
-                f"{state.consultation_reason}-க்காக appointment, contact number {state.phone_number}. எல்லாம் correct-ஆ இருக்காங்க?"
-            )
+            state.next_action = f"State: Verification — VERIFY all 4 details for {subj} using a Verification template. {party_note}"
+            state.fallback_reply = _pick_verify_reply()
         else:
             state.action_code = "VERIFY"
-            state.next_action = "VERIFY all 4 details clearly and ask if everything is correct."
-            state.fallback_reply = (
-                f"சரிங்க, ஒரு தடவை confirm பண்ணிக்கலாம் — உங்க name {state.patient_name}, age {state.patient_age}, "
-                f"{state.consultation_reason}-க்காக doctor-அ பாக்கணும், phone number {state.phone_number}. எல்லாம் correct-ஆ இருக்காங்க?"
-            )
+            state.next_action = "State: Verification — VERIFY all 4 details clearly using a Verification template."
+            state.fallback_reply = _pick_verify_reply()
     elif is_audio_check:
+        state.state_name = "Greeting" if state.turn_number == 1 else "Collecting Info"
         state.action_code = "AUDIO_CHECK"
         if state.turn_number == 1:
             state.next_action = "AUDIO CHECK on Turn 1! Answer directly without long hospital intro."
@@ -850,23 +988,38 @@ def build_hospital_memory_state(
         direct_caller = bool(_DIRECT_HOSPITAL_INTENT_RE.search(cur) or _SYMPTOM_RE.search(cur) or got_any_new_slot)
         if direct_caller:
             state.hospital_introduced = True
-            state.action_code = "DIRECT_GREETING"
-            next_key, next_label = missing[0]
-            state.next_action = f"Direct/regular caller — SKIP hospital intro! Warmly help and ask ONLY for {next_label}. {party_note}"
-            if state.is_third_party and next_key == "name" and has_named_relation:
-                state.fallback_reply = f"வணக்கம்! உங்க {state.booking_for}-க்கு கண்டிப்பா appointment book பண்ணிடலாம், அவங்க name என்னங்க?"
+            if not state.booking_for_known and len(missing) == 4:
+                state.state_name = "Booking Query"
+                state.action_code = "ASK_BOOKING_FOR"
+                state.next_action = "Direct/regular caller — SKIP hospital intro! State: Booking Query — ask who the appointment is for."
+                state.fallback_reply = random.choice(templates.get("Booking Query") or _DEFAULT_STATE_TEMPLATES["Booking Query"])
             else:
-                state.fallback_reply = _build_ask_fallback(next_key, state, ack="வணக்கம்!")
+                state.state_name = "Collecting Info"
+                state.action_code = "DIRECT_GREETING"
+                next_key, next_label = missing[0]
+                state.next_action = f"Direct/regular caller — SKIP hospital intro! State: Collecting Info — ask ONLY for {next_label}. {party_note}"
+                if len(missing) == 4:
+                    state.fallback_reply = _pick_collecting_template()
+                else:
+                    state.fallback_reply = _build_ask_fallback(next_key, state, ack="வணக்கம்!")
         else:
+            state.state_name = "Greeting"
             state.action_code = "BARE_GREETING"
-            state.next_action = "Bare greeting on Turn 1 -> greet warmly ONCE with hospital name."
-            state.fallback_reply = "வணக்கம், Rahul Multi Speciality Hospital-ல இருந்து பேசுறேன். உங்களுக்கு appointment book பண்ணணுமா?"
+            state.next_action = "Bare greeting on Turn 1 -> State: Greeting — pick one Greeting template."
+            state.fallback_reply = random.choice(templates.get("Greeting") or _DEFAULT_STATE_TEMPLATES["Greeting"])
+    elif not state.booking_for_known and not already_collecting and len(missing) == 4:
+        state.state_name = "Booking Query"
+        state.action_code = "ASK_BOOKING_FOR"
+        state.next_action = "State: Booking Query — pick one Booking Query template to ask if appointment is for caller or someone else."
+        state.fallback_reply = random.choice(templates.get("Booking Query") or _DEFAULT_STATE_TEMPLATES["Booking Query"])
     elif caller_identity_corrected_current:
+        state.state_name = "Collecting Info"
         next_key, next_label = missing[0]
         state.action_code = f"ASK_{next_key.upper()}"
         state.next_action = f"Apologize briefly for the mix-up, then ask ONLY for {next_label}. {party_note}"
         state.fallback_reply = _build_ask_fallback(next_key, state, ack="Sorry-ங்க, புரிஞ்சுது")
-    elif asked_phone_prev and not state.phone_number:
+    elif asked_phone_prev and not state.phone_number and not (asked_name_prev and not state.patient_name):
+        state.state_name = "Collecting Info"
         state.action_code = "UNCLEAR_PHONE"
         if 1 <= len(cur_digits) < 10:
             state.next_action = f"PHONE UNCLEAR (only {len(cur_digits)} digits)! Politely ask for full 10-digit number slowly."
@@ -874,15 +1027,18 @@ def build_hospital_memory_state(
             state.next_action = "PHONE UNCLEAR! Politely ask for 10-digit phone number clearly."
         state.fallback_reply = "Sorry-ங்க, 10-digit phone number clear-ஆ கேட்கல. 10 digits கொஞ்சம் மெதுவா சொல்றீங்களா?"
     elif not state.phone_number and missing and missing[0][0] == "phone" and len(cur_digits) >= 4:
+        state.state_name = "Collecting Info"
         state.action_code = "UNCLEAR_PHONE"
         state.next_action = f"PHONE UNCLEAR (only {len(cur_digits)} digits)! Politely ask for full 10-digit number slowly."
         state.fallback_reply = "Sorry-ங்க, முழு 10-digit phone number clear-ஆ கேட்கல. கொஞ்சம் மெதுவா சொல்றீங்களா?"
-    elif asked_age_prev and not state.patient_age and not got_any_new_slot:
+    elif asked_age_prev and not state.patient_age and not got_any_new_slot and not (asked_name_prev and not state.patient_name):
+        state.state_name = "Collecting Info"
         state.action_code = "UNCLEAR_AGE"
         state.next_action = f"AGE UNCLEAR! Politely ask to repeat age clearly. {party_note}"
         who_age = "அவங்க" if state.is_third_party else "உங்க"
         state.fallback_reply = f"Sorry-ங்க, age clear-ஆ கேட்கல. {who_age} age இன்னொரு தடவை சொல்றீங்களா?"
-    elif asked_reason_prev and not state.consultation_reason and not got_any_new_slot:
+    elif asked_reason_prev and not state.consultation_reason and not got_any_new_slot and not (asked_name_prev and not state.patient_name):
+        state.state_name = "Collecting Info"
         state.action_code = "UNCLEAR_ISSUE"
         state.next_action = f"ISSUE UNCLEAR! Politely ask what specific health issue to book for. {party_note}"
         who_issue = "அவங்களுக்கு" if state.is_third_party else "உங்களுக்கு"
@@ -895,15 +1051,18 @@ def build_hospital_memory_state(
         and not _AFFIRM_RE.match(cur)
         and not _BOOKING_PHRASE_RE.search(cur)
     ):
+        state.state_name = "Collecting Info"
         state.action_code = "UNCLEAR_NAME"
         state.next_action = f"NAME UNCLEAR! Politely ask to repeat patient name clearly. {party_note}"
         state.fallback_reply = "Sorry-ங்க, patient name clear-ஆ கேட்கல. இன்னொரு தடவை தெளிவா சொல்றீங்களா?"
     elif _FRUSTRATION_RE.search(cur):
+        state.state_name = "Collecting Info"
         next_key, next_label = missing[0]
         state.action_code = f"ASK_{next_key.upper()}"
         state.next_action = f"Apologize gently and ask ONLY for {next_label}. {party_note}"
         state.fallback_reply = _build_ask_fallback(next_key, state, ack="Sorry-ங்க")
     else:
+        state.state_name = "Collecting Info"
         next_key, next_label = missing[0]
         state.action_code = f"ASK_{next_key.upper()}"
         name_has_initial = bool(
@@ -911,7 +1070,10 @@ def build_hospital_memory_state(
             and state.patient_name
             and re.search(r"^[A-Z]\.\s", state.patient_name)
         )
-        if next_key == "age" and name_has_initial:
+        if len(missing) == 4:
+            state.next_action = f"State: Collecting Info — pick a Collecting Info template to collect {next_label}. {party_note}"
+            state.fallback_reply = _pick_collecting_template()
+        elif next_key == "age" and name_has_initial:
             state.next_action = f"Confirm the initialed name ({state.patient_name} தானே?) and ask ONLY for {next_label}. {party_note}"
             state.fallback_reply = _build_ask_fallback(next_key, state, ack="சரிங்க", confirm_name=True)
         else:
@@ -925,10 +1087,15 @@ def build_hospital_memory_state(
 # Deterministic Anti-Hallucination & Anti-Repetition Guardrail
 # ---------------------------------------------------------------------------
 
-_ASKING_NAME_RE = re.compile(r"(?:name|பேரு|பேறு|பேர்|பெயர்)\s*(?:என்ன|சொல்றீங்களா|சொல்ல\s*முடியுமா)", re.IGNORECASE)
-_ASKING_AGE_RE = re.compile(r"(?:age|வயசு|வயது)\s*(?:எத்தனை|என்ன|சொல்றீங்களா|சொல்ல\s*முடியுமா)", re.IGNORECASE)
+_ASKING_NAME_RE = re.compile(r"(?:name|பேரு|பேறு|பேர்|பெயர்)\s*(?:என்ன|சொல்றீங்களா|சொல்ல\s*முடியுமா|சொல்லுங்க)", re.IGNORECASE)
+_COLLECTING_INFO_RE = re.compile(
+    r"(?:name|பேரு|பேறு|பேர்|பெயர்|டீடெயில்ஸ்|\bdetails\b).*?(?:என்ன|சொல்றீங்களா|சொல்ல\s*முடியுமா|சொல்லுங்க)",
+    re.IGNORECASE,
+)
+_ASKING_AGE_RE = re.compile(r"(?:age|வயசு|வயது|ஏஜ்)\s*(?:எத்தனை|என்ன|சொல்றீங்களா|சொல்ல\s*முடியுமா|சொல்லுங்க)", re.IGNORECASE)
 _ASKING_REASON_RE = re.compile(r"(?:health\s*issue|பிரச்சனை|எதுக்கு\s*(?:checkup|doctor))", re.IGNORECASE)
-_ASKING_PHONE_RE = re.compile(r"(?:phone\s*number|contact\s*(?:phone\s*)?number|போன்\s*நம்பர்)\s*(?:சொல்றீங்களா|சொல்ல\s*முடியுமா)", re.IGNORECASE)
+_ASKING_PHONE_RE = re.compile(r"(?:phone\s*number|contact\s*(?:phone\s*)?number|போன்\s*நம்பர்)\s*(?:சொல்றீங்களா|சொல்ல\s*முடியுமா|சொல்லுங்க)", re.IGNORECASE)
+_ASKING_BOOKING_FOR_RE = re.compile(r"உங்களுக்கா|வேற\s*யாருக்கா|யாருக்கு", re.IGNORECASE)
 _HOSPITAL_NAME_RE = re.compile(r"rahul\s*multi\s*speciality|ராகுல்\s*மல்டி", re.IGNORECASE)
 # Reject accidental foreign-script leaks (e.g. Hindi/Devanagari 'बुखार', Telugu, Kannada, Malayalam, Arabic, CJK)
 _FOREIGN_SCRIPT_RE = re.compile(r"[\u0400-\u06FF\u0900-\u0B7F\u0C00-\u0DFF\u3040-\u9FFF]")
@@ -987,12 +1154,15 @@ def validate_reply_against_state(
         if _ASKING_NAME_RE.search(text) or _ASKING_AGE_RE.search(text) or _ASKING_PHONE_RE.search(text):
             return state.fallback_reply, "reasked_slot_instead_of_verify"
     elif code == "CONFIRM":
-        if not re.search(r"confirm|கன்பார்ம்|புக்\s*ஆகிடுச்சு", text, re.IGNORECASE):
+        if not re.search(r"confirm|கன்பார்ம்|கன்ஃபார்ம்|புக்\s*(?:ஆகிடுச்சு|ஆயிடுச்சு)", text, re.IGNORECASE):
             return state.fallback_reply, "confirm_missing_confirmation"
-        if _ASKING_NAME_RE.search(text) or _ASKING_AGE_RE.search(text) or _ASKING_PHONE_RE.search(text):
+        if _ASKING_AGE_RE.search(text) or _ASKING_PHONE_RE.search(text):
             return state.fallback_reply, "reasked_slot_instead_of_confirm"
+    elif code == "ASK_BOOKING_FOR":
+        if not _ASKING_BOOKING_FOR_RE.search(text):
+            return state.fallback_reply, "missed_booking_query"
     elif code == "ASK_NAME":
-        if not _ASKING_NAME_RE.search(text):
+        if not _COLLECTING_INFO_RE.search(text):
             return state.fallback_reply, "missed_ask_name"
     elif code == "ASK_AGE":
         if _ASKING_NAME_RE.search(text) or _ASKING_PHONE_RE.search(text) or not _ASKING_AGE_RE.search(text):

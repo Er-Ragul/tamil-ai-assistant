@@ -36,7 +36,9 @@ def _sanitize_session_id(session_id: str) -> str:
 def _default_booking_dict() -> Dict[str, Any]:
     return {
         "booking_for": "self",
+        "booking_for_known": False,
         "is_third_party": False,
+        "state_name": "Greeting",
         "patient_name": None,
         "patient_age": None,
         "health_issue": None,

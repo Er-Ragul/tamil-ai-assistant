@@ -238,7 +238,11 @@ class LlamaCppLLMService:
         # Build / use durable JSON-backed memory state BEFORE trimming display history
         final_user_content = cleaned_user
         if is_hospital:
-            mem_state = memory_state if memory_state is not None else build_hospital_memory_state(normalized_hist, cleaned_user)
+            mem_state = (
+                memory_state
+                if memory_state is not None
+                else build_hospital_memory_state(normalized_hist, cleaned_user, system_prompt_text=system_prompt)
+            )
             final_user_content = f"{cleaned_user}{mem_state.format_prompt_block()}"
             if self.settings.log_conversation_text:
                 logger.info(
