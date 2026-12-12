@@ -453,6 +453,7 @@ Copy `.env.example` to `.env` and adjust as needed:
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
+| `AI_TITLE` | `Rahul Multi Speciality Hospital — Voice AI` | Display title shown in the UI header and browser tab |
 | `APP_HOST` | `127.0.0.1` | FastAPI bind host (`0.0.0.0` only when `ENABLE_LAN_ACCESS=true`) |
 | `APP_PORT` | `8000` | FastAPI HTTP port (LAN HTTPS mode uses `LAN_HTTPS_PORT=8443`) |
 | `ENABLE_LAN_ACCESS` | `false` | Explicitly enable LAN CORS/binding |
@@ -479,6 +480,13 @@ Copy `.env.example` to `.env` and adjust as needed:
 | `WEBRTC_STUN_URLS` | `""` (empty) | Optional comma-separated STUN URLs (empty by default for 100% local/LAN host candidates) |
 | `WEBRTC_TURN_URL` | `""` (empty) | Optional local TURN relay URL (if needed across routed subnets) |
 | `LOG_CONVERSATION_TEXT` | `false` | Privacy safeguard: set `true` to write turn diagnostics to `logs/conversations.jsonl` |
+| `BOOKING_API_URL` | `http://127.0.0.1:5678/webhook/book-appointment` | n8n webhook URL called via `POST` by Gemma's `book_appointment` tool once all 5 details are verified (stores appointment in MongoDB) |
+| `CHECK_APPOINTMENT_API_URL` | `http://127.0.0.1:5678/webhook/check-appointment` | n8n webhook URL called via `POST` to validate whether an active appointment exists in MongoDB by `phone_number` before reschedule/cancel |
+| `RESCHEDULE_APPOINTMENT_API_URL` | `http://127.0.0.1:5678/webhook/reschedule-appointment` | n8n webhook URL called via `POST` to reschedule a phone-validated appointment in MongoDB |
+| `CANCEL_APPOINTMENT_API_URL` | `http://127.0.0.1:5678/webhook/cancel-appointment` | n8n webhook URL called via `POST` to cancel a phone-validated appointment in MongoDB |
+| `REVOKE_CANCELLATION_API_URL` | `http://127.0.0.1:5678/webhook/revoke-cancellation` | n8n webhook URL called via `POST` to revoke a cancellation and restore a cancelled appointment to `booked` in MongoDB |
+| `BOOKING_API_TIMEOUT_SECONDS` | `15` | HTTP timeout (seconds) for the n8n booking `POST` request |
+| `BOOKING_API_AUTH_HEADER` | `""` (empty) | Optional `Authorization` header (e.g. `Bearer <token>`) sent to the n8n webhook |
 
 ---
 

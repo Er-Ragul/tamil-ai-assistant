@@ -2,10 +2,15 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import List
+import threading
+from typing import Any, Dict, List, Optional
 
-from pydantic import Field, field_validator
+from dotenv import dotenv_values
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ENV_FILE = PROJECT_ROOT / ".env"
 
 
 GEMMA_TAMIL_SYSTEM_PROMPT = (
@@ -25,12 +30,13 @@ class Settings(BaseSettings):
     """Runtime settings for Tamil Voice AI local backend."""
 
     model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"),
+        env_file=(str(PROJECT_ENV_FILE), ".env", "../.env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
 
-    # Server
+    # Server & UI branding
+    ai_title: str = Field(default="Tamil Voice AI")
     app_host: str = Field(default="127.0.0.1")
     app_port: int = Field(default=8000, ge=1, le=65535)
     enable_lan_access: bool = Field(default=False)
@@ -68,8 +74,10 @@ class Settings(BaseSettings):
     stt_sample_rate: int = Field(default=16000)
     tts_sample_rate: int = Field(default=24000)
     tts_speaker_id: int = Field(default=0, ge=0, le=1023)             # Ninada voice: 0=Female (default), 1=Male
-    tts_emotion_id: int = Field(default=0, ge=0, le=31)             # Ninada tier: 0=Fast Mobile iSTFTNet, 1=Studio HiFi-GAN
-    tts_length_scale: float = Field(default=1.0, ge=0.5, le=2.0)    # 1.0 = normal speaking pace
+    tts_emotion_id: int = Field(default=1, ge=0, le=31)             # Ninada tier: 0=Fast Mobile iSTFTNet, 1=Studio HiFi-GAN v1 (default)
+    tts_voice_speed: float = Field(default=0.85, ge=0.5, le=2.0)    # 1.0 = normal, <1.0 = slower/clearer (0.85 default), >1.0 = faster
+    tts_length_scale: float = Field(default=1.176, ge=0.5, le=2.0)  # Derived from 1.0 / tts_voice_speed (>1.0 = slower)
+    user_response_wait_seconds: float = Field(default=5.0, ge=0.0, le=120.0)  # Seconds of silence before AI prompts caller to respond (0 disables)
 
     # WebRTC signaling & ICE (local-first: empty STUN/TURN uses direct LAN/localhost host candidates)
     webrtc_stun_urls: str = Field(default="")
@@ -77,6 +85,15 @@ class Settings(BaseSettings):
     webrtc_turn_username: str = Field(default="")
     webrtc_turn_credential: str = Field(default="")
     webrtc_ice_gather_timeout_seconds: float = Field(default=3.0, ge=0.5, le=15.0)
+
+    # Appointment Booking / Lookup / Reschedule / Cancel Webhook APIs (n8n POST endpoints invoked by Gemma tool calling)
+    booking_api_url: str = Field(default="")
+    check_appointment_api_url: str = Field(default="")
+    reschedule_appointment_api_url: str = Field(default="")
+    cancel_appointment_api_url: str = Field(default="")
+    revoke_cancellation_api_url: str = Field(default="")
+    booking_api_timeout_seconds: float = Field(default=15.0, ge=2.0, le=120.0)
+    booking_api_auth_header: str = Field(default="")
 
     # Privacy
     log_conversation_text: bool = Field(default=False)
@@ -88,6 +105,15 @@ class Settings(BaseSettings):
         if val not in ("int8", "fp32"):
             raise ValueError("stt_quantization must be 'int8' or 'fp32'")
         return val
+
+    @model_validator(mode="after")
+    def sync_tts_voice_speed_and_length_scale(self) -> "Settings":
+        """Map intuitive TTS_VOICE_SPEED (e.g. 0.85 = slower, 1.15 = faster) to Ninada length_scale."""
+        if "tts_length_scale" in self.model_fields_set and "tts_voice_speed" not in self.model_fields_set:
+            self.tts_voice_speed = round(max(0.5, min(2.0, 1.0 / self.tts_length_scale)), 3)
+        else:
+            self.tts_length_scale = round(max(0.5, min(2.0, 1.0 / self.tts_voice_speed)), 3)
+        return self
 
     @property
     def webrtc_ice_servers(self) -> List[dict]:
@@ -137,3 +163,43 @@ class Settings(BaseSettings):
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
     return Settings()
+
+
+_env_reload_lock = threading.RLock()
+_env_reload_mtime: float = -1.0
+_env_reload_cached: Optional[Settings] = None
+
+
+def reload_env_settings(env_path: Optional[Path] = None) -> Settings:
+    """Hot-reload Settings directly from the project's `.env` file on disk.
+
+    Values written in `.env` take priority over stale process env vars exported by
+    startup scripts, while caching by file mtime so per-turn reads are instant and
+    live edits to `.env` apply immediately without restarting the server.
+    """
+    global _env_reload_mtime, _env_reload_cached
+    target = env_path or PROJECT_ENV_FILE
+    use_cache = env_path is None
+
+    with _env_reload_lock:
+        try:
+            mtime = target.stat().st_mtime if target.is_file() else -1.0
+        except OSError:
+            mtime = -1.0
+        if use_cache and _env_reload_cached is not None and mtime == _env_reload_mtime:
+            return _env_reload_cached
+
+        overrides: Dict[str, Any] = {}
+        if target.is_file():
+            valid_fields = set(Settings.model_fields.keys())
+            for raw_key, raw_val in dotenv_values(target).items():
+                if not raw_key or raw_val is None:
+                    continue
+                key_low = raw_key.strip().lower()
+                if key_low in valid_fields:
+                    overrides[key_low] = raw_val
+        loaded = Settings(**overrides)
+        if use_cache:
+            _env_reload_cached = loaded
+            _env_reload_mtime = mtime
+        return loaded

@@ -34,7 +34,7 @@ export type WebRtcIncomingEvent =
   | { type: "state"; turn_id?: string; state: string }
   | { type: "transcript"; turn_id: string; text: string; stt_recognition_ms: number; audio_duration_s: number }
   | { type: "llm_delta"; turn_id: string; token: string; first_token_ms: number }
-  | { type: "llm_done"; turn_id: string; text: string; clarification?: boolean; metrics: Record<string, number> }
+  | { type: "llm_done"; turn_id: string; text: string; is_greeting?: boolean; clarification?: boolean; metrics: Record<string, number> }
   | {
       type: "tts_stream_chunk";
       turn_id: string;
@@ -48,6 +48,8 @@ export type WebRtcIncomingEvent =
   | {
       type: "turn_complete";
       turn_id: string;
+      is_greeting?: boolean;
+      end_session?: boolean;
       tts_chunks_sent?: number;
       audio_via_webrtc?: boolean;
       audio_via_binary_dc?: boolean;
@@ -581,6 +583,54 @@ export class WebRTCVoiceClient {
 
   public clearPendingAudio(): void {
     this.pendingBinaryAudio.clear();
+  }
+
+  public sendStartGreeting(
+    turnId: string,
+    settings: Record<string, unknown>
+  ): boolean {
+    return this.send({
+      type: "start_greeting",
+      turn_id: turnId,
+      settings,
+    });
+  }
+
+  public sendSilenceTimeout(
+    turnId: string,
+    silenceCount: number,
+    waitSeconds: number,
+    history: Array<{ role: string; content: string }>,
+    settings: Record<string, unknown>
+  ): boolean {
+    return this.send({
+      type: "user_silence_timeout",
+      turn_id: turnId,
+      silence_count: silenceCount,
+      wait_seconds: waitSeconds,
+      history,
+      settings,
+    });
+  }
+
+  public waitUntilConnected(timeoutMs = 8000): Promise<boolean> {
+    if (this.isConnected && this.audioDc !== null && this.audioDc.readyState === "open") {
+      return Promise.resolve(true);
+    }
+    this.connect();
+    return new Promise<boolean>((resolve) => {
+      const timer = window.setTimeout(() => {
+        unsub();
+        resolve(this.isConnected);
+      }, timeoutMs);
+      const unsub = this.onStatus((snap) => {
+        if (snap.connected && snap.hasRemoteAudio) {
+          window.clearTimeout(timer);
+          unsub();
+          resolve(true);
+        }
+      });
+    });
   }
 
   public sendCancel(): void {

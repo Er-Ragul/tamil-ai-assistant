@@ -13,10 +13,12 @@ per-session JSON store (`logs/sessions/<session_id>.json`) so Gemma 4 E2B:
 
 from __future__ import annotations
 
+import calendar
 import json
 import random
 import re
 from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.tamil_normalizer import convert_spoken_tamil_numbers_to_digits
@@ -35,13 +37,195 @@ _DEFAULT_STATE_TEMPLATES: Dict[str, List[str]] = {
         "பேஷன்ட் பேரு, ஏஜ் அப்புறம் என்ன பிரச்சனைக்காக வர்றீங்கன்னு சொல்ல முடியுமா?",
         "டாக்டர் கன்சல்ட் பண்ண போறவங்களோட டீடெயில்ஸ் கொஞ்சம் சொல்லுங்க.",
     ],
+    "Ask Name": [
+        "சரிங்க, கண்டிப்பா புக் பண்ணிடலாம். உங்க பேரு என்னங்க?",
+        "ஓகேங்க, உங்க பேரு சொல்ல முடியுமா?",
+    ],
+    "Ask Name Third Party": [
+        "சரிங்க, {who} அப்பாயிண்ட்மென்ட் புக் பண்ணிடலாம். அவங்க பேரு என்னங்க?",
+        "ஓகேங்க, {who} புக் பண்ணிடலாம். பேஷன்ட் பேரு என்னன்னு சொல்றீங்களா?",
+    ],
+    "Ask Age": [
+        "சரிங்க, உங்க ஏஜ் எத்தனைங்க?",
+        "ஓகேங்க, உங்க வயசு எத்தனைன்னு சொல்ல முடியுமா?",
+    ],
+    "Ask Age Third Party": [
+        "சரிங்க, {who} ஏஜ் எத்தனைங்க?",
+        "ஓகேங்க, அவங்க வயசு எத்தனைன்னு சொல்றீங்களா?",
+    ],
+    "Ask Health Issue": [
+        "சரிங்க, இப்போ என்ன பிரச்சனைக்காக டாக்டர பாக்கணும்?",
+        "ஓகேங்க, என்ன ஹெல்த் இஷ்யூக்காக டாக்டர கன்சல்ட் பண்ணணும்?",
+    ],
+    "Ask Health Issue Third Party": [
+        "சரிங்க, அவங்களுக்கு என்ன பிரச்சனைக்காக டாக்டர பாக்கணும்?",
+        "ஓகேங்க, அவங்களுக்கு என்ன ஹெல்த் இஷ்யூன்னு சொல்ல முடியுமா?",
+    ],
+    "Ask Date": [
+        "சரிங்க, எந்த டேட்டுக்கு அப்பாயிண்ட்மென்ட் புக் பண்ணணும்?",
+        "ஓகேங்க, என்னைக்கு டாக்டர பாக்க வரணும்னு சொல்றீங்களா?",
+    ],
+    "Ask Date Third Party": [
+        "சரிங்க, அவங்களுக்கு எந்த டேட்டுக்கு அப்பாயிண்ட்மென்ட் புக் பண்ணணும்?",
+        "ஓகேங்க, அவங்களுக்கு என்னைக்கு டேட் புக் பண்ணணும்னு சொல்றீங்களா?",
+    ],
+    "Ask Phone": [
+        "சரிங்க, உங்க பத்து இலக்க போன் நம்பர் சொல்ல முடியுமா?",
+        "ஓகேங்க, உங்க காண்டாக்ட் போன் நம்பர் சொல்றீங்களா?",
+    ],
+    "Ask Phone Third Party": [
+        "சரிங்க, அப்பாயிண்ட்மென்ட் அப்டேட்டுக்கு உங்க பத்து இலக்க போன் நம்பர் சொல்றீங்களா?",
+        "ஓகேங்க, உங்க காண்டாக்ட் போன் நம்பர் சொல்ல முடியுமா?",
+    ],
+    "Unclear Name": [
+        "சாரிங்க, பேஷன்ட் பேரு கிளியரா கேட்கல. இன்னொரு தடவை தெளிவா சொல்றீங்களா?",
+    ],
+    "Unclear Age": [
+        "சாரிங்க, வயசு கிளியரா கேட்கல. {who_age} ஏஜ் இன்னொரு தடவை சொல்றீங்களா?",
+    ],
+    "Unclear Health Issue": [
+        "சாரிங்க, என்ன பிரச்சனைன்னு கிளியரா கேட்கல. இன்னொரு தடவை சொல்றீங்களா?",
+    ],
+    "Unclear Date": [
+        "சாரிங்க, அப்பாயிண்ட்மென்ட் டேட் கிளியரா கேட்கல. இன்னைக்கு, நாளைக்கு, இல்ல நாளை மறுநாள் எந்த தேதிக்கு புக் பண்ணணும்னு சொல்றீங்களா?",
+        "சாரிங்க, எந்த டேட்னு சரியா கேட்கல. இன்னைக்கு இருந்து ரெண்டு நாளுக்குள்ள எந்த தேதி வேணும்னு சொல்ல முடியுமா?",
+    ],
+    "Date Accepted": [
+        "சரிங்க, {date} தேதி அவைலபிளா இருக்கு.",
+        "ஓகேங்க, {date} தேதி நோட் பண்ணிக்கிட்டேன்.",
+    ],
+    "Invalid Past Date": [
+        "சாரிங்க, {date} தேதி ஏற்கனவே முடிஞ்சு போச்சுங்க. இன்னைக்கு {today}, நாளைக்கு {tomorrow}, இல்ல நாளை மறுநாள் {day_after} இதுல ஏதாவது ஒரு தேதி சொல்ல முடியுமா?",
+        "மன்னிச்சுக்கோங்க, கடந்த தேதிக்கு அப்பாயிண்ட்மென்ட் புக் பண்ண முடியாதுங்க. இன்னைக்கு {today} முதல் {day_after} தேதிக்குள்ள எந்த டேட் வேணும்னு சொல்றீங்களா?",
+    ],
+    "Invalid Future Date": [
+        "சாரிங்க, {date} தேதி ரெண்டு நாளுக்கு மேல தள்ளி இருக்குங்க. இன்னைக்கு {today}, நாளைக்கு {tomorrow}, இல்ல நாளை மறுநாள் {day_after} இந்த மூணு தேதியில ஏதாவது ஒரு டேட் சொல்ல முடியுமா?",
+        "மன்னிச்சுக்கோங்க, இன்னைக்கு இருந்து அதிகபட்சம் ரெண்டு நாளுக்குள்ள தான் அப்பாயிண்ட்மென்ட் புக் பண்ண முடியும். {today}, {tomorrow}, இல்ல {day_after} இதுல எந்த தேதி வேணும்னு சொல்றீங்களா?",
+    ],
+    "Unclear Phone": [
+        "சாரிங்க, பத்து இலக்க போன் நம்பர் கிளியரா கேட்கல. கொஞ்சம் மெதுவா பத்து நம்பரும் சொல்றீங்களா?",
+    ],
+    "Correction": [
+        "சாரிங்க, தப்பா கேட்டுட்டேன். சரியான {field} இன்னொரு தடவை சொல்றீங்களா?",
+    ],
     "Verification": [
         "நான் சொல்ற டீடெயில்ஸ் கரெக்ட்டான்னு செக் பண்ணிக்கோங்க.",
         "உங்க பேரு மற்றும் விவரங்கள் எல்லாம் சரியா இருக்கா?",
     ],
+    "Clarify Confirmation": [
+        "சாரிங்க, கிளியரா கேட்கல. இந்த டீடெயில்ஸ் எல்லாம் கரெக்ட்டா இருந்தா ஆமான்னு சொல்றீங்களா, இல்ல எதாவது மாத்தணுமா?",
+    ],
+    "Booking Appointment": [
+        "சரிங்க, ஒரு நிமிஷம் இருங்க, இப்போ உங்க அப்பாயிண்ட்மென்ட் புக் பண்ணிட்டு இருக்கேன்.",
+        "ஓகேங்க, கொஞ்சம் வெயிட் பண்ணுங்க, இப்போ உங்க அப்பாயிண்ட்மென்ட் புக் பண்றேன்.",
+        "சரிங்க, உங்க டீடெயில்ஸ் வச்சு இப்போ அப்பாயிண்ட்மென்ட் புக் பண்ணிட்டு இருக்கேன், ஒரு நிமிஷம்.",
+    ],
     "Confirmation": [
         "இப்போ உங்க அப்பாயிண்ட்மென்ட் கன்ஃபார்ம் ஆயிடுச்சு. நீங்க இந்த குறிப்பிட்ட நேரத்திற்கு வந்துடுங்க.",
         "கன்ஃபார்ம் ஆயிடுச்சு, டாக்டர் உங்களுக்காகக் காத்திருப்பாங்க.",
+    ],
+    "Ask Lookup Phone": [
+        "சரிங்க, அப்பாயிண்ட்மென்ட் செக் பண்றதுக்கு முதல்ல உங்க ரெஜிஸ்டர்ட் போன் நம்பர் சொல்ல முடியுமா?",
+        "ஓகேங்க, உங்க பத்து இலக்க ரெஜிஸ்டர்ட் போன் நம்பர் சொல்றீங்களா?",
+    ],
+    "Checking Appointment": [
+        "சரிங்க, ஒரு நிமிஷம் இருங்க, உங்க போன் நம்பர் வச்சு அப்பாயிண்ட்மென்ட் இருக்கான்னு செக் பண்ணிட்டு இருக்கேன்.",
+        "ஓகேங்க, கொஞ்சம் வெயிட் பண்ணுங்க, உங்க போன் நம்பர்ல அப்பாயிண்ட்மென்ட் டீடெயில்ஸ் செக் பண்றேன்.",
+    ],
+    "Appointment Not Found": [
+        "சாரிங்க, {phone} இந்த போன் நம்பர்ல எந்த ஆக்டிவ் அப்பாயிண்ட்மென்ட்டும் இல்ல. புதுசா அப்பாயிண்ட்மென்ட் புக் பண்ணணுமா?",
+    ],
+    "Offer Reschedule Or Cancel": [
+        "உங்க அப்பாயிண்ட்மென்ட் கிடைச்சிருச்சுங்க, {who} {date} தேதியில இருக்கு. கேன்சல் பண்றதுக்கு பதிலா வேற டேட்டுக்கு ரீஷெட்யூல் பண்ணிக்கலாமா, இல்ல கன்ஃபார்மா கேன்சல் பண்ணிடலாமா?",
+    ],
+    "Found Appointment Ask Reschedule Date": [
+        "உங்க அப்பாயிண்ட்மென்ட் கிடைச்சிருச்சுங்க, {who} இப்போ {date} தேதியில இருக்கு. எந்த புது டேட்டுக்கு ரீஷெட்யூல் பண்ணணும்?",
+        "அப்பாயிண்ட்மென்ட் டீடெயில்ஸ் கிடைச்சிருச்சுங்க, {who} இப்போ {date} தேதியில புக் ஆயிருக்கு. எந்த புது தேதிக்கு ரீஷெட்யூல் பண்ணணும்னு சொல்றீங்களா?",
+    ],
+    "Ask Reschedule Date": [
+        "சரிங்க, எந்த புது தேதிக்கு உங்க அப்பாயிண்ட்மென்ட்ட ரீஷெட்யூல் பண்ணணும்னு சொல்றீங்களா?",
+        "ஓகேங்க, புதுசா எந்த டேட்டுக்கு அப்பாயிண்ட்மென்ட்ட மாத்தணும்னு சொல்றீங்களா?",
+    ],
+    "Confirm Reschedule": [
+        "சரிங்க, {date} தேதியில இருந்து {new_date} தேதிக்கு உங்க அப்பாயிண்ட்மென்ட்ட ரீஷெட்யூல் பண்ணிடலாமா?",
+        "ஓகேங்க, {who} அப்பாயிண்ட்மென்ட்ட {new_date} தேதிக்கு மாத்திடலாமா, கன்ஃபார்ம் பண்ணுங்க.",
+    ],
+    "Rescheduling Appointment": [
+        "சரிங்க, ஒரு நிமிஷம் இருங்க, இப்போ உங்க அப்பாயிண்ட்மென்ட்ட புது டேட்டுக்கு ரீஷெட்யூல் பண்ணிட்டு இருக்கேன்.",
+        "ஓகேங்க, கொஞ்சம் வெயிட் பண்ணுங்க, உங்க அப்பாயிண்ட்மென்ட் டேட் அப்டேட் பண்ணிட்டு இருக்கேன்.",
+    ],
+    "Reschedule Confirmed": [
+        "சரிங்க, உங்க அப்பாயிண்ட்மென்ட் {new_date} தேதிக்கு ரீஷெட்யூல் ஆயிடுச்சு. நேரத்துக்கு வந்துடுங்க, டேக் கேர்!",
+        "கன்ஃபார்ம் ஆயிடுச்சுங்க, உங்க அப்பாயிண்ட்மென்ட் {new_date} தேதிக்கு மாத்தியாச்சு. நேரத்துக்கு வாங்க!",
+    ],
+    "Cancelling Appointment": [
+        "சரிங்க, ஒரு நிமிஷம் இருங்க, இப்போ உங்க அப்பாயிண்ட்மென்ட்ட கேன்சல் பண்ணிட்டு இருக்கேன்.",
+        "ஓகேங்க, கொஞ்சம் வெயிட் பண்ணுங்க, உங்க அப்பாயிண்ட்மென்ட் கேன்சல் பண்ணிட்டு இருக்கேன்.",
+    ],
+    "Cancel Confirmed": [
+        "சரிங்க, உங்க அப்பாயிண்ட்மென்ட் கேன்சல் ஆயிடுச்சு. தேவைப்பட்டா எப்ப வேணாலும் திரும்ப கால் பண்ணுங்க, டேக் கேர்!",
+        "ஓகேங்க, உங்க அப்பாயிண்ட்மென்ட் கேன்சல் பண்ணியாச்சு. வேற ஹெல்ப் வேணும்னா கால் பண்ணுங்க!",
+    ],
+    "Cancelled Appointment Reschedule": [
+        "உங்க {phone} போன் நம்பர்ல {who} {date} தேதியில இருந்த அப்பாயிண்ட்மென்ட் இப்போ கேன்சல் ஆயிருக்குங்க. அதை திரும்ப ரீஸ்டோர் பண்ணி எந்த புது டேட்டுக்கு ரீஷெட்யூல் பண்ணணும்?",
+        "உங்க {phone} நம்பர்ல {who} {date} தேதியில இருந்த அப்பாயிண்ட்மென்ட் கேன்சல் ஆயிருக்குங்க. அதை திரும்ப ஆக்டிவ் பண்ணி எந்த தேதிக்கு ரீஷெட்யூல் பண்ணிக்கலாம்?",
+    ],
+    "Cancelled Appointment Confirm Reschedule": [
+        "உங்க {phone} போன் நம்பர்ல {who} {date} தேதியில இருந்த அப்பாயிண்ட்மென்ட் இப்போ கேன்சல் ஆயிருக்குங்க. அதை திரும்ப ரீஸ்டோர் பண்ணி {new_date} தேதிக்கு ரீஷெட்யூல் பண்ணிடலாமா?",
+        "உங்க {phone} நம்பர்ல {who} {date} தேதியில இருந்த அப்பாயிண்ட்மென்ட் கேன்சல் ஆயிருக்குங்க. அதை திரும்ப ஆக்டிவ் பண்ணி {new_date} தேதிக்கு மாத்திடலாமா?",
+    ],
+    "Cancelled Appointment Already Cancelled": [
+        "உங்க {phone} போன் நம்பர்ல {who} {date} தேதியில இருந்த அப்பாயிண்ட்மென்ட் ஏற்கனவே கேன்சல் ஆயிருக்குங்க. அதை திரும்ப ரிவோக் பண்ணி ஆக்டிவ் பண்ணணுமா, இல்ல புதுசா அப்பாயிண்ட்மென்ட் புக் பண்ணணுமா?",
+    ],
+    "Revoking Cancellation": [
+        "சரிங்க, ஒரு நிமிஷம் இருங்க, உங்க கேன்சலேஷன ரிவோக் பண்ணி அப்பாயிண்ட்மென்ட்ட திரும்ப ரீஸ்டோர் பண்ணிட்டு இருக்கேன்.",
+        "ஓகேங்க, கொஞ்சம் வெயிட் பண்ணுங்க, உங்க கேன்சல் ஆன அப்பாயிண்ட்மென்ட்ட திரும்ப ஆக்டிவ் பண்ணிட்டு இருக்கேன்.",
+    ],
+    "Revoke Confirmed": [
+        "சரிங்க, உங்க கேன்சலேஷன் ரிவோக் ஆயிடுச்சு, {who} {date} அப்பாயிண்ட்மென்ட் திரும்ப ஆக்டிவ் ஆயிடுச்சு. நேரத்துக்கு வந்துடுங்க!",
+    ],
+    "Revoke Not Found": [
+        "சாரிங்க, {phone} இந்த போன் நம்பர்ல எந்த கேன்சல் ஆன அப்பாயிண்ட்மென்ட்டும் இல்ல. புதுசா அப்பாயிண்ட்மென்ட் புக் பண்ணணுமா?",
+    ],
+    "Cancel Aborted": [
+        "சரிங்க, உங்க அப்பாயிண்ட்மென்ட் அப்படியே இருக்கும், கேன்சல் பண்ணல. வேற ஏதாவது ஹெல்ப் வேணுமா?",
+    ],
+    "Reschedule Aborted": [
+        "சரிங்க, உங்க அப்பாயிண்ட்மென்ட் அப்படியே இருக்கும், டேட் மாத்தல. வேற ஏதாவது ஹெல்ப் வேணுமா?",
+    ],
+    "Already Confirmed": [
+        "பரவாயில்லங்க! வேற ஏதாவது ஹெல்ப் வேணுமா?",
+    ],
+    "Audio Check": [
+        "ஆமாங்க, கிளியரா கேக்குது! சொல்லுங்க, எப்படி ஹெல்ப் பண்ணலாம்?",
+    ],
+    "Hospital Timings": [
+        "டெய்லி காலை எட்டு மணில இருந்து ராத்திரி ஒன்பது மணி வரைக்கும் ஓப்பனா இருக்கும். எமர்ஜென்சி இருபத்தி நாலு மணி நேரமும் இருக்கும்.",
+    ],
+    "Medicine Query": [
+        "சாரிங்க, நான் மருந்து சஜெஸ்ட் பண்ண முடியாது, டாக்டர் நேர்ல பாத்துட்டு தான் சொல்வாங்க.",
+    ],
+    "Emergency": [
+        "இது எமர்ஜென்சி மாதிரி இருக்குங்க, உடனே எமர்ஜென்சி வார்டுக்கு வாங்க, இல்லனா நூற்றி எட்டு ஆம்புலன்சுக்கு கால் பண்ணுங்க.",
+    ],
+    "Silence Prompt": [
+        "ஹலோ, லைன்ல இருக்கீங்களா? சொல்லுங்க, நான் கேட்டுட்டு தான் இருக்கேன்.",
+        "ஹலோ, என் வாய்ஸ் கேக்குதா? உங்க பதிலுக்காக வெயிட் பண்றேன்.",
+        "சார், மேடம், லைன்ல இருக்கீங்களா? சொல்லுங்க, எப்படி ஹெல்ப் பண்ணலாம்?",
+    ],
+    "Silence Followup": [
+        "ஹலோ, இன்னும் லைன்ல இருக்கீங்களா? கொஞ்சம் பதில் சொல்ல முடியுமா?",
+        "ஹலோ, உங்க வாய்ஸ் கேட்கலங்க, லைன்ல இருந்தா பேசுங்க.",
+    ],
+    "Silence Hangup": [
+        "சாரிங்க, உங்க சைட்ல இருந்து பதில் கேட்கல. இப்போ கால முடிச்சுக்குறேன், தேவைப்பட்டா திரும்ப கால் பண்ணுங்க!",
+    ],
+    "Goodbye": [
+        "ரொம்ப தாங்க்ஸ்ங்க, டேக் கேர்! தேவைப்பட்டா எப்ப வேணாலும் கால் பண்ணுங்க.",
+        "நன்றிங்க, உடம்பை பாத்துக்கோங்க! எப்ப வேணாலும் கால் பண்ணுங்க.",
+    ],
+    "Server Error": [
+        "சாரிங்க, இப்போ சர்வர் கனெக்ட் ஆகல. கொஞ்ச நேரம் கழிச்சு இன்னொரு தடவை முயற்சி பண்ணுங்க.",
     ],
 }
 
@@ -91,9 +275,28 @@ def parse_state_templates(prompt_text: Optional[str]) -> Dict[str, List[str]]:
     return templates
 
 
+def render_state_template(
+    templates: Dict[str, List[str]],
+    state_name: str,
+    **kwargs: Any,
+) -> str:
+    """Pick a random template for `state_name` from system_prompt.txt and safely substitute placeholders."""
+    pool = templates.get(state_name) or _DEFAULT_STATE_TEMPLATES.get(state_name) or [""]
+    chosen = random.choice(pool)
+    out = chosen
+    for k, v in kwargs.items():
+        out = out.replace("{" + k + "}", str(v or "").strip())
+    # Clean any unfilled optional placeholders or double spaces
+    out = re.sub(r"\{[a-z_]+\}", "", out)
+    out = re.sub(r"\s{2,}", " ", out)
+    out = re.sub(r"\s+([,.?!])", r"\1", out)
+    return out.strip()
+
+
 @dataclass
 class AppointmentMemoryState:
     turn_number: int = 1
+    intent: str = "book"  # "book" | "reschedule" | "cancel"
     hospital_introduced: bool = False
     booking_for: str = "self"
     booking_for_known: bool = False
@@ -101,9 +304,14 @@ class AppointmentMemoryState:
     patient_name: Optional[str] = None
     patient_age: Optional[str] = None
     consultation_reason: Optional[str] = None
+    appointment_date: Optional[str] = None
+    new_appointment_date: Optional[str] = None
     phone_number: Optional[str] = None
+    lookup_status: Optional[str] = None  # None | "found" | "not_found"
+    matched_appointment: Optional[Dict[str, Any]] = None
     already_verified: bool = False
     already_confirmed: bool = False
+    action_completed: bool = False
     user_confirmed: bool = False
     is_emergency: bool = False
     asked_medicine: bool = False
@@ -112,6 +320,7 @@ class AppointmentMemoryState:
     action_code: str = "ASK_NAME"
     next_action: str = ""
     fallback_reply: str = ""
+    booking_progress_reply: str = ""
     extracted_fields: Dict[str, str] = field(default_factory=dict)
 
     @property
@@ -120,6 +329,7 @@ class AppointmentMemoryState:
 
     def to_booking_dict(self) -> Dict[str, Any]:
         return {
+            "intent": self.intent,
             "booking_for": self.booking_for,
             "booking_for_known": self.booking_for_known,
             "is_third_party": self.is_third_party,
@@ -127,32 +337,44 @@ class AppointmentMemoryState:
             "patient_name": self.patient_name,
             "patient_age": self.patient_age,
             "health_issue": self.consultation_reason,
+            "appointment_date": self.appointment_date,
+            "new_appointment_date": self.new_appointment_date,
             "phone_number": self.phone_number,
+            "lookup_status": self.lookup_status,
+            "matched_appointment": self.matched_appointment,
             "hospital_introduced": self.hospital_introduced,
             "verified": self.already_verified,
             "confirmed": self.already_confirmed or self.user_confirmed,
+            "action_completed": self.action_completed,
         }
 
     def format_prompt_block(self) -> str:
-        """Render a tiny, unambiguous JSON record + state-machine template guide for Gemma 4 E2B (~60 tokens)."""
+        """Render a tiny, unambiguous JSON record + state-machine template guide for Gemma 4 E2B (~70 tokens)."""
         who = (
             f"{self.booking_for} (guardian calling)"
             if self.is_third_party
             else ("self" if self.booking_for_known else "UNKNOWN")
         )
+        payload_dict: Dict[str, Any] = {
+            "turn": self.turn_number,
+            "intent": self.intent,
+            "state": self.state_name,
+            "for": who,
+            "name": self.patient_name or "MISSING",
+            "age": self.patient_age or "MISSING",
+            "issue": self.consultation_reason or "MISSING",
+            "date": self.appointment_date or "MISSING",
+            "phone": self.phone_number or "MISSING",
+            "intro_done": self.hospital_introduced,
+            "verified": self.already_verified,
+            "confirmed": self.already_confirmed,
+        }
+        if self.intent in ("reschedule", "cancel"):
+            payload_dict["lookup"] = self.lookup_status or "PENDING"
+            if self.new_appointment_date:
+                payload_dict["new_date"] = self.new_appointment_date
         booking_json = json.dumps(
-            {
-                "turn": self.turn_number,
-                "state": self.state_name,
-                "for": who,
-                "name": self.patient_name or "MISSING",
-                "age": self.patient_age or "MISSING",
-                "issue": self.consultation_reason or "MISSING",
-                "phone": self.phone_number or "MISSING",
-                "intro_done": self.hospital_introduced,
-                "verified": self.already_verified,
-                "confirmed": self.already_confirmed,
-            },
+            payload_dict,
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -206,7 +428,7 @@ _PHONE_RE = re.compile(r"(?<!\d)(?:\+91[\s\-]*)?(\d{10})(?!\d)")
 _PHONE_GROUPED_RE = re.compile(r"(?<!\d)(\d{3,5}[\s\-]+\d{3,5}(?:[\s\-]+\d{2,4})?)(?!\d)")
 
 _AGE_EXPLICIT_RE = re.compile(
-    r"(?:வயசு|வயது|வைசு|\bage\b)\s*(?:வந்து|இக்கு|தான்|is)?\s*[:\-]?\s*(\d{1,3})\b|"
+    r"(?:வயசு|வயது|வைசு|ஏஜ்|\bage\b)\s*(?:(?:வந்து(?:ட்டு)?|இக்கு|தான்|ஒரு|இரு|சுமார்|கிட்டத்தட்ட|is)\s*){0,3}[:\-]?\s*(\d{1,3})\b|"
     r"(?<!\d)(\d{1,3})\s*(?:வயசு|வயது|வைசு|years?\s*old\b|yrs?\b|years?\b)",
     re.IGNORECASE,
 )
@@ -214,8 +436,8 @@ _BARE_AGE_RE = re.compile(r"^\s*(\d{1,3})\s*[.,!?]*\s*$")
 
 _NAME_EXPLICIT_PATTERNS = [
     re.compile(
-        r"(?:(?:என்|என்னோட|என்னுடைய|அவங்க|அவங்களோட|அவரோட|பேஷண்ட்(?:-?ஓட)?|patient(?:'s|-?ஓட)?)\s*(?:பேரு|பேர்|பேறு|பேர|பெயர்|name)|"
-        r"எம்பேரு|எம்பேறு|எம்பேர்|எம்பேர|பேரு|பேர்|பேறு|பேர|பெயர்)\s*[:\-]?\s*(?:வந்து\s+)?([^\d,.;?!\n]{2,36})",
+        r"(?:(?:என்|என்னோட|என்னுடைய|அவங்க|அவங்களோட|அவரோட|பேஷண்ட்(?:-?ஓட)?|patient(?:'s|-?ஓட)?)\s*(?:பேரு|பேறு|பேரி|பேர|பேர்|பெயர்|name)|"
+        r"எம்பேரு|எம்பேறு|எம்பேரி|எம்பேர|எம்பேர்|பேரு|பேறு|பேரி|பேர|பேர்|பெயர்)\s*[:\-]?\s*(?:வந்து\s+)?([^\d,.;?!\n]{2,36})",
         re.IGNORECASE,
     ),
     re.compile(
@@ -237,7 +459,32 @@ _AUDIO_CHECK_RE = re.compile(
 
 _NEW_BOOKING_RE = re.compile(
     r"இன்னொரு\s*(?:அப்பாயி|புக்கிங்|பேஷண்ட்|appointment)|வேற\s*ஒரு\s*(?:அப்பாயி|புக்கிங்|பேஷண்ட்|appointment)|"
-    r"புது\s*(?:அப்பாயி|appointment)|\b(?:another\s+appointment|new\s+appointment|book\s+another)\b",
+    r"புது(?:சா)?\s*(?:அப்பாயி|appointment)|புக்\s*பண்ணணும்|\b(?:another\s+appointment|new\s+appointment|book\s+another|book\s+new)\b",
+    re.IGNORECASE,
+)
+
+_CANCEL_INTENT_RE = re.compile(
+    r"\bcancel(?:lation|ling)?\b|கேன்சல்|கான்சல்|கேன்ஸல்|ரத்து|"
+    r"(?:அப்பாயிண்ட்மென்ட்|அப்பாயிண்ட்மெண்ட்|appointment)\s*(?:வேண்டாம்|வேணாம்|cancel)",
+    re.IGNORECASE,
+)
+
+_REVOKE_CANCEL_INTENT_RE = re.compile(
+    r"\b(?:revoke|undo|restore|reinstate|uncancel|un-cancel|reactivate|re-activate)\b|"
+    r"(?:cancel(?:lation|led)?|கேன்சல்|கான்சல்|கேன்ஸல்|ரத்து).*?(?:revoke|undo|restore|ரிவோக்|வாபஸ்|திரும்ப|திருப்பி|பழைய|வேண்டாம்|வேணாம்|எடுக்க|பண்ண\s*வேண்டாம்)|"
+    r"(?:revoke|undo|restore|ரிவோக்|வாபஸ்|திரும்ப|பழைய).*?(?:cancel(?:lation|led)?|கேன்சல்|கான்சல்|அப்பாயிண்ட்மென்ட்|appointment)",
+    re.IGNORECASE,
+)
+
+_RESCHEDULE_INTENT_RE = re.compile(
+    r"\b(?:re[\-]?s[ch]*edul[a-z]*|resedul[a-z]*|postpone|prepone)\b|ரீஷெட்யூல்|ரீசெட்யூல்|ரீஷெடியூல்|"
+    r"(?:அப்பாயிண்ட்மென்ட்|அப்பாயிண்ட்மெண்ட்|appointment)\s*(?:date\s*|தேதி\s*)?(?:மாத்த|மாற்ற|change|update|shift|move)|"
+    r"(?:வேற\s*(?:தேதி|நாள்|date)|தேதி\s*மாத்த|date\s*மாத்த|மாத்திக்கலாம்|மாத்திடலாம்|change\s*(?:my\s*|the\s*)?(?:appointment|date))",
+    re.IGNORECASE,
+)
+
+_DECLINE_RE = re.compile(
+    r"^\s*(?:இல்ல|இல்லை|வேண்டாம்|வேணாம்|பரவாயில்ல|பரவால்ல|no|nope|nah|don't|dont|not\s*now|cancel\s*வேண்டாம்)(?:ங்க|பா)?[\s.,!?]*$",
     re.IGNORECASE,
 )
 
@@ -254,8 +501,8 @@ _DIRECT_HOSPITAL_INTENT_RE = re.compile(
 )
 
 _SYMPTOM_RE = re.compile(
-    r"காய்ச்சல்|ஜுரம்|தலைவலி|தல\s*வலி|தலை\s*வலி|தளவளி|தலவலி|செலவலி|சளி|இருமல்|வலி|மூட்டு|வயிறு|வயித்து|பல்|கண்|தோல்|தொண்டை|த்ரோட்|செக்கப்|சுகர்|பிபி|வாந்தி|பேதி|அலர்ஜி|காயம்|சோர்வு|தலைசுற்றல்|"
-    r"\b(?:fever|headache|cold|cough|pain|stomach|knee|joint|back|tooth|dental|eye|skin|checkup|check-up|allergy|vomit|vomiting|bp|sugar|diabetes|throat|injury|dizzy|dizziness|infection|rash|ear|romatoid|rheumatoid|arthritis|thyroid|migraine|sinus|gastric|acidity|ulcer|asthma|wheezing|weakness)\b",
+    r"காய்ச்சல்|காய்ச்சலா|காட்சிலா|ஜுரம்|ஜொர|தலைவலி|தல\s*வலி|தலை\s*வலி|தளவளி|தலவலி|செலவலி|சளி|இருமல்|இரும்பல்|வலி|எலும்பு|மூட்டு|வயிறு|வயித்து|பல்|கண்(?:ணு|ல|ணில்|\s*வலி|\s*எரிச்சல்)|தோல்|தொண்டை|த்ரோட்|செக்கப்|சுகர்|பிபி|வாந்தி|பேதி|அலர்ஜி|காயம்|சோர்வு|தலைசுற்றல்|ருமட்டாய்ட|ரொமோட்டை|ரொமட்டாய்ட|romeட்டாய்ட|"
+    r"\b(?:fever|headache|cold|cough|pain|stomach|knee|joint|bone|back|tooth|dental|eye|skin|checkup|check-up|allergy|vomit|vomiting|bp|sugar|diabetes|throat|injury|dizzy|dizziness|infection|rash|ear|romatoid|rumatoid|rumotide|romot|rheumatoid|arthritis|thyroid|migraine|sinus|gastric|acidity|ulcer|asthma|wheezing|weakness)\b",
     re.IGNORECASE,
 )
 
@@ -294,7 +541,9 @@ _AFFIRM_RE = re.compile(
 )
 
 _GOODBYE_RE = re.compile(
-    r"^(?:இல்ல[\s,]*)?(?:all\s*fine[\s,]*)?(?:super\s*cool[\s,]*)?(?:நன்றி|ரொம்ப\s*நன்றி|தேங்க்ஸ்|தாங்க்ஸ்|பாய்|பை|thanks|thank\s*you|bye|goodbye|nothing\s*else|no\s*thanks)[\s,!.?]*$",
+    r"^(?:இல்ல[\s,]*)?(?:all\s*fine[\s,]*)?(?:super\s*cool[\s,]*)?"
+    r"(?:நன்றி|ரொம்ப\s*நன்றி|தேங்க்ஸ்|தாங்க்ஸ்|பாய்|பை|போதும்|அவ்வளவுதான்|வேற\s*ஒன்னும்\s*இல்ல|வேற\s*எதுவும்\s*இல்ல|"
+    r"thanks|thank\s*you|bye|goodbye|nothing\s*else|nothing\s*more|that'?s\s*all|no\s*thanks|no\s*more|done)(?:ங்க|பா)?[\s,!.?]*$",
     re.IGNORECASE,
 )
 
@@ -316,32 +565,33 @@ _NON_NAME_WORDS = frozenset({
 })
 
 _CLEAN_SYMPTOM_MAP = [
-    (re.compile(r"காய்ச்சல்|ஜுரம்|\bfever\b", re.IGNORECASE), "fever"),
+    (re.compile(r"காய்ச்சல்|காய்ச்சலா|காட்சிலா|ஜுரம்|ஜொர|ஜோர|\bfever\b", re.IGNORECASE), "fever"),
     (re.compile(r"தலைவலி|தலை\s*வ(?:லி|ளி|ழி)|தல\s*வ(?:லி|ளி|ழி)|தள\s*வ(?:லி|ளி|ழி)|தளவளி|தலவலி|செலவலி|\bheadache\b", re.IGNORECASE), "headache"),
     (re.compile(r"தொண்டை\s*வலி|த்ரோட்\s*பெயின்|\bthroat\s*pain\b|\bthroat\b", re.IGNORECASE), "throat pain"),
     (re.compile(r"குமட்ட|கொமட்ட|கொோமட்ட|\bnausea\b", re.IGNORECASE), "nausea"),
     (re.compile(r"சளி|\bcold\b", re.IGNORECASE), "cold"),
     (re.compile(r"இருமல்|இரும்பல்|இரும்பல|எரும்பல்|எரும்பல|\bcough\b", re.IGNORECASE), "cough"),
-    (re.compile(r"rumat[a-z]*|romat[a-z]*|rheumat[a-z]*|arthritis", re.IGNORECASE), "rheumatoid problem"),
+    (re.compile(r"rum[ao]t[a-z]*|rom[ao]t[a-z]*|rheumat[a-z]*|arthritis|romeட்டாய்ட|ருமட்டாய்ட|ரொமோட்டை|ரொமட்டாய்ட|ரோமட்டாய்ட", re.IGNORECASE), "rheumatoid problem"),
+    (re.compile(r"எலும்பு\s*வ(?:லி|ளி|ழி)|\bbone\s*pain\b", re.IGNORECASE), "bone pain"),
     (re.compile(r"மூட்டு\s*வலி|\bknee\s*pain\b|\bjoint\s*pain\b", re.IGNORECASE), "joint pain"),
     (re.compile(r"கை\s*வலி|கைவலி|கைவளி|கை\s*வளி|\b(?:hand|arm)\s*pain\b", re.IGNORECASE), "hand pain"),
     (re.compile(r"கால்\s*வலி|கால்வலி|கால்வளி|கால்\s*வளி|\bleg\s*pain\b", re.IGNORECASE), "leg pain"),
     (re.compile(r"வ(?:யி|ைி|ை)(?:று|த்து|ற|ரு)?\s*வலி|\bstomach\s*pain\b|\babdominal\s*pain\b", re.IGNORECASE), "stomach pain"),
     (re.compile(r"முதுகு\s*வலி|\bback\s*pain\b", re.IGNORECASE), "back pain"),
     (re.compile(r"உடம்பு\s*வ(?:லி|ளி|ழி)|\bbody\s*pain\b", re.IGNORECASE), "body pain"),
-    (re.compile(r"பல்\s*வலி|\btooth\s*pain\b|\bdental\b", re.IGNORECASE), "tooth pain"),
+    (re.compile(r"பல்(?:லு)?\s*(?:வ(?:லி|ளி|ழி)|வெடிக்கு)|\btooth\s*(?:pain|ache)\b|\btoothache\b|\bdental\b|\bdentist\b", re.IGNORECASE), "tooth pain"),
     (re.compile(r"\bthyroid\b", re.IGNORECASE), "thyroid issue"),
     (re.compile(r"\bmigraine\b", re.IGNORECASE), "migraine"),
     (re.compile(r"\bsinus\b", re.IGNORECASE), "sinus issue"),
     (re.compile(r"\b(?:gastric|acidity|gas\s*trouble)\b", re.IGNORECASE), "gastric issue"),
     (re.compile(r"\b(?:asthma|wheezing)\b", re.IGNORECASE), "breathing issue"),
     (re.compile(r"\binfection\b", re.IGNORECASE), "infection"),
-    (re.compile(r"கண்|\beye\b", re.IGNORECASE), "eye issue"),
+    (re.compile(r"(?:^|[\s,])கண்(?:ணு|ல|ணில்|வலி|\s*(?:வலி|வழி|எரிச்சல்|பிரச்சனை|செக்கப்|டாக்டர்))|\beye\s*(?:pain|issue|problem|infection|checkup|doctor)\b", re.IGNORECASE), "eye issue"),
     (re.compile(r"வாந்தி|\bvomit", re.IGNORECASE), "vomiting"),
     (re.compile(r"தோல்|அலர்ஜி|\bskin\b|\ballergy\b|\brash\b", re.IGNORECASE), "skin allergy"),
     (re.compile(r"சுகர்|\bsugar\b|\bdiabetes\b", re.IGNORECASE), "sugar checkup"),
     (re.compile(r"பிபி|\bbp\b|\bblood\s*pressure\b", re.IGNORECASE), "BP checkup"),
-    (re.compile(r"செக்கப்|\bcheck[\-\s]?up\b", re.IGNORECASE), "general checkup"),
+    (re.compile(r"செக்கப்|\bcheck[\-\s]?up|regular\s*(?:health\s*)?(?:check[\-\s]?up|setup)", re.IGNORECASE), "general checkup"),
 ]
 
 _FRUSTRATION_RE = re.compile(
@@ -351,8 +601,8 @@ _FRUSTRATION_RE = re.compile(
 
 # Leading discourse fillers & pronouns to strip when cleaning free-form medical reason phrases
 _REASON_FILLER_LEAD_RE = re.compile(
-    r"^(?:(?:ஆஹ்|ஆஹ|ஆ|உம்|ம்|சரி|ஓகே|actual[\-]?ஆ|actually|வந்து|எனக்கு|அவங்களுக்கு|உங்களுக்கு|"
-    r"என்னோட\s+\S+|என்னுடைய\s+\S+|கொஞ்சம்|ரொம்ப|இப்போ|ஒரு|just|well|so|um+|uh+)\s*)+",
+    r"^(?:(?:ஆஹ்|ஆஹ|ஆ|உம்|ம்|சரி|ஓகே|actual[\-]?ஆ|actually|வந்து|எனக்கு|எனக்கே|அவங்களுக்கு|அவங்களுக்கே|உங்களுக்கு|"
+    r"என்னோட\s+\S+|என்னுடைய\s+\S+|age\s*\d+|வயசு\s*\d+|பேரு\s*\S+|கொஞ்சம்|ரொம்ப|இப்போ|ஒரு|just|well|so|um+|uh+)\s*)+",
     re.IGNORECASE,
 )
 _REASON_INTENT_SPLIT_RE = re.compile(
@@ -445,25 +695,33 @@ def _normalize_person_name(name: str) -> Tuple[str, bool]:
 
 def _clean_extracted_name(raw: str) -> Optional[str]:
     text = re.split(
-        r"(?:வயசு|வயது|வைசு|age|,|(?<![A-Za-z])\.(?![A-Za-z\u0B80-\u0BFF])|எனக்கு|அவங்களுக்கு|அவங்க|அவர்|என்னோட|என்னுடைய|என்\s+(?:அம்மா|அப்பா|அண்ணன்|தம்பி|அக்கா|தங்கை|மகன்|மகள்|மனைவி|கணவர்|friend)|போன்|phone|\d|னு\b|ன்னு\b)",
+        r"(?:வயசு|வயது|வைசு|ஏஜ்|\bage\b|,|(?<![A-Za-z])\.(?![A-Za-z\u0B80-\u0BFF])|"
+        r"எனக்கு|அவங்களுக்கு|அவங்க|அவர்|என்னோட|என்னுடைய|என்\s+(?:அம்மா|அப்பா|அண்ணன்|தம்பி|அக்கா|தங்கை|மகன்|மகள்|மனைவி|கணவர்|friend)|"
+        r"போன்|phone|\d|ன்னு(?:\s|$)|"
+        r"சளி|காய்ச்சல்|இருமல்|இரும்பல்|தலைவலி|வலி|ஜுரம்|பல்|மூட்டு|எலும்பு|romeட்டாய்ட|ரொமோட்டை|\b(?:fever|cold|cough|pain|rheumat\w*|rumat\w*|romat\w*|checkup)\b)",
         raw,
         maxsplit=1,
         flags=re.IGNORECASE,
     )[0]
+    # Strip any stray leading Tamil combining vowel signs (e.g. 'ி ராகுல்' from 'எம்பேரி ராகுல்')
+    text = re.sub(r"^[\u0BBE-\u0BCD\u0BD7]+", "", text)
     text = re.sub(r"\s+", " ", text).strip(" ,.;:?!\"'")
     words: List[str] = []
     for w in text.split():
-        wl = w.lower().strip(" ,.;:?!\"'")
+        w_clean = re.sub(r"^[\u0BBE-\u0BCD\u0BD7]+", "", w).strip(" ,.;:?!\"'")
+        wl = w_clean.lower()
         if not wl or wl in _NON_NAME_WORDS or wl.endswith("-ஓட") or wl.endswith("'s"):
             continue
-        words.append(w)
+        words.append(w_clean)
     if not words or len(words) > 3:
         return None
     candidate = " ".join(words)
     if len(candidate) < 2 or _SYMPTOM_RE.search(candidate) or _META_NON_SYMPTOM_RE.search(candidate):
         return None
     normalized, _ = _normalize_person_name(candidate)
-    return normalized if len(normalized) >= 2 else None
+    # Reject 1-syllable fragments like 'வா' (must have >= 3 non-space/dot chars)
+    core_len = len(re.sub(r"[\s.]", "", normalized))
+    return normalized if core_len >= 3 else None
 
 
 def _is_valid_phone(digits: str) -> bool:
@@ -514,6 +772,12 @@ def _extract_age(text: str, prev_assistant: str) -> Optional[str]:
     return None
 
 
+_VERIFY_PROMPT_RE = re.compile(
+    r"சரியா\s*இருக்கா|கரெக்டா|கரெக்ட்டா|correct|வெரிபை|செக்\s*பண்ணிக்க|விவரங்கள்\s*எல்லாம்|check\s*பண்ணிக்கலாம்|confirm\s*பண்ணிக்கலாம்",
+    re.IGNORECASE,
+)
+
+
 def _extract_name(text: str, prev_assistant: str, *, has_existing_name: bool = False) -> Optional[str]:
     if _CALLER_IDENTITY_RE.search(text):
         return None
@@ -527,11 +791,12 @@ def _extract_name(text: str, prev_assistant: str, *, has_existing_name: bool = F
                 return cleaned
     if has_existing_name:
         return None
-    if re.search(r"சரியா|கரெக்டா|correct|வெரிபை|செக்\s*பண்ணிக்கலாம்|check\s*பண்ணிக்கலாம்|confirm\s*பண்ணிக்கலாம்", prev_assistant, re.IGNORECASE):
+    if _VERIFY_PROMPT_RE.search(prev_assistant):
         return None
     if _AFFIRM_RE.match(text) or _CORRECTION_RE.search(text) or _BOOKING_PHRASE_RE.search(text) or _META_NON_SYMPTOM_RE.search(text):
         return None
-    if len(text.split()) > 4:
+    max_words = 7 if _SYMPTOM_RE.search(text) else 4
+    if len(text.split()) > max_words:
         return None
     asked_name = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|டீடெயில்ஸ்|\bname\b|\bdetails\b", prev_assistant, re.IGNORECASE))
     if asked_name and not _PHONE_RE.search(text) and not _BARE_AGE_RE.match(text):
@@ -559,7 +824,13 @@ def _clean_reason_phrase(text: str) -> Optional[str]:
     return cleaned if len(cleaned) >= 3 else None
 
 
-def _extract_reason(text: str, prev_assistant: str) -> Optional[str]:
+def _extract_reason(text: str, prev_assistant: str, *, has_existing_reason: bool = False) -> Optional[str]:
+    is_verify = bool(_VERIFY_PROMPT_RE.search(prev_assistant))
+    # During verification confirmation (e.g. "எல்லாம் correct-ஆ இருக்கு" or "date தப்பா இருக்கு"),
+    # NEVER overwrite an existing valid health issue!
+    if is_verify and has_existing_reason:
+        return None
+
     matched_symptoms: List[str] = []
     for pat, label in _CLEAN_SYMPTOM_MAP:
         if pat.search(text) and label not in matched_symptoms:
@@ -569,6 +840,10 @@ def _extract_reason(text: str, prev_assistant: str) -> Optional[str]:
         chosen = specific if specific else matched_symptoms
         return ", ".join(chosen[:4])
 
+    # Never overwrite an already-extracted health issue with free-form fallback text!
+    if has_existing_reason:
+        return None
+
     if _META_NON_SYMPTOM_RE.search(text) or _CALLER_IDENTITY_RE.search(text):
         return None
 
@@ -577,53 +852,440 @@ def _extract_reason(text: str, prev_assistant: str) -> Optional[str]:
         if cleaned:
             return cleaned
 
-    if re.search(r"சரியா|கரெக்டா|correct|வெரிபை|செக்\s*பண்ணிக்கலாம்|check\s*பண்ணிக்கலாம்|confirm\s*பண்ணிக்கலாம்", prev_assistant, re.IGNORECASE):
+    if is_verify:
         return None
-    asked_reason = bool(re.search(r"பிரச்சனை|எதுக்கு|செக்கப்|checkup|health\s*issue|\breason\b", prev_assistant, re.IGNORECASE))
+    asked_reason = bool(re.search(r"பிரச்சனை|எதுக்கு|செக்கப்|ஹெல்த்\s*இஷ்யூ|checkup|health\s*issue|\breason\b", prev_assistant, re.IGNORECASE))
     if asked_reason and not _PHONE_RE.search(text) and not _BARE_AGE_RE.match(text):
-        if not _AFFIRM_RE.match(text) and not _CORRECTION_RE.search(text) and not _AUDIO_CHECK_RE.search(text):
+        if (
+            not _AFFIRM_RE.match(text)
+            and not _CORRECTION_RE.search(text)
+            and not _AUDIO_CHECK_RE.search(text)
+            and not re.search(r"\b(?:correct|ok|okay|confirm|date)\b|சரியா\s*இருக்கு|பக்காவா|பப்பாவா|தேதி|டேட்", text, re.IGNORECASE)
+        ):
             cleaned = _clean_reason_phrase(text)
             if cleaned and len(cleaned) <= 45:
                 return cleaned
     return None
 
 
+_MONTH_NAME_MAP: Dict[str, int] = {
+    "jan": 1, "january": 1, "ஜனவரி": 1,
+    "feb": 2, "february": 2, "பிப்ரவரி": 2, "பெப்ரவரி": 2,
+    "mar": 3, "march": 3, "மார்ச்": 3,
+    "apr": 4, "april": 4, "ஏப்ரல்": 4,
+    "may": 5, "மே": 5,
+    "jun": 6, "june": 6, "ஜூன்": 6, "ஜுன்": 6,
+    "jul": 7, "july": 7, "ஜூலை": 7, "ஜுலை": 7,
+    "aug": 8, "august": 8, "ஆகஸ்ட்": 8,
+    "sep": 9, "sept": 9, "september": 9, "செப்டம்பர்": 9,
+    "oct": 10, "october": 10, "அக்டோபர்": 10,
+    "nov": 11, "november": 11, "நவம்பர்": 11,
+    "dec": 12, "december": 12, "டிசம்பர்": 12,
+}
+_MONTH_NAMES_EN = [
+    "", "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+_WEEKDAY_PATTERNS: List[Tuple[re.Pattern[str], int]] = [
+    (re.compile(r"திங்க(?:ள்|ட்|க்|\s*கிழமை)|\bmonday\b", re.IGNORECASE), 0),
+    (re.compile(r"செவ்வா(?:ய்|ய)|\btuesday\b", re.IGNORECASE), 1),
+    (re.compile(r"புதன்|\bwednesday\b", re.IGNORECASE), 2),
+    (re.compile(r"வியாழ(?:ன்|க்)|\bthursday\b", re.IGNORECASE), 3),
+    (re.compile(r"வெள்ளி|\bfriday\b", re.IGNORECASE), 4),
+    (re.compile(r"சனி|\bsaturday\b", re.IGNORECASE), 5),
+    (re.compile(r"ஞாயி(?:று|ற்று)|\bsunday\b", re.IGNORECASE), 6),
+]
+_ENGLISH_ORDINAL_WORDS: Dict[str, int] = {
+    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6,
+    "seventh": 7, "eighth": 8, "ninth": 9, "tenth": 10, "eleventh": 11, "twelfth": 12,
+    "thirteenth": 13, "fourteenth": 14, "fifteenth": 15, "sixteenth": 16,
+    "seventeenth": 17, "eighteenth": 18, "nineteenth": 19, "twentieth": 20,
+    "twenty-first": 21, "twenty first": 21, "twenty-second": 22, "twenty second": 22,
+    "twenty-third": 23, "twenty third": 23, "twenty-fourth": 24, "twenty fourth": 24,
+    "twenty-fifth": 25, "twenty fifth": 25, "twenty-sixth": 26, "twenty sixth": 26,
+    "twenty-seventh": 27, "twenty seventh": 27, "twenty-eighth": 28, "twenty eighth": 28,
+    "twenty-ninth": 29, "twenty ninth": 29, "thirtieth": 30,
+    "thirty-first": 31, "thirty first": 31,
+}
+_EN_ORD_PART = "|".join(sorted((re.escape(k) for k in _ENGLISH_ORDINAL_WORDS), key=len, reverse=True))
+_EN_ORD_RE = re.compile(rf"\b(?P<ord>{_EN_ORD_PART})\b", re.IGNORECASE)
+_MONTH_RE_PART = "|".join(sorted((re.escape(k) for k in _MONTH_NAME_MAP), key=len, reverse=True))
+_MONTH_ONLY_RE = re.compile(rf"(?<![A-Za-z])(?P<m>{_MONTH_RE_PART})(?![A-Za-z])", re.IGNORECASE)
+_MONTH_DAY_RE = re.compile(
+    rf"(?:(?P<m1>{_MONTH_RE_PART})\s+(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(?P<y1>\d{{4}}))?|"
+    rf"(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m2>{_MONTH_RE_PART})(?:\s*,?\s*(?P<y2>\d{{4}}))?)",
+    re.IGNORECASE,
+)
+
+# Fused & colloquial Tamil ordinal day words ("பதினாலாந்தேதி", "பதினாளாந்தேதி", "பதினேலாந்தேதி", "பதினெஞ்சாந்தேதி", etc.)
+_ORD_THEDI = r"ா?\s*(?:ந்|ம்|ந|ம|ன்)?\s*(?:தேதி|தே|தெ|செடி)"
+_TAMIL_ORDINAL_DAY_PATTERNS: List[Tuple[re.Pattern[str], int]] = [
+    (re.compile(rf"முப்பத்தி\s*(?:ஒன்ன|ஒன்ற|ஒண்|1){_ORD_THEDI}"), 31),
+    (re.compile(rf"முப்ப(?:த|து\s*ஆ){_ORD_THEDI}"), 30),
+    (re.compile(rf"இரு[பவ]த்தி\s*(?:ஒன்பத|ஒம்போத|ஒம்பத|9){_ORD_THEDI}"), 29),
+    (re.compile(rf"இரு[பவ]த்தி\s*(?:எட்ட|8){_ORD_THEDI}"), 28),
+    (re.compile(rf"இரு[பவ]த்தி\s*(?:ஏ[ழலள]|7){_ORD_THEDI}"), 27),
+    (re.compile(rf"இரு[பவ]த்தி\s*(?:ஆற|6){_ORD_THEDI}"), 26),
+    (re.compile(rf"இரு[பவ]த்தி\s*(?:அஞ்ச|ஐந்த|5){_ORD_THEDI}"), 25),
+    (re.compile(rf"இரு[பவ]த்தி\s*(?:நால|நாள|நான்க|4){_ORD_THEDI}"), 24),
+    (re.compile(rf"இரு[பவ]த்தி\s*(?:மூண|மூன்ற|3){_ORD_THEDI}"), 23),
+    (re.compile(rf"இரு[பவ]த்தி\s*(?:ரெண்ட|இரண்ட|2){_ORD_THEDI}"), 22),
+    (re.compile(rf"இரு[பவ]த்தி\s*(?:ஒன்ன|ஒன்ற|ஒண்|1){_ORD_THEDI}"), 21),
+    (re.compile(rf"இரு[பவ](?:த|து\s*ஆ){_ORD_THEDI}"), 20),
+    (re.compile(rf"பத்தொ(?:ன்பத|ம்போத|ம்பத){_ORD_THEDI}"), 19),
+    (re.compile(rf"பதினெட்ட{_ORD_THEDI}"), 18),
+    (re.compile(rf"பதினே[ழலள]{_ORD_THEDI}"), 17),
+    (re.compile(rf"பதினாற{_ORD_THEDI}"), 16),
+    (re.compile(rf"பதின(?:ைந்த|ெஞ்ச|ைஞ்ச|ஞ்ச){_ORD_THEDI}"), 15),
+    (re.compile(rf"பதின(?:ால|ாள|ான்க){_ORD_THEDI}"), 14),
+    (re.compile(rf"பதிமூ(?:ண|ன்ற|ன){_ORD_THEDI}"), 13),
+    (re.compile(rf"பன்னி?ரெ?ண்ட{_ORD_THEDI}|பன்னெண்ட{_ORD_THEDI}"), 12),
+    (re.compile(rf"பதினொ(?:ன்ன|ன்ற|ண்){_ORD_THEDI}"), 11),
+    (re.compile(rf"பத்த{_ORD_THEDI}"), 10),
+    (re.compile(rf"ஒ(?:ன்பத|ம்போத|ம்பத){_ORD_THEDI}"), 9),
+    (re.compile(rf"எட்ட{_ORD_THEDI}"), 8),
+    (re.compile(rf"ஏ[ழலள]{_ORD_THEDI}"), 7),
+    (re.compile(rf"ஆற{_ORD_THEDI}"), 6),
+    (re.compile(rf"(?:அஞ்ச|ஐந்த){_ORD_THEDI}"), 5),
+    (re.compile(rf"(?:நால|நாள|நான்க){_ORD_THEDI}"), 4),
+    (re.compile(rf"(?:மூண|மூன்ற){_ORD_THEDI}"), 3),
+    (re.compile(rf"(?:ரெண்ட|இரண்ட){_ORD_THEDI}"), 2),
+    (re.compile(rf"(?:முதல|ஒன்ன|ஒன்ற|ஒண்){_ORD_THEDI}"), 1),
+]
+
+_RELATIVE_DAYS_AFTER_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*(?:days?\s*(?:later|after|from\s*now|கழிச்சு|கழித்து|அப்புறம்|பிறகு)|"
+    r"நாள்\s*(?:கழிச்சு|கழித்து|அப்புறம்|பிறகு)|நாளைக்கு\s*அப்புறம்|நாட்க(?:ள்|ளுக்கு)\s*(?:கழிச்சு|கழித்து|அப்புறம்|பிறகு))|"
+    r"\b(?:after|in)\s+(\d{1,2})\s+days?\b",
+    re.IGNORECASE,
+)
+_RELATIVE_WEEKS_AFTER_RE = re.compile(
+    r"\bnext\s+week\b|\b(?:after|in)\s+1?\s*week\b|\b1\s*week\s*(?:later|after)\b|"
+    r"(?:ஒரு|1)\s*வாரம்\s*(?:கழிச்சு|கழித்து|அப்புறம்|பிறகு)|அடுத்த\s*வாரம்",
+    re.IGNORECASE,
+)
+
+
+_RELATIVE_DAYS_BEFORE_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*(?:days?\s*(?:ago|back|before|முன்னாடி|முன்பு)|"
+    r"நாள்\s*(?:முன்னாடி|முன்பு)|நாட்க(?:ள்|ளுக்கு)\s*(?:முன்னாடி|முன்பு))",
+    re.IGNORECASE,
+)
+
+MAX_BOOKING_FUTURE_DAYS = 2
+
+
+def validate_appointment_date(
+    iso_date: Optional[str],
+    *,
+    reference_date: Optional[date] = None,
+    max_future_days: int = MAX_BOOKING_FUTURE_DAYS,
+) -> Tuple[bool, Optional[str]]:
+    """Validate that an appointment date is today or a future date <= `max_future_days` (default 2 days).
+
+    Returns `(True, None)` when valid, `(False, "past")` when before today,
+    or `(False, "too_far")` when more than `max_future_days` days in the future.
+    """
+    if not iso_date:
+        return False, "invalid"
+    try:
+        dt = date.fromisoformat(str(iso_date).strip())
+    except ValueError:
+        return False, "invalid"
+    ref = reference_date or datetime.now().astimezone().date()
+    delta = (dt - ref).days
+    if delta < 0:
+        return False, "past"
+    if delta > max_future_days:
+        return False, "too_far"
+    return True, None
+
+
+def _safe_date(y: int, m: int, d: int) -> Optional[date]:
+    try:
+        return date(y, m, d)
+    except ValueError:
+        return None
+
+
+def _resolve_day_of_month(day_num: int, ref: date) -> Optional[date]:
+    """Resolve a spoken day number (1..31) against `ref`.
+
+    Handles month-end rollover (e.g. Dec 31 + '1 ஆம் தேதி' -> Jan 1 within 2 days),
+    while keeping earlier days of the current month as past dates (e.g. Dec 12 + '10 ஆம் தேதி' -> Dec 10)
+    so date validation can politely reject past dates instead of rolling them a month ahead.
+    """
+    if not (1 <= day_num <= 31):
+        return None
+    # Check next month first ONLY if it falls within the valid 2-day window (e.g. Dec 30/31 -> Jan 1/2)
+    ny, nm = (ref.year + 1, 1) if ref.month == 12 else (ref.year, ref.month + 1)
+    cand_next = _safe_date(ny, nm, day_num)
+    if cand_next and 0 <= (cand_next - ref).days <= MAX_BOOKING_FUTURE_DAYS:
+        return cand_next
+    last_cur = calendar.monthrange(ref.year, ref.month)[1]
+    if day_num <= last_cur:
+        return date(ref.year, ref.month, day_num)
+    for _ in range(12):
+        if day_num <= calendar.monthrange(ny, nm)[1]:
+            return date(ny, nm, day_num)
+        ny, nm = (ny + 1, 1) if nm == 12 else (ny, nm + 1)
+    return None
+
+
+def _resolve_month_day(mon_val: int, day_val: int, ref: date, yr_val: Optional[int] = None) -> Optional[date]:
+    """Resolve month+day with smart year-end rollover (e.g. Dec 31 + 'Jan 1' -> next year)
+    while keeping recent past dates in the current year so past-date validation catches them."""
+    if yr_val is not None:
+        return _safe_date(yr_val, mon_val, day_val)
+    cand_this = _safe_date(ref.year, mon_val, day_val)
+    cand_next = _safe_date(ref.year + 1, mon_val, day_val)
+    if cand_next and 0 <= (cand_next - ref).days <= 60:
+        return cand_next
+    return cand_this or cand_next
+
+
+def _extract_appointment_date(
+    text: str,
+    prev_assistant: str,
+    *,
+    reference_date: Optional[date] = None,
+) -> Optional[str]:
+    """Extract appointment booking date from Tamil, Tanglish, or English speech as ISO YYYY-MM-DD."""
+    if not text or not text.strip():
+        return None
+    ref = reference_date or datetime.now().astimezone().date()
+    normalized = convert_spoken_tamil_numbers_to_digits(text)
+
+    # 1. Explicit ISO YYYY-MM-DD
+    m_iso = re.search(r"(?<!\d)(20\d{2})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])(?!\d)", normalized)
+    if m_iso:
+        dt = _safe_date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+        if dt:
+            return dt.isoformat()
+
+    # 2. Explicit DD/MM/YYYY or DD-MM-YYYY (or DD/MM)
+    m_dmy = re.search(r"(?<!\d)(0?[1-9]|[12]\d|3[01])[-/](0?[1-9]|1[0-2])(?:[-/](20\d{2}|\d{2}))?(?!\d)", normalized)
+    if m_dmy and not _PHONE_RE.search(normalized):
+        d_val, m_val = int(m_dmy.group(1)), int(m_dmy.group(2))
+        y_raw = m_dmy.group(3)
+        y_val = (int(y_raw) + (2000 if len(y_raw) == 2 else 0)) if y_raw else None
+        dt = _resolve_month_day(m_val, d_val, ref, yr_val=y_val)
+        if dt:
+            return dt.isoformat()
+
+    # 3. Month name + day ("December 15", "15th Dec", "டிசம்பர் 15", "15 டிசம்பர்")
+    m_md = _MONTH_DAY_RE.search(normalized)
+    if m_md:
+        mon_str = (m_md.group("m1") or m_md.group("m2") or "").lower()
+        day_val = int(m_md.group("d1") or m_md.group("d2"))
+        yr_str = m_md.group("y1") or m_md.group("y2")
+        mon_val = _MONTH_NAME_MAP.get(mon_str)
+        if mon_val:
+            dt = _resolve_month_day(mon_val, day_val, ref, yr_val=(int(yr_str) if yr_str else None))
+            if dt:
+                return dt.isoformat()
+
+    # 3b. Fused / colloquial Tamil ordinal day ("பதினாலாந்தேதி", "பதினாளாந்தேதி december", "இருபதாந்தேதி")
+    for ord_pat, ord_day in _TAMIL_ORDINAL_DAY_PATTERNS:
+        if ord_pat.search(text) or ord_pat.search(normalized):
+            m_mon = _MONTH_ONLY_RE.search(normalized)
+            if m_mon:
+                mon_val = _MONTH_NAME_MAP.get(m_mon.group("m").lower())
+                if mon_val:
+                    dt = _resolve_month_day(mon_val, ord_day, ref)
+                    if dt:
+                        return dt.isoformat()
+            dt = _resolve_day_of_month(ord_day, ref)
+            if dt:
+                return dt.isoformat()
+
+    # 3c. Spoken English ordinal word + optional month ("twelfth december", "december fourteenth", or standalone when asked_date)
+    asked_date = bool(re.search(r"தேதி|டேட்|என்னைக்கு|\bdate\b|எப்போ|எந்த\s*நாள்", prev_assistant, re.IGNORECASE))
+    m_en_ord = _EN_ORD_RE.search(normalized)
+    if m_en_ord:
+        ord_day = _ENGLISH_ORDINAL_WORDS.get(m_en_ord.group("ord").lower())
+        if ord_day:
+            m_mon = _MONTH_ONLY_RE.search(normalized)
+            if m_mon:
+                mon_val = _MONTH_NAME_MAP.get(m_mon.group("m").lower())
+                if mon_val:
+                    dt = _resolve_month_day(mon_val, ord_day, ref)
+                    if dt:
+                        return dt.isoformat()
+            elif asked_date:
+                dt = _resolve_day_of_month(ord_day, ref)
+                if dt:
+                    return dt.isoformat()
+
+    # 4. Relative Tamil / English date offsets & words (past dates, offsets, day-after-tomorrow, tomorrow, today)
+    m_rel_before = _RELATIVE_DAYS_BEFORE_RE.search(normalized)
+    if m_rel_before:
+        delta_days = int(m_rel_before.group(1))
+        if 1 <= delta_days <= 90:
+            return (ref - timedelta(days=delta_days)).isoformat()
+    if re.search(r"முந்தா\s*நேத்து|முந்தா\s*நேற்று|\bday\s+before\s+yesterday\b", normalized, re.IGNORECASE):
+        return (ref - timedelta(days=2)).isoformat()
+    if re.search(r"நேத்து|நேற்று|நேத்திக்கி|\byesterday\b", normalized, re.IGNORECASE):
+        return (ref - timedelta(days=1)).isoformat()
+
+    m_rel_days = _RELATIVE_DAYS_AFTER_RE.search(normalized)
+    if m_rel_days:
+        delta_days = int(m_rel_days.group(1) or m_rel_days.group(2))
+        if 1 <= delta_days <= 90:
+            return (ref + timedelta(days=delta_days)).isoformat()
+    if _RELATIVE_WEEKS_AFTER_RE.search(normalized):
+        return (ref + timedelta(days=7)).isoformat()
+    if re.search(r"நாளை\s*மறுநாள்|நாளைக்கு\s*அடுத்த\s*நாள்|மறுநாள்|\bday\s+after\s+tomorrow\b", normalized, re.IGNORECASE):
+        return (ref + timedelta(days=2)).isoformat()
+    if re.search(r"நாளைக்கு|நாளைக்கி|நாளை|\btomorrow\b", normalized, re.IGNORECASE):
+        return (ref + timedelta(days=1)).isoformat()
+    if re.search(r"இன்னைக்கு|இன்னிக்கு|இன்னிக்கி|இன்னைக்கி|இன்னகி|இன்று", normalized):
+        return ref.isoformat()
+    if re.search(r"\btoday\b", normalized, re.IGNORECASE):
+        has_tamil = any("\u0B80" <= ch <= "\u0BFF" for ch in normalized)
+        has_booking_ctx = bool(
+            re.search(r"\b(?:appointment|book|booking|doctor|consult|checkup|slot|visit|date)\b", normalized, re.IGNORECASE)
+        )
+        word_count = len(re.findall(r"[A-Za-z0-9]+", normalized))
+        if asked_date or has_tamil or has_booking_ctx or word_count <= 3:
+            return ref.isoformat()
+
+    # 5. Weekdays ("திங்கள்", "Monday", "next Friday")
+    for pat, wd in _WEEKDAY_PATTERNS:
+        if pat.search(normalized):
+            delta = (wd - ref.weekday()) % 7
+            if delta == 0:
+                delta = 7
+            return (ref + timedelta(days=delta)).isoformat()
+
+    # 6. Explicit Tamil/English day ordinal ("15 ஆம் தேதி", "14ஆந்தேதி", "15 தேதி", "15th")
+    m_ord = re.search(
+        r"(?<!\d)(0?[1-9]|[12]\d|3[01])\s*(?:[-]?\s*ஆ(?:ம்|ந்)\s*தேதி|தேதி|st\b|nd\b|rd\b|th\b)",
+        normalized,
+        re.IGNORECASE,
+    )
+    if m_ord and not _PHONE_RE.search(normalized):
+        dt = _resolve_day_of_month(int(m_ord.group(1)), ref)
+        if dt:
+            return dt.isoformat()
+
+    # 7. Contextual day number (1..31) when assistant just asked for appointment date
+    #    Handles both bare "13" and short sentences like "அதை ஏற்கனவே சொன்னனே 13." (ignoring clock times like "5 மணிக்கு")
+    if asked_date and not _PHONE_RE.search(normalized) and not _AGE_EXPLICIT_RE.search(normalized):
+        m_bare = re.match(r"^\s*(0?[1-9]|[12]\d|3[01])\s*[.,!?]*\s*$", normalized)
+        if m_bare:
+            dt = _resolve_day_of_month(int(m_bare.group(1)), ref)
+            if dt:
+                return dt.isoformat()
+        if len(normalized.split()) <= 8 and not re.search(r"மணி|\b(?:am|pm|o'?clock)\b", normalized, re.IGNORECASE):
+            day_nums = [int(x) for x in re.findall(r"(?<!\d)(0?[1-9]|[12]\d|3[01])(?!\d)", normalized)]
+            if len(day_nums) == 1:
+                dt = _resolve_day_of_month(day_nums[0], ref)
+                if dt:
+                    return dt.isoformat()
+    return None
+
+
+_MONTH_NAMES_TA = [
+    "", "ஜனவரி", "பிப்ரவரி", "மார்ச்", "ஏப்ரல்", "மே", "ஜூன்",
+    "ஜூலை", "ஆகஸ்ட்", "செப்டம்பர்", "அக்டோபர்", "நவம்பர்", "டிசம்பர்",
+]
+_ISSUE_SPEECH_TA: Dict[str, str] = {
+    "fever": "காய்ச்சல்",
+    "headache": "தலைவலி",
+    "throat pain": "தொண்டை வலி",
+    "nausea": "குமட்டல்",
+    "cold": "சளி",
+    "cough": "இருமல்",
+    "rheumatoid problem": "ருமட்டாய்ட் பிராப்ளம்",
+    "bone pain": "எலும்பு வலி",
+    "joint pain": "மூட்டு வலி",
+    "hand pain": "கை வலி",
+    "leg pain": "கால் வலி",
+    "stomach pain": "வயிற்று வலி",
+    "back pain": "முதுகு வலி",
+    "body pain": "உடம்பு வலி",
+    "tooth pain": "பல் வலி",
+    "thyroid issue": "தைராய்டு பிரச்சனை",
+    "migraine": "மைக்ரேன்",
+    "sinus issue": "சைனஸ் பிரச்சனை",
+    "gastric issue": "கேஸ்ட்ரிக் பிரச்சனை",
+    "breathing issue": "மூச்சு பிரச்சனை",
+    "infection": "இன்ஃபெக்ஷன்",
+    "diabetes": "சுகர் பிரச்சனை",
+    "blood pressure": "பிபி பிரச்சனை",
+    "vomiting": "வாந்தி",
+    "diarrhea": "பேதி",
+    "skin issue": "தோல் பிரச்சனை",
+    "eye issue": "கண் பிரச்சனை",
+    "ear pain": "காது வலி",
+    "dizziness": "தலைசுற்றல்",
+    "tiredness": "சோர்வு",
+    "injury": "காயம்",
+    "general checkup": "ஜெனரல் செக்கப்",
+}
+
+
+def format_issue_for_speech(issue: Optional[str]) -> str:
+    """Convert structured English consultation reason into natural Tamil-script Tanglish for TTS."""
+    if not issue:
+        return ""
+    parts = [p.strip() for p in issue.split(",") if p.strip()]
+    spoken = [_ISSUE_SPEECH_TA.get(p.lower(), p) for p in parts]
+    return ", ".join(spoken)
+
+
+def format_date_for_speech(iso_date: Optional[str]) -> str:
+    """Format ISO YYYY-MM-DD as natural spoken Tamil-script Tanglish date (e.g. '2026-12-12' -> 'டிசம்பர் 12')."""
+    if not iso_date:
+        return ""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", iso_date.strip())
+    if not m:
+        return iso_date
+    mon = int(m.group(2))
+    day = int(m.group(3))
+    if 1 <= mon <= 12:
+        return f"{_MONTH_NAMES_TA[mon]} {day}"
+    return iso_date
+
+
 def _build_ask_fallback(
     slot_key: str,
     state: AppointmentMemoryState,
     *,
+    templates: Optional[Dict[str, List[str]]] = None,
     ack: str = "சரிங்க",
     confirm_name: bool = False,
 ) -> str:
+    tmpls = templates or _DEFAULT_STATE_TEMPLATES
     has_rel = state.booking_for not in ("self", "someone else", "patient")
+    who_tp = f"உங்க {state.booking_for}-க்கு" if has_rel else "அவங்களுக்கு"
+
     if slot_key == "name":
         if state.is_third_party:
-            if has_rel:
-                return f"{ack}, உங்க {state.booking_for}-க்கு appointment book பண்ணிடலாம். அவங்க name என்னங்க?"
-            return f"{ack}, அவங்களுக்கு appointment book பண்ணிடலாம். Patient name என்னங்க?"
-        return f"{ack}, கண்டிப்பா book பண்ணிடலாம், உங்க name என்னங்க?"
+            return render_state_template(tmpls, "Ask Name Third Party", who=who_tp)
+        return render_state_template(tmpls, "Ask Name")
     if slot_key == "age":
         if state.is_third_party:
-            if state.patient_name:
-                if confirm_name:
-                    return f"{ack}, patient {state.patient_name} தானே? அவங்க age எத்தனைங்க?"
-                return f"{ack}, patient {state.patient_name}-க்கு age எத்தனைங்க?"
-            return f"{ack}, அவங்க age எத்தனைங்க?"
-        if state.patient_name:
-            if confirm_name:
-                return f"{ack}, {state.patient_name} தானே? உங்க age எத்தனைங்க?"
-            return f"{ack} {state.patient_name}, உங்க age எத்தனைங்க?"
-        return f"{ack}, உங்க age எத்தனைங்க?"
+            if state.patient_name and confirm_name:
+                return f"{ack}, பேஷன்ட் {state.patient_name} தானே? அவங்க ஏஜ் எத்தனைங்க?"
+            who_age = f"பேஷன்ட் {state.patient_name}-க்கு" if state.patient_name else "அவங்க"
+            return render_state_template(tmpls, "Ask Age Third Party", who=who_age)
+        if state.patient_name and confirm_name:
+            return f"{ack}, {state.patient_name} தானே? உங்க ஏஜ் எத்தனைங்க?"
+        return render_state_template(tmpls, "Ask Age")
     if slot_key == "reason":
         if state.is_third_party:
-            return f"{ack}, அவங்களுக்கு என்ன health issue-க்காக doctor-அ பாக்கணும்?"
-        if state.patient_name:
-            return f"{ack} {state.patient_name}, இப்போ என்ன health issue-க்காக doctor-அ பாக்கணும்?"
-        return f"{ack}, இப்போ என்ன health issue-க்காக doctor-அ பாக்கணும்?"
+            return render_state_template(tmpls, "Ask Health Issue Third Party")
+        return render_state_template(tmpls, "Ask Health Issue")
+    if slot_key == "date":
+        if state.is_third_party:
+            return render_state_template(tmpls, "Ask Date Third Party")
+        return render_state_template(tmpls, "Ask Date")
     # phone
     if state.is_third_party:
-        return f"{ack}, appointment update-க்கு உங்க 10-digit contact phone number சொல்றீங்களா?"
-    return f"{ack}, உங்க 10-digit phone number சொல்ல முடியுமா?"
+        return render_state_template(tmpls, "Ask Phone Third Party")
+    return render_state_template(tmpls, "Ask Phone")
 
 
 def build_hospital_memory_state(
@@ -633,10 +1295,12 @@ def build_hospital_memory_state(
     prior_booking: Optional[Dict[str, Any]] = None,
     prior_last_assistant: str = "",
     system_prompt_text: Optional[str] = None,
+    reference_date: Optional[date] = None,
 ) -> AppointmentMemoryState:
     """Parse durable session JSON + conversation history and current turn into AppointmentMemoryState."""
     state = AppointmentMemoryState()
     templates = parse_state_templates(system_prompt_text)
+    ref_date = reference_date or datetime.now().astimezone().date()
     prior_msgs = history or []
 
     assistant_turns = [m.get("content", "") for m in prior_msgs if m.get("role") == "assistant" and m.get("content")]
@@ -645,18 +1309,32 @@ def build_hospital_memory_state(
 
     # If a durable session JSON record exists, seed from it first so slots NEVER disappear across long chats!
     if prior_booking:
+        state.intent = str(prior_booking.get("intent") or "book")
         state.booking_for = str(prior_booking.get("booking_for") or "self")
         state.booking_for_known = bool(prior_booking.get("booking_for_known")) or (state.booking_for != "self")
         state.state_name = str(prior_booking.get("state_name") or "Greeting")
         state.patient_name = prior_booking.get("patient_name") or None
         state.patient_age = prior_booking.get("patient_age") or None
         state.consultation_reason = prior_booking.get("health_issue") or None
+        state.appointment_date = prior_booking.get("appointment_date") or None
+        state.new_appointment_date = prior_booking.get("new_appointment_date") or None
         state.phone_number = prior_booking.get("phone_number") or None
-        if any((state.patient_name, state.patient_age, state.consultation_reason, state.phone_number)):
+        state.lookup_status = prior_booking.get("lookup_status") or None
+        state.matched_appointment = prior_booking.get("matched_appointment") or None
+        state.action_completed = bool(prior_booking.get("action_completed"))
+        if any((state.patient_name, state.patient_age, state.consultation_reason, state.appointment_date, state.phone_number)):
             state.booking_for_known = True
         state.hospital_introduced = bool(prior_booking.get("hospital_introduced")) or state.hospital_introduced
         state.already_verified = bool(prior_booking.get("verified"))
         state.already_confirmed = bool(prior_booking.get("confirmed"))
+        if (
+            state.hospital_introduced
+            or prior_last_assistant
+            or state.already_verified
+            or state.already_confirmed
+            or state.intent in ("cancel", "reschedule", "revoke")
+        ):
+            state.turn_number = max(state.turn_number, 2)
         # Process ONLY the latest assistant context + current user turn on top of durable JSON!
         last_hist_asst = assistant_turns[-1] if assistant_turns else prior_last_assistant
         all_msgs: List[Dict[str, str]] = []
@@ -671,6 +1349,10 @@ def build_hospital_memory_state(
     generic_correction_current = False
     booking_for_updated_on_current = False
     caller_identity_corrected_current = False
+    declined_new_booking_current = False
+    reschedule_date_updated_on_current = False
+    invalid_date_current: Optional[Tuple[str, str]] = None
+    valid_date_accepted_current: Optional[str] = None
     extracted_on_current: Dict[str, str] = {}
 
     for msg_idx, msg in enumerate(all_msgs):
@@ -681,14 +1363,11 @@ def build_hospital_memory_state(
             continue
         if role == "assistant":
             last_assistant = content
-            if state.phone_number and state.phone_number in content and re.search(
-                r"சரியா|கரெக்டா|கரெக்ட்டா|correct|வெரிபை|செக்\s*பண்ணிக்க|விவரங்கள்\s*எல்லாம்|check\s*பண்ணிக்கலாம்|confirm\s*பண்ணிக்கலாம்",
-                content,
-                re.IGNORECASE,
-            ):
+            if state.phone_number and state.phone_number in content and _VERIFY_PROMPT_RE.search(content):
                 state.already_verified = True
             if re.search(
-                r"(?:கன்பார்ம்|கன்ஃபார்ம்|confirm)\s*(?:ஆகிடுச்சு|ஆயிடுச்சு|பண்ணிட்டேன்)|புக்\s*(?:ஆகிடுச்சு|ஆயிடுச்சு)|confirmed",
+                r"(?:கன்பார்ம்|கன்ஃபார்ம்|confirm)\s*(?:ஆகிடுச்சு|ஆயிடுச்சு|பண்ணிட்டேன்)|புக்\s*(?:ஆகிடுச்சு|ஆயிடுச்சு)|confirmed|"
+                r"(?:cancel|reschedule|கேன்சல்|ரீஷெட்யூல்|ரிவோக்)\s*(?:ஆகிடுச்சு|ஆயிடுச்சு|பண்ணியாச்சு)",
                 content,
                 re.IGNORECASE,
             ):
@@ -697,24 +1376,186 @@ def build_hospital_memory_state(
         if role != "user":
             continue
 
-        # Allow starting a fresh appointment after an earlier one was confirmed
-        if state.already_confirmed and _NEW_BOOKING_RE.search(content):
+        # Allow starting a fresh appointment after an earlier one was confirmed/completed
+        if (state.already_confirmed or state.action_completed) and _NEW_BOOKING_RE.search(content):
+            state.intent = "book"
             state.booking_for = "self"
             state.booking_for_known = False
             state.patient_name = None
             state.patient_age = None
             state.consultation_reason = None
+            state.appointment_date = None
+            state.new_appointment_date = None
             state.phone_number = None
+            state.lookup_status = None
+            state.matched_appointment = None
             state.already_verified = False
             state.already_confirmed = False
+            state.action_completed = False
             state.user_confirmed = False
 
-        # Handle explicit user corrections (e.g. "பேஷண்ட் பேறு தப்பு", "வயசு தப்பு", "phone number wrong")
+        # 1. Detect caller wanting to REVOKE a cancellation (check BEFORE cancel intent!)
+        if _REVOKE_CANCEL_INTENT_RE.search(content):
+            if state.intent == "cancel" and state.lookup_status == "found" and not state.action_completed:
+                # Cancellation has NOT been executed yet -> caller changed their mind before cancelling!
+                pass
+            else:
+                keep_phone = state.phone_number if (state.intent == "cancel" and state.action_completed) else None
+                state.intent = "revoke"
+                state.lookup_status = None
+                state.new_appointment_date = None
+                state.phone_number = keep_phone
+                state.already_verified = False
+                state.already_confirmed = False
+                state.action_completed = False
+                state.user_confirmed = False
+                state.hospital_introduced = True
+                if is_current:
+                    extracted_on_current["intent"] = "revoke"
+        # 2. If in active cancel flow (appointment already found) and caller accepts our offer to RESCHEDULE instead!
+        elif (
+            state.intent == "cancel"
+            and state.lookup_status == "found"
+            and not state.action_completed
+            and (
+                _RESCHEDULE_INTENT_RE.search(content)
+                or _extract_appointment_date(content, last_assistant) is not None
+            )
+            and not re.search(r"(?:இல்ல|வேண்டாம்|no).*?(?:cancel|கேன்சல்)", content, re.IGNORECASE)
+        ):
+            state.intent = "reschedule"
+            state.new_appointment_date = _extract_appointment_date(content, last_assistant)
+            if is_current:
+                extracted_on_current["intent"] = "reschedule"
+                if state.new_appointment_date:
+                    reschedule_date_updated_on_current = True
+                    extracted_on_current["new_appointment_date"] = state.new_appointment_date
+            continue
+        # 3. Detect caller switching to CANCEL appointment intent
+        elif _CANCEL_INTENT_RE.search(content) and not (
+            state.intent == "cancel" and state.lookup_status == "found" and not state.action_completed
+        ):
+            if state.intent != "cancel" or state.action_completed or state.already_confirmed:
+                state.intent = "cancel"
+                state.lookup_status = None
+                state.matched_appointment = None
+                state.new_appointment_date = None
+                state.phone_number = None
+                state.already_verified = False
+                state.already_confirmed = False
+                state.action_completed = False
+                state.user_confirmed = False
+                state.hospital_introduced = True
+                if is_current:
+                    extracted_on_current["intent"] = "cancel"
+        # 4. Detect caller switching to RESCHEDULE appointment intent (guard against in-progress booking date typo fix)
+        elif _RESCHEDULE_INTENT_RE.search(content) and not (
+            state.intent == "reschedule" and state.lookup_status == "found" and not state.action_completed
+        ):
+            is_active_booking_date_fix = bool(
+                state.intent == "book"
+                and not state.already_confirmed
+                and state.patient_name
+                and _CORRECTION_RE.search(content)
+                and not re.search(r"\b(?:reschedule|re-schedule|postpone|prepone)\b|ரீஷெட்யூல்|ரீசெட்யூல்|ரீஷெடியூல்", content, re.IGNORECASE)
+            )
+            if not is_active_booking_date_fix and (
+                state.intent != "reschedule" or state.action_completed or state.already_confirmed
+            ):
+                state.intent = "reschedule"
+                state.lookup_status = None
+                state.matched_appointment = None
+                state.new_appointment_date = None
+                state.phone_number = None
+                state.already_verified = False
+                state.already_confirmed = False
+                state.action_completed = False
+                state.user_confirmed = False
+                state.hospital_introduced = True
+                if is_current:
+                    extracted_on_current["intent"] = "reschedule"
+
+        # If previous phone lookup found NO appointment, check if caller wants to book a new one or try another phone
+        if state.intent in ("cancel", "reschedule", "revoke") and state.lookup_status == "not_found":
+            new_ph_retry = _extract_phone(content)
+            if new_ph_retry:
+                state.phone_number = new_ph_retry
+                state.lookup_status = None
+                state.matched_appointment = None
+                if is_current:
+                    extracted_on_current["phone_number"] = new_ph_retry
+                continue
+            if _DECLINE_RE.match(content):
+                state.intent = "book"
+                state.lookup_status = None
+                state.matched_appointment = None
+                state.phone_number = None
+                if is_current:
+                    declined_new_booking_current = True
+                continue
+            if (
+                _AFFIRM_RE.match(content)
+                or _NEW_BOOKING_RE.search(content)
+                or re.search(r"புக்|book|புது|ஆமா|சரி|\byes\b|\bok\b|\bokay\b", content, re.IGNORECASE)
+            ):
+                state.intent = "book"
+                state.booking_for = "self"
+                state.booking_for_known = False
+                state.patient_name = None
+                state.patient_age = None
+                state.consultation_reason = None
+                state.appointment_date = None
+                state.new_appointment_date = None
+                state.phone_number = None
+                state.lookup_status = None
+                state.matched_appointment = None
+                state.already_verified = False
+                state.already_confirmed = False
+                state.action_completed = False
+                state.user_confirmed = False
+                # Clear prior not-found assistant prompt so it does not trigger asked_phone_prev!
+                last_assistant = ""
+                if is_current:
+                    extracted_on_current["intent"] = "book"
+                continue
+
+        # In cancel/reschedule/revoke mode, only extract phone_number and (for reschedule) new_appointment_date
+        if state.intent in ("cancel", "reschedule", "revoke") and not state.action_completed:
+            ph_cr = _extract_phone(content)
+            if ph_cr:
+                if ph_cr != state.phone_number:
+                    state.lookup_status = None
+                    state.matched_appointment = None
+                state.phone_number = ph_cr
+                if is_current:
+                    extracted_on_current["phone_number"] = ph_cr
+            if state.intent == "reschedule":
+                # Do NOT treat the old booked date in "இன்னைக்கு appointment புக் பண்ணிருந்தேன், அதை reschedule பண்ணணும்" as new_appointment_date
+                is_mentioning_existing_booking = bool(
+                    state.lookup_status is None
+                    and re.search(r"புக்\s*பண்ணி(?:யி)?ருந்தேன்|போட்டிருந்தேன்|\balready\s+book", content, re.IGNORECASE)
+                )
+                if not is_mentioning_existing_booking:
+                    dt_cr = _extract_appointment_date(content, last_assistant, reference_date=ref_date)
+                    if dt_cr:
+                        is_valid_dt, invalid_dt_reason = validate_appointment_date(dt_cr, reference_date=ref_date)
+                        if is_valid_dt:
+                            state.new_appointment_date = dt_cr
+                            if is_current:
+                                reschedule_date_updated_on_current = True
+                                extracted_on_current["new_appointment_date"] = dt_cr
+                        elif is_current and invalid_dt_reason in ("past", "too_far"):
+                            invalid_date_current = (dt_cr, invalid_dt_reason)
+            continue
+            state.user_confirmed = False
+
+        # Handle explicit user corrections (e.g. "பேஷண்ட் பேறு தப்பு", "வயசு தப்பு", "date wrong", "phone number wrong")
         if _CORRECTION_RE.search(content):
             ref_name = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|\bname\b", content, re.IGNORECASE))
-            ref_age = bool(re.search(r"வயசு|வயது|வைசு|\bage\b", content, re.IGNORECASE))
+            ref_age = bool(re.search(r"வயசு|வயது|வைசு|ஏஜ்|\bage\b", content, re.IGNORECASE))
             ref_phone = bool(re.search(r"போன்|ஃபோன்|நம்பர்|\bphone\b|\bnumber\b", content, re.IGNORECASE))
             ref_reason = bool(re.search(r"பிரச்சனை|வலி|காய்ச்சல்|\breason\b|\bissue\b|\bproblem\b", content, re.IGNORECASE))
+            ref_date = bool(re.search(r"தேதி|நாள்|\bdate\b", content, re.IGNORECASE))
             cleared_any_field = False
             if ref_name:
                 state.patient_name = None
@@ -736,6 +1577,11 @@ def build_hospital_memory_state(
                 cleared_any_field = True
                 if is_current and not corrected_field_current:
                     corrected_field_current = "Health Issue (என்ன பிரச்சனை)"
+            if ref_date:
+                state.appointment_date = None
+                cleared_any_field = True
+                if is_current and not corrected_field_current:
+                    corrected_field_current = "Appointment Date (தேதி)"
 
             if cleared_any_field:
                 state.already_verified = False
@@ -811,13 +1657,30 @@ def build_hospital_memory_state(
                 if corrected_field_current and "Name" in corrected_field_current:
                     corrected_field_current = None
 
-        reason = _extract_reason(content, last_assistant)
+        reason = _extract_reason(content, last_assistant, has_existing_reason=bool(state.consultation_reason))
         if reason:
             state.consultation_reason = reason
             state.booking_for_known = True
             if is_current:
                 extracted_on_current["health_issue"] = reason
                 if corrected_field_current and "Issue" in corrected_field_current:
+                    corrected_field_current = None
+
+        appt_date = _extract_appointment_date(content, last_assistant, reference_date=ref_date)
+        if appt_date:
+            is_valid_dt, invalid_dt_reason = validate_appointment_date(appt_date, reference_date=ref_date)
+            if is_valid_dt:
+                state.appointment_date = appt_date
+                state.booking_for_known = True
+                state.already_verified = False
+                if is_current:
+                    valid_date_accepted_current = appt_date
+                    extracted_on_current["appointment_date"] = appt_date
+                    if corrected_field_current and "Date" in corrected_field_current:
+                        corrected_field_current = None
+            elif is_current and invalid_dt_reason in ("past", "too_far"):
+                invalid_date_current = (appt_date, invalid_dt_reason)
+                if corrected_field_current and "Date" in corrected_field_current:
                     corrected_field_current = None
 
     state.extracted_fields = extracted_on_current
@@ -834,27 +1697,24 @@ def build_hospital_memory_state(
         and (
             _AFFIRM_RE.match(cur)
             or re.search(
-                r"\b(?:yes|ok|okay|correct|confirm|perfect)\b|ஆமா|சரி|கரெக்ட்|கன்பார்ம்|correct[\-]?ஆ|perfect[\-]?ஆ",
+                r"\b(?:yes|ok|okay|correct|confirm|perfect)\b|ஆமா|சரி|கரெக்ட்|கன்பார்ம்|கன்ஃபார்ம்|பக்கா(?:வா)?|பப்பாவா|correct[\-]?ஆ|perfect[\-]?ஆ",
                 cur,
                 re.IGNORECASE,
             )
         )
     )
 
-    is_verify_prev = bool(
-        re.search(
-            r"சரியா|கரெக்டா|கரெக்ட்டா|correct|செக்\s*பண்ணிக்க|விவரங்கள்\s*எல்லாம்|check\s*பண்ணிக்கலாம்|confirm\s*பண்ணிக்கலாம்",
-            last_assistant,
-            re.IGNORECASE,
-        )
-    )
+    is_verify_prev = bool(_VERIFY_PROMPT_RE.search(last_assistant))
     asked_name_prev = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|டீடெயில்ஸ்|\bname\b|\bdetails\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
     asked_age_prev = bool(re.search(r"வயசு|வயது|வைசு|ஏஜ்|\bage\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
-    asked_reason_prev = bool(re.search(r"பிரச்சனை|எதுக்கு|செக்கப்|checkup|health\s*issue|\breason\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
+    asked_reason_prev = bool(re.search(r"பிரச்சனை|எதுக்கு|செக்கப்|ஹெல்த்\s*இஷ்யூ|checkup|health\s*issue|\breason\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
+    asked_date_prev = bool(re.search(r"தேதி|டேட்|என்னைக்கு|\bdate\b|எந்த\s*நாள்", last_assistant, re.IGNORECASE)) and not is_verify_prev
     asked_phone_prev = bool(re.search(r"போன்|ஃபோன்|நம்பர்|\bphone\b|\bcontact\s*number\b", last_assistant, re.IGNORECASE)) and not is_verify_prev
-    already_collecting = asked_name_prev or asked_age_prev or asked_reason_prev or asked_phone_prev
+    already_collecting = asked_name_prev or asked_age_prev or asked_reason_prev or asked_date_prev or asked_phone_prev
 
-    got_any_new_slot = any(k in extracted_on_current for k in ("patient_name", "patient_age", "health_issue", "phone_number"))
+    got_any_new_slot = any(
+        k in extracted_on_current for k in ("patient_name", "patient_age", "health_issue", "appointment_date", "phone_number")
+    )
     cur_digits = "".join(re.findall(r"\d", cur))
 
     missing: List[Tuple[str, str]] = []
@@ -864,6 +1724,8 @@ def build_hospital_memory_state(
         missing.append(("age", "Patient Age (வயசு)"))
     if not state.consultation_reason:
         missing.append(("reason", "Health Issue (என்ன பிரச்சனை)"))
+    if not state.appointment_date:
+        missing.append(("date", "Appointment Date (தேதி)"))
     if not state.phone_number:
         missing.append(("phone", "10-digit Phone Number (போன் நம்பர்)"))
 
@@ -884,111 +1746,329 @@ def build_hospital_memory_state(
 
     def _pick_verify_reply() -> str:
         v_tmpl = random.choice(templates.get("Verification") or _DEFAULT_STATE_TEMPLATES["Verification"])
+        spoken_date = format_date_for_speech(state.appointment_date)
+        spoken_issue = format_issue_for_speech(state.consultation_reason)
         if state.is_third_party:
-            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
-            summary = f"{subj}-க்கு, age {state.patient_age}, {state.consultation_reason}-க்காக appointment, contact number {state.phone_number}"
+            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"பேஷன்ட் {state.patient_name}"
+            summary = (
+                f"{subj}-க்கு, வயசு {state.patient_age}, {spoken_issue} பிரச்சனைக்காக "
+                f"{spoken_date} தேதியில அப்பாயிண்ட்மென்ட், போன் நம்பர் {state.phone_number}"
+            )
             if v_tmpl.startswith("உங்க பேரு"):
                 v_tmpl = "விவரங்கள் எல்லாம் சரியா இருக்கா?"
         else:
-            summary = f"உங்க name {state.patient_name}, age {state.patient_age}, {state.consultation_reason}-க்காக doctor-அ பாக்கணும், phone number {state.phone_number}"
+            summary = (
+                f"உங்க பேரு {state.patient_name}, வயசு {state.patient_age}, {spoken_issue} பிரச்சனைக்காக "
+                f"{spoken_date} தேதியில டாக்டர பாக்கணும், போன் நம்பர் {state.phone_number}"
+            )
         if v_tmpl.endswith("?"):
             return f"சரிங்க, {summary}. {v_tmpl}"
         return f"{v_tmpl} {summary}."
 
+    def _pick_booking_progress_reply() -> str:
+        return random.choice(templates.get("Booking Appointment") or _DEFAULT_STATE_TEMPLATES["Booking Appointment"])
+
+    def _pick_checking_progress_reply() -> str:
+        return random.choice(templates.get("Checking Appointment") or _DEFAULT_STATE_TEMPLATES["Checking Appointment"])
+
+    def _pick_reschedule_progress_reply() -> str:
+        return random.choice(templates.get("Rescheduling Appointment") or _DEFAULT_STATE_TEMPLATES["Rescheduling Appointment"])
+
+    def _pick_cancel_progress_reply() -> str:
+        return random.choice(templates.get("Cancelling Appointment") or _DEFAULT_STATE_TEMPLATES["Cancelling Appointment"])
+
+    def _pick_revoke_progress_reply() -> str:
+        return random.choice(templates.get("Revoking Cancellation") or _DEFAULT_STATE_TEMPLATES["Revoking Cancellation"])
+
+    def _render_invalid_date(bad_iso: str, reason: str) -> Tuple[str, str, str]:
+        spoken_bad = format_date_for_speech(bad_iso)
+        spoken_today = format_date_for_speech(ref_date.isoformat())
+        spoken_tom = format_date_for_speech((ref_date + timedelta(days=1)).isoformat())
+        spoken_day_after = format_date_for_speech((ref_date + timedelta(days=2)).isoformat())
+        if reason == "past":
+            return (
+                "Invalid Past Date",
+                "INVALID_DATE_PAST",
+                render_state_template(
+                    templates,
+                    "Invalid Past Date",
+                    date=spoken_bad,
+                    today=spoken_today,
+                    tomorrow=spoken_tom,
+                    day_after=spoken_day_after,
+                ),
+            )
+        return (
+            "Invalid Future Date",
+            "INVALID_DATE_TOO_FAR",
+            render_state_template(
+                templates,
+                "Invalid Future Date",
+                date=spoken_bad,
+                today=spoken_today,
+                tomorrow=spoken_tom,
+                day_after=spoken_day_after,
+            ),
+        )
+
+    def _with_date_accepted(follow_up: str) -> str:
+        if not valid_date_accepted_current:
+            return follow_up
+        ack_date = render_state_template(
+            templates,
+            "Date Accepted",
+            date=format_date_for_speech(valid_date_accepted_current),
+        )
+        trimmed_follow = re.sub(r"^(?:சரிங்க|ஓகேங்க)[,\s]+", "", follow_up.strip())
+        return f"{ack_date} {trimmed_follow}".strip()
+
     def _pick_confirm_reply() -> str:
         c_tmpl = random.choice(templates.get("Confirmation") or _DEFAULT_STATE_TEMPLATES["Confirmation"])
         if state.is_third_party:
-            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
+            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"பேஷன்ட் {state.patient_name}"
             if "காத்திருப்பாங்க" in c_tmpl:
                 return f"கன்ஃபார்ம் ஆயிடுச்சு, {subj}-க்காக டாக்டர் காத்திருப்பாங்க."
             return f"இப்போ {subj}-க்கு அப்பாயிண்ட்மென்ட் கன்ஃபார்ம் ஆயிடுச்சு. நீங்க இந்த குறிப்பிட்ட நேரத்திற்கு கூட்டிட்டு வந்துடுங்க."
         return c_tmpl
 
     if state.is_emergency:
-        state.state_name = "Collecting Info"
+        state.state_name = "Emergency"
         state.action_code = "EMERGENCY"
         state.next_action = "EMERGENCY! Advise coming to the emergency ward immediately or calling 108 ambulance."
-        state.fallback_reply = "இது emergency மாதிரி இருக்குங்க, உடனே emergency ward-க்கு வாங்க இல்லனா 108 ambulance-க்கு call பண்ணுங்க."
+        state.fallback_reply = render_state_template(templates, "Emergency")
     elif state.asked_medicine:
-        state.state_name = "Collecting Info"
+        state.state_name = "Medicine Query"
         state.action_code = "MEDICINE"
-        next_key, next_label = missing[0] if missing else ("verify", "verify all 4 details")
+        next_key, next_label = missing[0] if missing else ("verify", "verify all 5 details")
         state.next_action = f"Politely say doctor must examine before medicine, then ask for {next_label}."
         tail = (
-            _build_ask_fallback(next_key, state, ack="Appointment book பண்ண")
+            _build_ask_fallback(next_key, state, templates=templates)
             if missing
-            else "Appointment confirm பண்ண details check பண்ணிக்கலாமா?"
+            else "அப்பாயிண்ட்மென்ட் கன்ஃபார்ம் பண்ண டீடெயில்ஸ் செக் பண்ணிக்கலாமா?"
         )
-        state.fallback_reply = f"Sorry-ங்க, நான் medicine suggest பண்ண முடியாது, doctor நேர்ல பாத்துட்டு தான் சொல்வாங்க. {tail}"
+        state.fallback_reply = f"{render_state_template(templates, 'Medicine Query')} {tail}"
     elif state.asked_timings:
-        state.state_name = "Collecting Info"
+        state.state_name = "Hospital Timings"
         state.action_code = "TIMINGS"
         state.next_action = "Share timings (8 AM to 9 PM daily, 24x7 emergency) and offer to continue booking."
-        state.fallback_reply = "Daily morning 8 AM-ல இருந்து night 9 PM வரைக்கும் open-ஆ இருக்கும். Emergency 24 hours-உம் இருக்கும்."
+        state.fallback_reply = render_state_template(templates, "Hospital Timings")
     elif corrected_field_current:
-        state.state_name = "Collecting Info"
+        state.state_name = "Correction"
         state.action_code = "CORRECTION"
+        field_ta = {
+            "Patient Name (பேஷண்ட் பேரு)": "பேஷன்ட் பேரு",
+            "Patient Age (வயசு)": "வயசு",
+            "10-digit Phone Number (போன் நம்பர்)": "போன் நம்பர்",
+            "Health Issue (என்ன பிரச்சனை)": "பிரச்சனை",
+            "Appointment Date (தேதி)": "அப்பாயிண்ட்மென்ட் டேட்",
+        }.get(corrected_field_current, "விவரம்")
         state.next_action = f"CORRECTION! Apologize and ask for the correct {corrected_field_current}."
-        state.fallback_reply = f"Sorry-ங்க, தப்பா கேட்டுட்டேன். Correct-ஆன {corrected_field_current.split(' (')[0]} இன்னொரு தடவை சொல்றீங்களா?"
+        state.fallback_reply = f"சாரிங்க, தப்பா கேட்டுட்டேன். சரியான {field_ta} இன்னொரு தடவை சொல்றீங்களா?"
     elif generic_correction_current:
-        state.state_name = "Collecting Info"
+        state.state_name = "Correction"
         state.action_code = "CORRECTION"
-        state.next_action = "CORRECTION! Apologize and ask which detail to change (Name, Age, Issue, or Phone)."
-        state.fallback_reply = "Sorry-ங்க, எந்த detail மாத்தணும்னு சொல்றீங்களா — name, age, health issue, இல்ல phone number-ஆ?"
+        state.next_action = "CORRECTION! Apologize and ask which detail to change (Name, Age, Issue, Date, or Phone)."
+        state.fallback_reply = "சாரிங்க, எந்த டீடெயில் மாத்தணும்னு சொல்றீங்களா, பேரு, ஏஜ், பிரச்சனை, டேட், இல்ல போன் நம்பரா?"
     elif state.is_goodbye and state.turn_number > 1:
-        state.state_name = "Confirmation" if state.already_confirmed else "Greeting"
+        state.state_name = "Goodbye"
         state.action_code = "GOODBYE"
         state.next_action = "Reply with warm casual Tanglish goodbye."
-        state.fallback_reply = "ரொம்ப thanks-ங்க, take care! தேவைப்பட்டா எப்ப வேணாலும் call பண்ணுங்க."
+        state.fallback_reply = render_state_template(templates, "Goodbye")
+    elif declined_new_booking_current:
+        state.state_name = "Goodbye"
+        state.action_code = "GOODBYE"
+        state.next_action = "Caller declined booking a new appointment. Reply with a warm casual Tanglish goodbye."
+        state.fallback_reply = render_state_template(templates, "Goodbye")
+    elif state.intent in ("cancel", "reschedule", "revoke") and not state.action_completed:
+        is_affirm_action = bool(
+            _AFFIRM_RE.match(cur)
+            or re.search(
+                r"\b(?:yes|ok|okay|confirm|sure|proceed|cancel|reschedule|revoke|restore)\b|ஆமா|சரி|கரெக்ட்|கன்பார்ம்|கன்ஃபார்ம்|கேன்சல்\s*பண்|பண்ணிடுங்க|பண்ணிடலாம்|பண்ணலாம்|பண்ணுங்க|மாத்திடலாம்|மாத்திக்கலாம்",
+                cur,
+                re.IGNORECASE,
+            )
+        )
+        is_explicit_cancel_decline = bool(
+            _DECLINE_RE.match(cur)
+            or re.search(r"(?:cancel|கேன்சல்|கான்சல்|ரத்து)\s*(?:வேண்டாம்|வேணாம்|பண்ண\s*வேண்டாம்|பண்ண\s*வேணாம்)|அப்படியே\s*இருக்கட்டும்|\bdon'?t\s*cancel\b", cur, re.IGNORECASE)
+        )
+        asked_resched_confirm = bool(
+            re.search(r"(?:reschedule|ரீஷெட்யூல்)\s*பண்ணிடலாமா|மாத்திடலாமா", last_assistant, re.IGNORECASE)
+        )
+        if not state.phone_number:
+            state.state_name = "Ask Lookup Phone"
+            verb = {"cancel": "cancel", "reschedule": "reschedule", "revoke": "cancellation revoke"}.get(state.intent, state.intent)
+            just_switched_intent = "intent" in extracted_on_current
+            if asked_phone_prev and not got_any_new_slot and not just_switched_intent:
+                state.action_code = "UNCLEAR_LOOKUP_PHONE"
+                state.next_action = f"PHONE UNCLEAR for {verb}! Politely ask for the 10-digit registered phone number slowly."
+                state.fallback_reply = render_state_template(templates, "Unclear Phone")
+            else:
+                state.action_code = "ASK_LOOKUP_PHONE"
+                state.next_action = f"Ask ONLY for the caller's 10-digit registered phone number to verify their appointment before {verb}."
+                state.fallback_reply = render_state_template(templates, "Ask Lookup Phone")
+        elif state.intent == "revoke":
+            if state.lookup_status == "not_found":
+                state.state_name = "Revoke Not Found"
+                state.action_code = "APPOINTMENT_NOT_FOUND"
+                state.next_action = "No cancelled appointment found for this phone number. Politely inform caller and ask if they want to book a new appointment."
+                state.fallback_reply = render_state_template(templates, "Revoke Not Found", phone=state.phone_number)
+            else:
+                state.state_name = "Revoking Cancellation"
+                state.action_code = "EXECUTE_REVOKE"
+                state.booking_progress_reply = _pick_revoke_progress_reply()
+                state.next_action = f"State: Revoking Cancellation -> call revoke_cancellation tool for phone {state.phone_number}."
+                spoken_old = format_date_for_speech(state.appointment_date) if state.appointment_date else ""
+                who_lbl = f"பேஷன்ட் {state.patient_name}-க்கு" if state.patient_name else "உங்க"
+                state.fallback_reply = render_state_template(templates, "Revoke Confirmed", who=who_lbl, date=spoken_old)
+        elif state.lookup_status is None:
+            state.state_name = "Checking Appointment"
+            state.action_code = "CHECK_APPOINTMENT"
+            state.booking_progress_reply = _pick_checking_progress_reply()
+            state.next_action = f"State: Checking Appointment -> call check_appointment tool for phone {state.phone_number}."
+            state.fallback_reply = state.booking_progress_reply
+        elif state.lookup_status == "not_found":
+            state.state_name = "Appointment Not Found"
+            state.action_code = "APPOINTMENT_NOT_FOUND"
+            state.next_action = "No appointment found for this phone number. Politely inform caller and ask if they want to book a new appointment."
+            state.fallback_reply = render_state_template(templates, "Appointment Not Found", phone=state.phone_number)
+        elif state.intent == "cancel":
+            if is_explicit_cancel_decline:
+                state.intent = "book"
+                state.lookup_status = None
+                state.state_name = "Cancel Aborted"
+                state.action_code = "CANCEL_ABORTED"
+                state.next_action = "Caller decided not to cancel. Confirm appointment stays active and ask if any other help is needed."
+                state.fallback_reply = render_state_template(templates, "Cancel Aborted")
+            elif is_affirm_action:
+                state.state_name = "Cancelling Appointment"
+                state.action_code = "EXECUTE_CANCEL"
+                state.booking_progress_reply = _pick_cancel_progress_reply()
+                state.next_action = f"State: Cancelling Appointment -> call cancel_appointment tool for phone {state.phone_number}."
+                state.fallback_reply = render_state_template(templates, "Cancel Confirmed")
+            else:
+                state.state_name = "Offer Reschedule Or Cancel"
+                state.action_code = "CONFIRM_CANCEL"
+                spoken_old = format_date_for_speech(state.appointment_date) if state.appointment_date else ""
+                who_lbl = f"பேஷன்ட் {state.patient_name}-க்கு" if state.patient_name else "உங்களுக்கு"
+                state.next_action = "Ask caller if they prefer to reschedule to another date instead of cancelling, or confirm cancelling."
+                state.fallback_reply = render_state_template(
+                    templates, "Offer Reschedule Or Cancel", who=who_lbl, date=spoken_old
+                )
+        else:
+            # Reschedule with verified existing appointment
+            if _DECLINE_RE.match(cur):
+                state.intent = "book"
+                state.lookup_status = None
+                state.new_appointment_date = None
+                state.state_name = "Reschedule Aborted"
+                state.action_code = "RESCHEDULE_ABORTED"
+                state.next_action = "Caller decided not to reschedule. Confirm appointment stays unchanged."
+                state.fallback_reply = render_state_template(templates, "Reschedule Aborted")
+            elif invalid_date_current is not None:
+                bad_iso, bad_reason = invalid_date_current
+                st_nm, act_cd, reply_txt = _render_invalid_date(bad_iso, bad_reason)
+                state.state_name = st_nm
+                state.action_code = act_cd
+                state.next_action = (
+                    f"INVALID RESCHEDULE DATE ({bad_iso}: {bad_reason})! Politely inform caller that appointments "
+                    f"can only be scheduled for today or up to {MAX_BOOKING_FUTURE_DAYS} days ahead, and ask for a valid date."
+                )
+                state.fallback_reply = reply_txt
+            elif not state.new_appointment_date:
+                state.state_name = "Ask Reschedule Date"
+                state.action_code = "ASK_RESCHEDULE_DATE"
+                state.next_action = "Ask ONLY for the new appointment date to reschedule to."
+                spoken_old = format_date_for_speech(state.appointment_date) if state.appointment_date else ""
+                who_lbl = f"பேஷன்ட் {state.patient_name}-க்கு" if state.patient_name else "உங்களுக்கு"
+                state.fallback_reply = render_state_template(
+                    templates, "Ask Reschedule Date", who=who_lbl, date=spoken_old
+                )
+            elif (asked_resched_confirm and is_affirm_action and not reschedule_date_updated_on_current):
+                state.state_name = "Rescheduling Appointment"
+                state.action_code = "EXECUTE_RESCHEDULE"
+                state.booking_progress_reply = _pick_reschedule_progress_reply()
+                spoken_new = format_date_for_speech(state.new_appointment_date)
+                state.next_action = (
+                    f"State: Rescheduling Appointment -> call reschedule_appointment tool for phone "
+                    f"{state.phone_number} to {state.new_appointment_date}."
+                )
+                state.fallback_reply = render_state_template(templates, "Reschedule Confirmed", new_date=spoken_new)
+            else:
+                state.state_name = "Confirm Reschedule"
+                state.action_code = "CONFIRM_RESCHEDULE"
+                spoken_new = format_date_for_speech(state.new_appointment_date)
+                spoken_old = format_date_for_speech(state.appointment_date) if state.appointment_date else ""
+                state.next_action = f"Confirm rescheduling appointment to {spoken_new}."
+                state.fallback_reply = render_state_template(
+                    templates, "Confirm Reschedule", date=spoken_old, new_date=spoken_new
+                )
     elif state.already_confirmed:
         state.state_name = "Confirmation"
         if is_audio_check:
             state.action_code = "AUDIO_CHECK"
             state.next_action = "AUDIO CHECK! Say yes clear-ஆ கேக்குது and ask if they need any other help."
-            state.fallback_reply = "ஆமாங்க, clear-ஆ கேக்குது! வேற ஏதாவது help வேணுமா?"
+            state.fallback_reply = render_state_template(templates, "Audio Check")
+        elif _DECLINE_RE.match(cur):
+            state.state_name = "Goodbye"
+            state.action_code = "GOODBYE"
+            state.next_action = "Caller has nothing else to discuss. Reply with a warm casual Tanglish goodbye."
+            state.fallback_reply = render_state_template(templates, "Goodbye")
         else:
+            state.state_name = "Already Confirmed"
             state.action_code = "ALREADY_CONFIRMED"
             state.next_action = "ALREADY CONFIRMED! Say You're welcome and ask if they need anything else. DO NOT say 'clear-ஆ கேக்குது'."
-            state.fallback_reply = "You're welcome-ங்க! வேற ஏதாவது help வேணுமா?"
+            state.fallback_reply = render_state_template(templates, "Already Confirmed")
+    elif invalid_date_current is not None:
+        bad_iso, bad_reason = invalid_date_current
+        st_nm, act_cd, reply_txt = _render_invalid_date(bad_iso, bad_reason)
+        state.state_name = st_nm
+        state.action_code = act_cd
+        state.next_action = (
+            f"INVALID APPOINTMENT DATE ({bad_iso}: {bad_reason})! Politely inform caller that appointments "
+            f"can only be booked for today or up to {MAX_BOOKING_FUTURE_DAYS} days ahead, and ask for a valid date."
+        )
+        state.fallback_reply = reply_txt
     elif state.user_confirmed and not missing:
-        state.state_name = "Confirmation"
+        state.state_name = "Booking Appointment"
         state.action_code = "CONFIRM"
+        state.booking_progress_reply = _pick_booking_progress_reply()
         if state.is_third_party:
-            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
-            state.next_action = f"State: Confirmation — CONFIRM appointment warmly for {subj} using a Confirmation template."
+            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"பேஷன்ட் {state.patient_name}"
+            state.next_action = f"State: Booking Appointment -> call book_appointment tool, then CONFIRM warmly for {subj}."
         else:
-            state.next_action = "State: Confirmation — CONFIRM appointment warmly right now using a Confirmation template."
+            state.next_action = "State: Booking Appointment -> call book_appointment tool, then CONFIRM warmly right now."
         state.fallback_reply = _pick_confirm_reply()
     elif not missing:
         state.state_name = "Verification"
         if state.already_verified and not got_any_new_slot:
             state.action_code = "CLARIFY_CONFIRMATION"
             state.next_action = "CLARIFY CONFIRMATION! Ask concisely if details are correct or need changes."
-            state.fallback_reply = "Sorry-ங்க, clear-ஆ கேட்கல. இந்த details எல்லாம் correct-ஆ இருந்தா yes-னு சொல்றீங்களா, இல்ல எதாவது change பண்ணணுமா?"
+            state.fallback_reply = render_state_template(templates, "Clarify Confirmation")
         elif state.is_third_party:
             state.action_code = "VERIFY"
-            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
-            state.next_action = f"State: Verification — VERIFY all 4 details for {subj} using a Verification template. {party_note}"
+            subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"பேஷன்ட் {state.patient_name}"
+            state.next_action = f"State: Verification — VERIFY all 5 details for {subj} using a Verification template. {party_note}"
             state.fallback_reply = _pick_verify_reply()
         else:
             state.action_code = "VERIFY"
-            state.next_action = "State: Verification — VERIFY all 4 details clearly using a Verification template."
+            state.next_action = "State: Verification — VERIFY all 5 details clearly using a Verification template."
             state.fallback_reply = _pick_verify_reply()
     elif is_audio_check:
-        state.state_name = "Greeting" if state.turn_number == 1 else "Collecting Info"
+        state.state_name = "Audio Check"
         state.action_code = "AUDIO_CHECK"
         if state.turn_number == 1:
             state.next_action = "AUDIO CHECK on Turn 1! Answer directly without long hospital intro."
-            state.fallback_reply = "ஆமாங்க, clear-ஆ கேக்குது! சொல்லுங்க, எப்படி help பண்ணலாம்?"
+            state.fallback_reply = render_state_template(templates, "Audio Check")
         else:
             next_key, next_label = missing[0]
             state.next_action = f"AUDIO CHECK! Say clear-ஆ கேக்குது, then ask ONLY for {next_label}."
-            state.fallback_reply = f"ஆமாங்க, clear-ஆ கேக்குது! {_build_ask_fallback(next_key, state, ack='இப்போ')}"
+            state.fallback_reply = f"ஆமாங்க, கிளியரா கேக்குது! {_build_ask_fallback(next_key, state, templates=templates)}"
     elif state.turn_number == 1:
         direct_caller = bool(_DIRECT_HOSPITAL_INTENT_RE.search(cur) or _SYMPTOM_RE.search(cur) or got_any_new_slot)
         if direct_caller:
             state.hospital_introduced = True
-            if not state.booking_for_known and len(missing) == 4:
+            if not state.booking_for_known and len(missing) == 5:
                 state.state_name = "Booking Query"
                 state.action_code = "ASK_BOOKING_FOR"
                 state.next_action = "Direct/regular caller — SKIP hospital intro! State: Booking Query — ask who the appointment is for."
@@ -998,16 +2078,16 @@ def build_hospital_memory_state(
                 state.action_code = "DIRECT_GREETING"
                 next_key, next_label = missing[0]
                 state.next_action = f"Direct/regular caller — SKIP hospital intro! State: Collecting Info — ask ONLY for {next_label}. {party_note}"
-                if len(missing) == 4:
+                if len(missing) == 5:
                     state.fallback_reply = _pick_collecting_template()
                 else:
-                    state.fallback_reply = _build_ask_fallback(next_key, state, ack="வணக்கம்!")
+                    state.fallback_reply = _with_date_accepted(_build_ask_fallback(next_key, state, templates=templates))
         else:
             state.state_name = "Greeting"
             state.action_code = "BARE_GREETING"
             state.next_action = "Bare greeting on Turn 1 -> State: Greeting — pick one Greeting template."
             state.fallback_reply = random.choice(templates.get("Greeting") or _DEFAULT_STATE_TEMPLATES["Greeting"])
-    elif not state.booking_for_known and not already_collecting and len(missing) == 4:
+    elif not state.booking_for_known and not already_collecting and len(missing) == 5:
         state.state_name = "Booking Query"
         state.action_code = "ASK_BOOKING_FOR"
         state.next_action = "State: Booking Query — pick one Booking Query template to ask if appointment is for caller or someone else."
@@ -1017,32 +2097,36 @@ def build_hospital_memory_state(
         next_key, next_label = missing[0]
         state.action_code = f"ASK_{next_key.upper()}"
         state.next_action = f"Apologize briefly for the mix-up, then ask ONLY for {next_label}. {party_note}"
-        state.fallback_reply = _build_ask_fallback(next_key, state, ack="Sorry-ங்க, புரிஞ்சுது")
+        state.fallback_reply = f"சாரிங்க, புரிஞ்சுது. {_build_ask_fallback(next_key, state, templates=templates)}"
     elif asked_phone_prev and not state.phone_number and not (asked_name_prev and not state.patient_name):
-        state.state_name = "Collecting Info"
+        state.state_name = "Unclear Phone"
         state.action_code = "UNCLEAR_PHONE"
         if 1 <= len(cur_digits) < 10:
             state.next_action = f"PHONE UNCLEAR (only {len(cur_digits)} digits)! Politely ask for full 10-digit number slowly."
         else:
             state.next_action = "PHONE UNCLEAR! Politely ask for 10-digit phone number clearly."
-        state.fallback_reply = "Sorry-ங்க, 10-digit phone number clear-ஆ கேட்கல. 10 digits கொஞ்சம் மெதுவா சொல்றீங்களா?"
+        state.fallback_reply = render_state_template(templates, "Unclear Phone")
     elif not state.phone_number and missing and missing[0][0] == "phone" and len(cur_digits) >= 4:
-        state.state_name = "Collecting Info"
+        state.state_name = "Unclear Phone"
         state.action_code = "UNCLEAR_PHONE"
         state.next_action = f"PHONE UNCLEAR (only {len(cur_digits)} digits)! Politely ask for full 10-digit number slowly."
-        state.fallback_reply = "Sorry-ங்க, முழு 10-digit phone number clear-ஆ கேட்கல. கொஞ்சம் மெதுவா சொல்றீங்களா?"
+        state.fallback_reply = render_state_template(templates, "Unclear Phone")
     elif asked_age_prev and not state.patient_age and not got_any_new_slot and not (asked_name_prev and not state.patient_name):
-        state.state_name = "Collecting Info"
+        state.state_name = "Unclear Age"
         state.action_code = "UNCLEAR_AGE"
         state.next_action = f"AGE UNCLEAR! Politely ask to repeat age clearly. {party_note}"
         who_age = "அவங்க" if state.is_third_party else "உங்க"
-        state.fallback_reply = f"Sorry-ங்க, age clear-ஆ கேட்கல. {who_age} age இன்னொரு தடவை சொல்றீங்களா?"
+        state.fallback_reply = render_state_template(templates, "Unclear Age", who_age=who_age)
     elif asked_reason_prev and not state.consultation_reason and not got_any_new_slot and not (asked_name_prev and not state.patient_name):
-        state.state_name = "Collecting Info"
+        state.state_name = "Unclear Health Issue"
         state.action_code = "UNCLEAR_ISSUE"
         state.next_action = f"ISSUE UNCLEAR! Politely ask what specific health issue to book for. {party_note}"
-        who_issue = "அவங்களுக்கு" if state.is_third_party else "உங்களுக்கு"
-        state.fallback_reply = f"Sorry-ங்க, {who_issue} என்ன health issue-னு clear-ஆ கேட்கல. இன்னொரு தடவை சொல்றீங்களா?"
+        state.fallback_reply = render_state_template(templates, "Unclear Health Issue")
+    elif asked_date_prev and not state.appointment_date and not got_any_new_slot:
+        state.state_name = "Unclear Date"
+        state.action_code = "UNCLEAR_DATE"
+        state.next_action = f"DATE UNCLEAR! Politely ask which date they want the appointment (today, tomorrow, or exact date). {party_note}"
+        state.fallback_reply = render_state_template(templates, "Unclear Date")
     elif (
         asked_name_prev
         and not state.patient_name
@@ -1051,16 +2135,16 @@ def build_hospital_memory_state(
         and not _AFFIRM_RE.match(cur)
         and not _BOOKING_PHRASE_RE.search(cur)
     ):
-        state.state_name = "Collecting Info"
+        state.state_name = "Unclear Name"
         state.action_code = "UNCLEAR_NAME"
         state.next_action = f"NAME UNCLEAR! Politely ask to repeat patient name clearly. {party_note}"
-        state.fallback_reply = "Sorry-ங்க, patient name clear-ஆ கேட்கல. இன்னொரு தடவை தெளிவா சொல்றீங்களா?"
+        state.fallback_reply = render_state_template(templates, "Unclear Name")
     elif _FRUSTRATION_RE.search(cur):
         state.state_name = "Collecting Info"
         next_key, next_label = missing[0]
         state.action_code = f"ASK_{next_key.upper()}"
         state.next_action = f"Apologize gently and ask ONLY for {next_label}. {party_note}"
-        state.fallback_reply = _build_ask_fallback(next_key, state, ack="Sorry-ங்க")
+        state.fallback_reply = f"சாரிங்க, {_build_ask_fallback(next_key, state, templates=templates)}"
     else:
         state.state_name = "Collecting Info"
         next_key, next_label = missing[0]
@@ -1070,15 +2154,15 @@ def build_hospital_memory_state(
             and state.patient_name
             and re.search(r"^[A-Z]\.\s", state.patient_name)
         )
-        if len(missing) == 4:
+        if len(missing) == 5:
             state.next_action = f"State: Collecting Info — pick a Collecting Info template to collect {next_label}. {party_note}"
             state.fallback_reply = _pick_collecting_template()
         elif next_key == "age" and name_has_initial:
             state.next_action = f"Confirm the initialed name ({state.patient_name} தானே?) and ask ONLY for {next_label}. {party_note}"
-            state.fallback_reply = _build_ask_fallback(next_key, state, ack="சரிங்க", confirm_name=True)
+            state.fallback_reply = _build_ask_fallback(next_key, state, templates=templates, confirm_name=True)
         else:
             state.next_action = f"Ask ONLY for {next_label}. {party_note}"
-            state.fallback_reply = _build_ask_fallback(next_key, state, ack="சரிங்க")
+            state.fallback_reply = _with_date_accepted(_build_ask_fallback(next_key, state, templates=templates))
 
     return state
 
@@ -1093,12 +2177,17 @@ _COLLECTING_INFO_RE = re.compile(
     re.IGNORECASE,
 )
 _ASKING_AGE_RE = re.compile(r"(?:age|வயசு|வயது|ஏஜ்)\s*(?:எத்தனை|என்ன|சொல்றீங்களா|சொல்ல\s*முடியுமா|சொல்லுங்க)", re.IGNORECASE)
-_ASKING_REASON_RE = re.compile(r"(?:health\s*issue|பிரச்சனை|எதுக்கு\s*(?:checkup|doctor))", re.IGNORECASE)
+_ASKING_REASON_RE = re.compile(r"(?:health\s*issue|ஹெல்த்\s*இஷ்யூ|பிரச்சனை|எதுக்கு\s*(?:checkup|doctor|டாக்டர்))", re.IGNORECASE)
+_ASKING_DATE_RE = re.compile(r"(?:தேதி|டேட்|டேட்டுக்கு|என்னைக்கு|\bdate\b|எந்த\s*நாள்|எப்போ\s*(?:appointment|book|வரணும்))", re.IGNORECASE)
 _ASKING_PHONE_RE = re.compile(r"(?:phone\s*number|contact\s*(?:phone\s*)?number|போன்\s*நம்பர்)\s*(?:சொல்றீங்களா|சொல்ல\s*முடியுமா|சொல்லுங்க)", re.IGNORECASE)
 _ASKING_BOOKING_FOR_RE = re.compile(r"உங்களுக்கா|வேற\s*யாருக்கா|யாருக்கு", re.IGNORECASE)
 _HOSPITAL_NAME_RE = re.compile(r"rahul\s*multi\s*speciality|ராகுல்\s*மல்டி", re.IGNORECASE)
 # Reject accidental foreign-script leaks (e.g. Hindi/Devanagari 'बुखार', Telugu, Kannada, Malayalam, Arabic, CJK)
 _FOREIGN_SCRIPT_RE = re.compile(r"[\u0400-\u06FF\u0900-\u0B7F\u0C00-\u0DFF\u3040-\u9FFF]")
+_FALSE_PROGRESS_CLAIM_RE = re.compile(
+    r"பண்ணிட்டு\s*இருக்கேன்|பண்றேன்|ஆயிடுச்சு|ஆகிடுச்சு|ஒரு\s*நிமிஷம்\s*இருங்க|கொஞ்சம்\s*வெயிட்",
+    re.IGNORECASE,
+)
 
 
 def validate_reply_against_state(
@@ -1149,7 +2238,17 @@ def validate_reply_against_state(
         has_phone = bool(state.phone_number and state.phone_number in re.sub(r"[\s\-]", "", text))
         has_age = bool(state.patient_age and state.patient_age in text)
         has_name = bool(state.patient_name and state.patient_name.lower() in text.lower())
-        if not (has_phone and has_age and has_name):
+        has_date = True
+        if state.appointment_date:
+            spoken_dt = format_date_for_speech(state.appointment_date).lower()
+            day_part = state.appointment_date.split("-")[-1].lstrip("0")
+            has_date = (
+                state.appointment_date in text
+                or spoken_dt in text.lower()
+                or bool(day_part and re.search(rf"(?<!\d){re.escape(day_part)}(?!\d)", text))
+                or bool(re.search(r"இன்னைக்கு|நாளைக்கு|நாளை|today|tomorrow", text, re.IGNORECASE))
+            )
+        if not (has_phone and has_age and has_name and has_date):
             return state.fallback_reply, "verify_missing_collected_fields"
         if _ASKING_NAME_RE.search(text) or _ASKING_AGE_RE.search(text) or _ASKING_PHONE_RE.search(text):
             return state.fallback_reply, "reasked_slot_instead_of_verify"
@@ -1170,13 +2269,45 @@ def validate_reply_against_state(
     elif code == "ASK_REASON":
         if _ASKING_NAME_RE.search(text) or _ASKING_AGE_RE.search(text) or _ASKING_PHONE_RE.search(text) or not _ASKING_REASON_RE.search(text):
             return state.fallback_reply, "wrong_slot_expected_reason"
+    elif code == "ASK_DATE":
+        if (
+            _FALSE_PROGRESS_CLAIM_RE.search(text)
+            or _ASKING_NAME_RE.search(text)
+            or _ASKING_AGE_RE.search(text)
+            or _ASKING_PHONE_RE.search(text)
+            or not _ASKING_DATE_RE.search(text)
+        ):
+            return state.fallback_reply, "wrong_slot_expected_date"
     elif code == "ASK_PHONE":
         if _ASKING_NAME_RE.search(text) or _ASKING_AGE_RE.search(text) or _ASKING_REASON_RE.search(text) or not _ASKING_PHONE_RE.search(text):
             return state.fallback_reply, "wrong_slot_expected_phone"
+    elif code in ("ASK_LOOKUP_PHONE", "UNCLEAR_LOOKUP_PHONE"):
+        if _FALSE_PROGRESS_CLAIM_RE.search(text) or not _ASKING_PHONE_RE.search(text):
+            return state.fallback_reply, "missed_lookup_phone"
+    elif code == "ASK_RESCHEDULE_DATE":
+        if _FALSE_PROGRESS_CLAIM_RE.search(text) or not _ASKING_DATE_RE.search(text) or not re.search(r"எந்த|எப்போ|என்னைக்கு|\?", text):
+            return state.fallback_reply, "missed_reschedule_date"
+    elif code == "CONFIRM_RESCHEDULE":
+        if _FALSE_PROGRESS_CLAIM_RE.search(text) or not re.search(r"reschedule|ரீஷெட்யூல்|மாத்த|தேதி|டேட்|\bdate\b", text, re.IGNORECASE):
+            return state.fallback_reply, "missed_confirm_reschedule"
+        if state.new_appointment_date:
+            spoken_new = format_date_for_speech(state.new_appointment_date).lower()
+            day_part = state.new_appointment_date.split("-")[-1].lstrip("0")
+            if spoken_new not in text.lower() and not (day_part and re.search(rf"(?<!\d){re.escape(day_part)}(?!\d)", text)):
+                return state.fallback_reply, "confirm_reschedule_missing_new_date"
+    elif code == "CONFIRM_CANCEL":
+        if _FALSE_PROGRESS_CLAIM_RE.search(text) or not re.search(r"cancel|கேன்சல்|ரத்து", text, re.IGNORECASE):
+            return state.fallback_reply, "missed_confirm_cancel"
+    elif code == "APPOINTMENT_NOT_FOUND":
+        if not re.search(r"இல்ல|not\s*found|இல்லை|கிடைக்கல|புது|book|புக்", text, re.IGNORECASE):
+            return state.fallback_reply, "missed_not_found_offer_booking"
+    elif code in ("INVALID_DATE_PAST", "INVALID_DATE_TOO_FAR"):
+        if _FALSE_PROGRESS_CLAIM_RE.search(text) or not re.search(r"சாரி|மன்னி|முடியாது|ரெண்டு\s*நாள்|முடிஞ்சு|தேதி|டேட்", text, re.IGNORECASE):
+            return state.fallback_reply, "missed_invalid_date_explanation"
     elif code.startswith("UNCLEAR_"):
         if re.match(r"^(?:சரிங்க|ஓகேங்க)\b", text):
             return state.fallback_reply, "accepted_unclear_input"
-        if not re.search(r"sorry|மன்னி|clear|தெளிவா|மெதுவா|இன்னொரு", text, re.IGNORECASE):
+        if not re.search(r"sorry|சாரி|மன்னி|clear|கிளியரா|தெளிவா|மெதுவா|இன்னொரு", text, re.IGNORECASE):
             return state.fallback_reply, "unclear_missing_reask"
     elif code == "CLARIFY_CONFIRMATION":
         if state.phone_number and state.phone_number in re.sub(r"[\s\-]", "", text):

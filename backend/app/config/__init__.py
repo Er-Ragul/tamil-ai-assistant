@@ -1,6 +1,6 @@
 """Configuration package for Tamil Voice AI."""
 
 from .prompt_loader import PromptManager, get_prompt_manager
-from .settings import Settings, get_settings
+from .settings import Settings, get_settings, reload_env_settings
 
-__all__ = ["Settings", "get_settings", "PromptManager", "get_prompt_manager"]
+__all__ = ["Settings", "get_settings", "reload_env_settings", "PromptManager", "get_prompt_manager"]

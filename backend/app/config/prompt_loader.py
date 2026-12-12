@@ -70,8 +70,8 @@ class PromptManager:
         cleaned = (content or "").strip()
         if not cleaned:
             raise ValueError("System prompt cannot be empty.")
-        if len(cleaned) > 12000:
-            raise ValueError("System prompt exceeds maximum length of 12,000 characters.")
+        if len(cleaned) > 32000:
+            raise ValueError("System prompt exceeds maximum length of 32,000 characters.")
 
         with self._lock:
             path = self.prompt_path

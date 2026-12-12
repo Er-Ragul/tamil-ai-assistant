@@ -37,7 +37,7 @@ import onnxruntime as ort
 from scipy.signal import lfilter
 
 from app.audio.processing import encode_wav_bytes
-from app.config import Settings, get_settings
+from app.config import Settings, get_settings, reload_env_settings
 from app.models.manager import ModelManager, get_model_manager
 from app.models.registry import ModelStatus
 from app.services.tamil_normalizer import (
@@ -72,6 +72,29 @@ _EN_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "e
 
 # Common English-word + Tamil-suffix hyphen joins (e.g. "Hospital-ல", "correct-ஆ", "thanks-ங்க")
 _TANGLISH_HYPHEN_RE = re.compile(r"([A-Za-z]+)-([\u0B80-\u0BFF]+)")
+
+# Tamil-script Tanglish loanwords with denser consonant clusters that benefit from slightly slower VITS pacing
+_TANGLISH_LOANWORD_RE = re.compile(
+    r"அப்பாயிண்ட்மென்ட்|ரீஷெட்யூல்|கேன்சலேஷன்|கேன்சல்|ரெஜிஸ்டர்ட்|ஸ்பெஷாலிட்டி|"
+    r"ஹாஸ்பிடல்|கன்ஃபார்ம்|கன்பார்ம்|அவைலபிள|டீடெயில்ஸ்|எமர்ஜென்சி|கன்சல்ட்|"
+    r"ரீஸ்டோர்|ரிவோக்|பேஷன்ட்|புக்கிங்|ஆம்புலன்|சஜெஸ்ட்|அப்டேட்|ரெக்வெஸ்ட்|"
+    r"பிராசஸ்|கனெக்ட்|வெயிட்|கரெக்ட்|கிளியரா|ஆக்டிவ்|காண்டாக்ட்|இஷ்யூ|"
+    r"டாக்டர்|டேட்|போன்|நம்பர்|ஹெல்ப்|சர்வர்|வாய்ஸ்|லைன்ல|தாங்க்ஸ்|சாரி"
+)
+_LONG_TANGLISH_RE = re.compile(
+    r"அப்பாயிண்ட்மென்ட்|ரீஷெட்யூல்|கேன்சலேஷன்|ரெஜிஸ்டர்ட்|ஸ்பெஷாலிட்டி|ஹாஸ்பிடல்|எமர்ஜென்சி|அவைலபிள|டீடெயில்ஸ்|காண்டாக்ட்"
+)
+
+
+def _effective_clause_length_scale(clause_text: str, base_ls: float, lang: str) -> float:
+    """Apply a gentle pacing cushion on Tanglish-dense Tamil clauses for crisp consonant articulation."""
+    if lang != "ta":
+        return max(0.55, min(1.8, base_ls))
+    hits = _TANGLISH_LOANWORD_RE.findall(clause_text)
+    if not hits:
+        return max(0.55, min(1.8, base_ls))
+    bonus = 0.06 if (len(hits) >= 2 or _LONG_TANGLISH_RE.search(clause_text)) else 0.03
+    return max(0.55, min(1.8, base_ls + bonus))
 
 
 def _en_int_to_words(n: int) -> str:
@@ -361,10 +384,25 @@ class NinadaTTSService:
         s = expand_numbers_for_tamil_tts(s, phone_lang=phone_lang)
         # Convert phone-group '|' markers into natural Ninada VITS comma pauses (zero syllable clipping!)
         s = re.sub(r"\s*\|\s*", ", ", s)
-        # 2. Smoothly join Tanglish hyphenated suffixes like "Hospital-ல" -> "Hospital ல", "correct-ஆ" -> "correct ஆ"
-        s = _TANGLISH_HYPHEN_RE.sub(r"\1 \2", s)
-        # 3. Transliterate embedded English loanwords into natural phonetic Tamil for seamless single-voice flow
-        s = re.sub(r"[A-Za-z]+(?:-[A-Za-z]+)*", _replace_latin_match, s)
+        # 2 & 3. Transliterate each embedded English word into natural phonetic Tamil and place a
+        # brief comma pause (', ') right after every English word (keeping attached Tanglish suffixes
+        # like 'Hospital-ல', 'date-க்கு', 'correct-ஆ' smoothly joined before the pause) so Ninada
+        # pauses slightly and pronounces inline English words clearly.
+        def _replace_english_with_pause(match: re.Match[str]) -> str:
+            en_part = match.group(1)
+            ta_suffix = match.group(2)
+            ta_word = _replace_latin_match(re.match(r".*", en_part))  # type: ignore[arg-type]
+            if not ta_word:
+                return f" {ta_suffix}, " if ta_suffix else ""
+            if ta_suffix:
+                return f"{ta_word} {ta_suffix}, "
+            return f"{ta_word}, "
+
+        s = re.sub(
+            r"([A-Za-z]+(?:['’][A-Za-z]+)?(?:-[A-Za-z]+)*)(?:-([\u0B80-\u0BFF]+))?",
+            _replace_english_with_pause,
+            s,
+        )
         # 4. Ninada Tamil character normalization (preserve natural commas for breath phrasing; strip stray symbols)
         s = s.replace("\u0bd0", "ஓம்").replace("\u0bb6", "ஸ")
         s = re.sub(r"[?!।…]+", " ", s)
@@ -401,7 +439,7 @@ class NinadaTTSService:
             for p in parts:
                 norm = self.normalize_clause(p, lang="en", phone_lang=phone_lang)
                 if norm:
-                    out_en.append((norm, 0.11, "en"))
+                    out_en.append((norm, 0.16, "en"))
             return out_en
 
         # Expand initials & numbers BEFORE splitting on '.' so initials ('V. பானு', 'S. K. Rahul')
@@ -419,13 +457,13 @@ class NinadaTTSService:
             i += 2
             if not seg:
                 continue
-            pause_s = 0.09 if delim else 0.0
+            pause_s = 0.18 if delim else 0.0
             if len(seg) <= max_clause_chars:
                 raw_segments.append((seg, pause_s))
             else:
                 sub_clauses = split_into_prosody_clauses(seg, max_chars=max_clause_chars)
                 for j, (sub, sub_pause) in enumerate(sub_clauses):
-                    p = pause_s if j == len(sub_clauses) - 1 else min(sub_pause, 0.08)
+                    p = pause_s if j == len(sub_clauses) - 1 else min(sub_pause, 0.12)
                     raw_segments.append((sub, p))
 
         normalized: List[Tuple[str, float, str]] = []
@@ -466,11 +504,11 @@ class NinadaTTSService:
         wav: np.ndarray,
         sample_rate: int,
         *,
-        max_pause_s: float = 0.16,
-        keep_pause_s: float = 0.12,
+        max_pause_s: float = 0.24,
+        keep_pause_s: float = 0.16,
         rms_thresh: float = 0.008,
     ) -> np.ndarray:
-        """Shorten overly long internal dead-air pauses (>160ms) into crisp ~120ms human breaths."""
+        """Shorten overly long internal dead-air pauses (>240ms) into calm ~160ms human breaths."""
         win = max(1, int(sample_rate * 0.015))
         n_frames = wav.size // win
         if n_frames < 8:
@@ -568,10 +606,11 @@ class NinadaTTSService:
         speaker_id: Optional[int],
         emotion_id: Optional[int],
     ) -> Tuple[str, str, int, int]:
-        sid_val = self.settings.tts_speaker_id if speaker_id is None else int(speaker_id)
+        live = reload_env_settings()
+        sid_val = live.tts_speaker_id if speaker_id is None else int(speaker_id)
         voice = "male" if sid_val == 1 else "female"
-        emo_val = self.settings.tts_emotion_id if emotion_id is None else int(emotion_id)
-        # 0 = Fast Mobile iSTFTNet (default real-time); 1 = Studio HiFi-GAN v1
+        emo_val = live.tts_emotion_id if emotion_id is None else int(emotion_id)
+        # 0 = Fast Mobile iSTFTNet; 1 = Studio HiFi-GAN v1 (default)
         tier = "studio" if (emo_val == 1 and not self.settings.low_memory_mode) else "mobile"
         return voice, tier, sid_val, emo_val
 
@@ -587,9 +626,11 @@ class NinadaTTSService:
         sess = self._get_session(lang, voice, tier)
         input_ids = self._encode_ninada_ids(cleaned_clause, lang)
         # Official Ninada v5.1.2 scales: [length_scale, noise_scale, noise_scale_duration]
-        noise = 0.56 if lang == "en" else 0.40
+        # Slightly lower Tamil noise_scale (0.35) + Tanglish-adaptive pacing gives crisp, unhurried articulation.
+        eff_ls = _effective_clause_length_scale(cleaned_clause, float(length_scale), lang)
+        noise = 0.56 if lang == "en" else 0.35
         noise_dp = 0.616 if lang == "en" else 0.0
-        scales = np.array([float(length_scale), noise, noise_dp], dtype=np.float32)
+        scales = np.array([eff_ls, noise, noise_dp], dtype=np.float32)
         wav_out = sess.run(None, {"input_ids": input_ids, "scales": scales})[0]
         return np.asarray(wav_out, dtype=np.float32).reshape(-1)
 
@@ -615,7 +656,8 @@ class NinadaTTSService:
         if not text or not text.strip():
             raise TTSServiceError("Cannot synthesize empty text.")
 
-        ls = float(length_scale) if length_scale is not None else float(self.settings.tts_length_scale)
+        live = reload_env_settings()
+        ls = float(length_scale) if length_scale is not None else float(live.tts_length_scale)
         ls = max(0.55, min(1.8, ls))
         voice, tier, _, _ = self._resolve_voice_and_tier(speaker_id, emotion_id)
 
@@ -623,7 +665,7 @@ class NinadaTTSService:
             if not self.is_loaded:
                 self.load(download_if_missing=True)
 
-            clauses = self.split_into_tts_clauses(text.strip(), max_clause_chars=180, phone_lang=phone_lang)
+            clauses = self.split_into_tts_clauses(text.strip(), max_clause_chars=125, phone_lang=phone_lang)
             if not clauses:
                 raise TTSServiceError("Input text contains no synthesizable characters after normalization.")
 
@@ -678,7 +720,8 @@ class NinadaTTSService:
             raise TTSServiceError("Cannot synthesize empty text.")
 
         should_unload = self.settings.low_memory_mode if unload_after is None else unload_after
-        ls = float(length_scale) if length_scale is not None else float(self.settings.tts_length_scale)
+        live = reload_env_settings()
+        ls = float(length_scale) if length_scale is not None else float(live.tts_length_scale)
         ls = max(0.55, min(1.8, ls))
         voice, tier, _, _ = self._resolve_voice_and_tier(speaker_id, emotion_id)
 
@@ -688,7 +731,7 @@ class NinadaTTSService:
 
             stripped_input = text.strip()
             normalized_clauses = self.split_into_tts_clauses(
-                stripped_input, max_clause_chars=180, phone_lang=phone_lang
+                stripped_input, max_clause_chars=125, phone_lang=phone_lang
             )
             if not normalized_clauses:
                 raise TTSServiceError(

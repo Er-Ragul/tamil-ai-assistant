@@ -16,6 +16,7 @@ import asyncio
 import base64
 import json
 import logging
+import random
 import re
 import struct
 import time
@@ -53,14 +54,15 @@ def _local_first_get_host_addresses(use_ipv4: bool, use_ipv6: bool) -> List[str]
 _aioice_ice.get_host_addresses = _local_first_get_host_addresses
 
 from app.audio.processing import AudioValidationError, encode_wav_bytes, validate_and_prepare_pcm16k
-from app.config import Settings, get_settings
+from app.config import Settings, get_settings, reload_env_settings
 from app.services.conversation_logger import log_conversation_event
 from app.services.conversation_memory import (
     AppointmentMemoryState,
     build_hospital_memory_state,
+    parse_state_templates,
     validate_reply_against_state,
 )
-from app.services.llm_service import LLMServiceError, get_llm_service
+from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm_service
 from app.services.pipeline_queue import get_inference_queue
 from app.services.session_store import get_session_store
 from app.services.stt_service import STTServiceError, assess_speech_clarity, get_stt_service
@@ -592,6 +594,20 @@ class WebRTCPeerSession:
                 self._active_task = asyncio.create_task(self._run_turn(combined_msg, self._active_cancel))
             return
 
+        if msg_type == "start_greeting":
+            await self.cancel_active_turn()
+            self._active_cancel = asyncio.Event()
+            self._active_task = asyncio.create_task(self._run_greeting_turn(msg, self._active_cancel))
+            return
+
+        if msg_type == "user_silence_timeout":
+            # Only nudge the caller if no active turn is currently processing/speaking
+            if self._active_task is not None and not self._active_task.done():
+                return
+            self._active_cancel = asyncio.Event()
+            self._active_task = asyncio.create_task(self._run_silence_prompt_turn(msg, self._active_cancel))
+            return
+
         if msg_type in ("speech_end", "audio_utterance", "text_message"):
             await self.cancel_active_turn()
             self._active_cancel = asyncio.Event()
@@ -604,8 +620,310 @@ class WebRTCPeerSession:
             "message": f"Unsupported WebRTC DataChannel message type: {msg_type}",
         })
 
+    async def _run_greeting_turn(self, msg: Dict[str, Any], cancel_event: asyncio.Event) -> None:
+        """Proactively greet the caller as soon as the microphone is turned on (phone-call style)."""
+        settings = reload_env_settings()
+        llm = get_llm_service()
+        tts = get_tts_service()
+        queue = get_inference_queue()
+        session_store = get_session_store()
+
+        turn_id = str(msg.get("turn_id") or f"greet-{int(time.time() * 1000)}")
+        req_settings: Dict[str, Any] = msg.get("settings") or {}
+        # Always obey live .env values for TTS voice, quality tier, and speed
+        speaker_id = settings.tts_speaker_id
+        emotion_id = settings.tts_emotion_id
+        length_scale = settings.tts_length_scale
+        voice_playback = bool(req_settings.get("voice_playback", True))
+
+        t0 = time.perf_counter()
+        try:
+            prompt_text = llm.prompt_manager.get_system_prompt()
+            templates = parse_state_templates(prompt_text)
+            greeting_pool = templates.get("Greeting") or [
+                "வணக்கம்! ராகுல் மல்டி ஸ்பெஷாலிட்டி ஹாஸ்பிடல். உங்களுக்கு அப்பாயிண்ட்மென்ட் புக் பண்ணணுமா?"
+            ]
+            greeting_text = random.choice(greeting_pool)
+
+            # Reset durable session store for a brand-new call & record hospital_introduced=True
+            session_store.load_session(self.peer_id, reset=True)
+            session_store.save_assistant_turn(
+                self.peer_id,
+                assistant_text=greeting_text,
+                action_code="BARE_GREETING",
+                hospital_introduced=True,
+                state_name="Greeting",
+            )
+
+            self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
+            self.send_event({
+                "type": "llm_done",
+                "turn_id": turn_id,
+                "text": greeting_text,
+                "is_greeting": True,
+                "metrics": {"transport": "webrtc"},
+            })
+
+            tts_chunks_sent = 0
+            used_binary_dc = False
+            replay_url: Optional[str] = None
+            tts_gen_ms = 0.0
+
+            if voice_playback and not cancel_event.is_set():
+                replay_waveforms: List[np.ndarray] = []
+                replay_sr = settings.tts_sample_rate
+                async with queue.acquire("tts"):
+                    if cancel_event.is_set():
+                        return
+                    slices = await asyncio.to_thread(
+                        lambda: list(
+                            tts.synthesize_waveform_stream(
+                                greeting_text,
+                                speaker_id=speaker_id,
+                                emotion_id=emotion_id,
+                                length_scale=length_scale,
+                                phone_lang=self.phone_digit_style,
+                            )
+                        )
+                    )
+                for wav, sr, gen_ms in slices:
+                    if cancel_event.is_set():
+                        return
+                    dur_s = float(wav.size) / float(sr) if sr > 0 else 0.0
+                    replay_waveforms.append(wav)
+                    replay_sr = sr
+                    tts_gen_ms += gen_ms
+                    sent_dc = self.send_audio_pcm_chunk(tts_chunks_sent, wav, sample_rate=sr)
+                    if sent_dc:
+                        used_binary_dc = True
+                    else:
+                        self.assistant_audio.push_waveform(turn_id, wav, sample_rate=sr)
+                    self.send_event({
+                        "type": "tts_stream_chunk",
+                        "turn_id": turn_id,
+                        "seq": tts_chunks_sent,
+                        "sample_rate": sr,
+                        "duration_s": round(dur_s, 3),
+                        "tts_generation_ms": round(gen_ms, 2),
+                        "via_binary_dc": sent_dc,
+                    })
+                    tts_chunks_sent += 1
+
+                if tts_chunks_sent > 0 and not used_binary_dc and not cancel_event.is_set():
+                    self.assistant_audio.mark_turn_end(turn_id)
+                if replay_waveforms:
+                    merged_wav = np.concatenate(replay_waveforms).astype(np.float32)
+                    self._store_replay_wav(turn_id, encode_wav_bytes(merged_wav, sample_rate=replay_sr))
+                    replay_url = f"/api/webrtc/replay/{self.peer_id}/{turn_id}"
+
+            if cancel_event.is_set():
+                return
+
+            metrics = {
+                "transport": "webrtc",
+                "tts_speaker_id": speaker_id,
+                "tts_emotion_id": emotion_id,
+                "tts_voice_speed": settings.tts_voice_speed,
+                "tts_length_scale": length_scale,
+                "tts_generation_ms": round(tts_gen_ms, 2),
+                "end_to_end_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+            log_conversation_event({
+                "event": "greeting_complete",
+                "peer_id": self.peer_id,
+                "turn_id": turn_id,
+                "assistant_text": greeting_text,
+                "metrics": metrics,
+            })
+            self.send_event({
+                "type": "turn_complete",
+                "turn_id": turn_id,
+                "is_greeting": True,
+                "end_session": False,
+                "tts_chunks_sent": tts_chunks_sent,
+                "audio_via_webrtc": tts_chunks_sent > 0,
+                "audio_via_binary_dc": used_binary_dc,
+                "replay_url": replay_url,
+                "metrics": metrics,
+            })
+        except asyncio.CancelledError:
+            self.assistant_audio.clear()
+            self.send_event({"type": "cancelled", "turn_id": turn_id})
+            raise
+        except Exception as exc:
+            logger.exception("Error during proactive greeting in peer %s", self.peer_id)
+            self.send_event({"type": "error", "turn_id": turn_id, "code": "GREETING_ERROR", "message": str(exc)})
+
+    async def _run_silence_prompt_turn(self, msg: Dict[str, Any], cancel_event: asyncio.Event) -> None:
+        """Politely check in when the caller stays silent beyond USER_RESPONSE_WAIT_SECONDS."""
+        settings = reload_env_settings()
+        llm = get_llm_service()
+        tts = get_tts_service()
+        queue = get_inference_queue()
+
+        turn_id = str(msg.get("turn_id") or f"silence-{int(time.time() * 1000)}")
+        req_settings: Dict[str, Any] = msg.get("settings") or {}
+        # Always obey live .env values for TTS voice, quality tier, and speed
+        speaker_id = settings.tts_speaker_id
+        emotion_id = settings.tts_emotion_id
+        length_scale = settings.tts_length_scale
+        voice_playback = bool(req_settings.get("voice_playback", True))
+        try:
+            silence_count = max(1, int(msg.get("silence_count", 1)))
+        except (TypeError, ValueError):
+            silence_count = 1
+        try:
+            wait_seconds = float(msg.get("wait_seconds", settings.user_response_wait_seconds))
+        except (TypeError, ValueError):
+            wait_seconds = settings.user_response_wait_seconds
+
+        t0 = time.perf_counter()
+        try:
+            prompt_text = llm.prompt_manager.get_system_prompt()
+            templates = parse_state_templates(prompt_text)
+            should_end_session = silence_count >= 3
+
+            if llm.is_hospital_booking_prompt(prompt_text):
+                if silence_count == 1:
+                    state_name = "Silence Prompt"
+                elif silence_count == 2:
+                    state_name = "Silence Followup"
+                else:
+                    state_name = "Silence Hangup"
+                pool = templates.get(state_name) or [
+                    "ஹலோ, லைன்ல இருக்கீங்களா? சொல்லுங்க, நான் கேட்டுட்டு தான் இருக்கேன்."
+                ]
+                prompt_reply = random.choice(pool)
+            else:
+                state_name = "Silence Prompt"
+                prompt_reply = "ஹலோ, லைன்ல இருக்கீங்களா? சொல்லுங்க, நான் கேட்டுட்டு தான் இருக்கேன்."
+                try:
+                    async with queue.acquire("llm"):
+                        res = await llm.chat(
+                            f"(User has been silent for {int(round(wait_seconds))} seconds. "
+                            "Politely ask in 1 short Tamil-script Tanglish sentence if they are still there and ready to respond.)",
+                            history=msg.get("history") or [],
+                            max_tokens=48,
+                        )
+                        if res.text.strip():
+                            prompt_reply = res.text.strip()
+                except Exception as llm_exc:
+                    logger.warning("Silence prompt LLM fallback for %s: %s", self.peer_id, llm_exc)
+
+            if cancel_event.is_set():
+                return
+
+            self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
+            self.send_event({
+                "type": "llm_done",
+                "turn_id": turn_id,
+                "text": prompt_reply,
+                "clarification": True,
+                "is_silence_prompt": True,
+                "silence_count": silence_count,
+                "metrics": {"transport": "webrtc", "silence_wait_s": wait_seconds},
+            })
+
+            tts_chunks_sent = 0
+            used_binary_dc = False
+            replay_url: Optional[str] = None
+            tts_gen_ms = 0.0
+
+            if voice_playback and not cancel_event.is_set():
+                replay_waveforms: List[np.ndarray] = []
+                replay_sr = settings.tts_sample_rate
+                async with queue.acquire("tts"):
+                    if cancel_event.is_set():
+                        return
+                    slices = await asyncio.to_thread(
+                        lambda: list(
+                            tts.synthesize_waveform_stream(
+                                prompt_reply,
+                                speaker_id=speaker_id,
+                                emotion_id=emotion_id,
+                                length_scale=length_scale,
+                                phone_lang=self.phone_digit_style,
+                                cancel_check=cancel_event.is_set,
+                            )
+                        )
+                    )
+                for wav, sr, gen_ms in slices:
+                    if cancel_event.is_set():
+                        return
+                    dur_s = float(wav.size) / float(sr) if sr > 0 else 0.0
+                    replay_waveforms.append(wav)
+                    replay_sr = sr
+                    tts_gen_ms += gen_ms
+                    sent_dc = self.send_audio_pcm_chunk(tts_chunks_sent, wav, sample_rate=sr)
+                    if sent_dc:
+                        used_binary_dc = True
+                    else:
+                        self.assistant_audio.push_waveform(turn_id, wav, sample_rate=sr)
+                    self.send_event({
+                        "type": "tts_stream_chunk",
+                        "turn_id": turn_id,
+                        "seq": tts_chunks_sent,
+                        "sample_rate": sr,
+                        "duration_s": round(dur_s, 3),
+                        "tts_generation_ms": round(gen_ms, 2),
+                        "via_binary_dc": sent_dc,
+                    })
+                    tts_chunks_sent += 1
+
+                if tts_chunks_sent > 0 and not used_binary_dc and not cancel_event.is_set():
+                    self.assistant_audio.mark_turn_end(turn_id)
+                if replay_waveforms:
+                    merged_wav = np.concatenate(replay_waveforms).astype(np.float32)
+                    self._store_replay_wav(turn_id, encode_wav_bytes(merged_wav, sample_rate=replay_sr))
+                    replay_url = f"/api/webrtc/replay/{self.peer_id}/{turn_id}"
+
+            if cancel_event.is_set():
+                return
+
+            metrics = {
+                "transport": "webrtc",
+                "silence_wait_s": wait_seconds,
+                "silence_count": silence_count,
+                "template_state": state_name,
+                "tts_speaker_id": speaker_id,
+                "tts_emotion_id": emotion_id,
+                "tts_voice_speed": settings.tts_voice_speed,
+                "tts_length_scale": length_scale,
+                "tts_generation_ms": round(tts_gen_ms, 2),
+                "end_to_end_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+            log_conversation_event({
+                "event": "silence_prompt_complete",
+                "peer_id": self.peer_id,
+                "turn_id": turn_id,
+                "silence_count": silence_count,
+                "wait_seconds": wait_seconds,
+                "assistant_text": prompt_reply,
+                "end_session": should_end_session,
+                "metrics": metrics,
+            })
+            self.send_event({
+                "type": "turn_complete",
+                "turn_id": turn_id,
+                "is_silence_prompt": True,
+                "silence_count": silence_count,
+                "end_session": should_end_session,
+                "tts_chunks_sent": tts_chunks_sent,
+                "audio_via_webrtc": tts_chunks_sent > 0,
+                "audio_via_binary_dc": used_binary_dc,
+                "replay_url": replay_url,
+                "metrics": metrics,
+            })
+        except asyncio.CancelledError:
+            self.assistant_audio.clear()
+            self.send_event({"type": "cancelled", "turn_id": turn_id})
+            raise
+        except Exception as exc:
+            logger.exception("Error during silence prompt in peer %s", self.peer_id)
+            self.send_event({"type": "error", "turn_id": turn_id, "code": "SILENCE_PROMPT_ERROR", "message": str(exc)})
+
     async def _run_turn(self, msg: Dict[str, Any], cancel_event: asyncio.Event) -> None:
-        settings = self.settings
+        settings = reload_env_settings()
         stt = get_stt_service()
         llm = get_llm_service()
         tts = get_tts_service()
@@ -615,22 +933,30 @@ class WebRTCPeerSession:
         history: List[Dict[str, str]] = msg.get("history") or []
         req_settings: Dict[str, Any] = msg.get("settings") or {}
         temperature = req_settings.get("temperature")
+        if temperature is None:
+            temperature = settings.llm_temperature
         max_tokens = req_settings.get("max_tokens")
+        if max_tokens is None:
+            max_tokens = settings.llm_max_tokens
         tts_mode = req_settings.get("tts_mode", "backend-onnx")
-        speaker_id = req_settings.get("speaker_id", settings.tts_speaker_id)
-        emotion_id = req_settings.get("emotion_id", settings.tts_emotion_id)
-        raw_length_scale = req_settings.get("length_scale", settings.tts_length_scale)
-        try:
-            length_scale = max(0.5, min(2.0, float(raw_length_scale)))
-        except (TypeError, ValueError):
-            length_scale = settings.tts_length_scale
+        # Always obey live .env values for TTS voice, quality tier, and speed
+        speaker_id = settings.tts_speaker_id
+        emotion_id = settings.tts_emotion_id
+        length_scale = settings.tts_length_scale
         voice_playback = bool(req_settings.get("voice_playback", True))
         low_memory = req_settings.get("low_memory_mode")
         if isinstance(low_memory, bool):
+            self.settings.low_memory_mode = low_memory
             settings.low_memory_mode = low_memory
 
         t_e2e_start = time.perf_counter()
-        metrics: Dict[str, Any] = {"transport": "webrtc"}
+        metrics: Dict[str, Any] = {
+            "transport": "webrtc",
+            "tts_speaker_id": speaker_id,
+            "tts_emotion_id": emotion_id,
+            "tts_voice_speed": settings.tts_voice_speed,
+            "tts_length_scale": length_scale,
+        }
         user_text = ""
         raw_stt_text = ""
         mem_state: Optional[AppointmentMemoryState] = None
@@ -930,57 +1256,100 @@ class WebRTCPeerSession:
 
             stream_buf = ""
             sentences_enqueued = 0
+            booking_tool_result_log: Optional[Dict[str, Any]] = None
+            booking_confirmed_ok = False
+            should_end_session = False
             try:
-                async with queue.acquire("llm"):
-                    async for ev in llm.stream_chat(
-                        user_text,
-                        history=history,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        cancel_event=cancel_event,
-                        memory_state=mem_state,
-                    ):
-                        if cancel_event.is_set():
-                            return
-                        if ev["type"] == "delta":
-                            tok = ev["token"]
-                            if overlap_llm_tts or mem_state is None:
-                                self.send_event({
-                                    "type": "llm_delta",
-                                    "turn_id": turn_id,
-                                    "token": tok,
-                                    "first_token_ms": ev["first_token_ms"],
-                                })
-                            if overlap_llm_tts:
-                                stream_buf += tok
-                                ready_sents, stream_buf = _extract_continuous_sentences(
-                                    stream_buf,
-                                    is_first=(sentences_enqueued == 0),
-                                )
-                                for sent in ready_sents:
-                                    cleaned_sent = llm.clean_streaming_chunk(sent)
-                                    if cleaned_sent:
-                                        sentence_q.put_nowait(cleaned_sent)
-                                        sentences_enqueued += 1
-                        elif ev["type"] == "done":
-                            raw_llm_text = ev["text"]
-                            reply_text = raw_llm_text
-                            metrics["llm_first_token_ms"] = ev["first_token_ms"]
-                            metrics["llm_completion_ms"] = ev["completion_ms"]
+                if mem_state is not None and mem_state.action_code in TOOL_ACTION_CODES:
+                    # Tool-calling states (Booking / Checking / Rescheduling / Cancelling):
+                    # Speak the Tamil progress message immediately while Gemma invokes the matching tool
+                    # and POSTs to the configured n8n MongoDB webhook!
+                    progress_msg = (
+                        mem_state.booking_progress_reply
+                        or "சரிங்க, ஒரு நிமிஷம் இருங்க, இப்போ உங்க ரெக்வெஸ்ட் பிராசஸ் பண்ணிட்டு இருக்கேன்."
+                    )
+                    self.send_event({
+                        "type": "booking_status",
+                        "turn_id": turn_id,
+                        "state": mem_state.state_name,
+                        "action": mem_state.action_code,
+                        "message": progress_msg,
+                    })
+                    self.send_event({
+                        "type": "llm_delta",
+                        "turn_id": turn_id,
+                        "token": progress_msg + " ",
+                        "first_token_ms": round((time.perf_counter() - t_e2e_start) * 1000.0, 1),
+                    })
+                    if stream_backend_tts:
+                        sentence_q.put_nowait(progress_msg)
+                        sentences_enqueued += 1
 
-                if cancel_event.is_set():
-                    return
-
-                if mem_state is not None:
-                    reply_text, guardrail_reason = validate_reply_against_state(reply_text, mem_state)
-                    if guardrail_reason:
-                        logger.warning(
-                            "WebRTC guardrail (%s) corrected Gemma reply for %s: %r -> %r",
-                            guardrail_reason,
-                            self.peer_id,
-                            raw_llm_text,
-                            reply_text,
+                    async with queue.acquire("llm"):
+                        booking_res, final_msg, state_updates = await llm.run_appointment_tool_action(
+                            mem_state,
+                            session_id=self.peer_id,
+                            phone_digit_style=self.phone_digit_style,
+                            history=history,
+                            user_text=user_text,
                         )
+                    if cancel_event.is_set():
+                        return
+
+                    booking_tool_result_log = booking_res.to_log_dict()
+                    metrics["booking_api_ms"] = round(booking_res.duration_ms, 2)
+                    metrics["booking_api_status"] = booking_res.status
+                    metrics["booking_api_action"] = booking_res.action
+                    self.send_event({
+                        "type": "booking_tool_result",
+                        "turn_id": turn_id,
+                        "result": booking_tool_result_log,
+                    })
+
+                    next_action_code = str(state_updates.pop("action_code_next", mem_state.action_code))
+                    next_state_name = str(state_updates.get("state_name") or mem_state.state_name)
+                    mem_state.state_name = next_state_name
+                    booking_confirmed_ok = bool(state_updates.get("confirmed", False))
+                    if bool(state_updates.get("action_completed", False)):
+                        should_end_session = True
+
+                    reply_text = f"{progress_msg} {final_msg}".strip()
+                    session_store.save_assistant_turn(
+                        self.peer_id,
+                        assistant_text=reply_text,
+                        action_code=next_action_code,
+                        hospital_introduced=True,
+                        verified=bool(state_updates.get("verified", mem_state.already_verified)),
+                        confirmed=bool(state_updates.get("confirmed", False)),
+                        state_name=next_state_name,
+                        booking_api_result=booking_tool_result_log,
+                        booking_updates=state_updates,
+                    )
+
+                    self.send_event({
+                        "type": "llm_done",
+                        "turn_id": turn_id,
+                        "text": reply_text,
+                        "metrics": metrics,
+                    })
+
+                    if stream_backend_tts:
+                        if final_msg:
+                            sentence_q.put_nowait(final_msg)
+                            sentences_enqueued += 1
+                        sentence_q.put_nowait(None)
+                        if tts_worker_task is not None:
+                            await tts_worker_task
+                            tts_worker_task = None
+                elif mem_state is not None and mem_state.fallback_reply:
+                    # Direct state-machine template dispatch from prompts/system_prompt.txt
+                    # Guarantees 100% natural Tamil-script Tanglish pronunciation with zero LLM drift/latency.
+                    t_tmpl_ms = round((time.perf_counter() - t_e2e_start) * 1000.0, 1)
+                    reply_text = mem_state.fallback_reply.strip()
+                    metrics["llm_first_token_ms"] = 0.0
+                    metrics["llm_completion_ms"] = 0.0
+                    metrics["template_state"] = mem_state.state_name
+
                     session_store.save_assistant_turn(
                         self.peer_id,
                         assistant_text=reply_text,
@@ -991,31 +1360,116 @@ class WebRTCPeerSession:
                         ),
                         verified=(mem_state.already_verified or mem_state.action_code == "VERIFY"),
                         confirmed=(mem_state.already_confirmed or mem_state.action_code == "CONFIRM"),
+                        state_name=mem_state.state_name,
                     )
 
-                self.send_event({
-                    "type": "llm_done",
-                    "turn_id": turn_id,
-                    "text": reply_text,
-                    "metrics": metrics,
-                })
+                    self.send_event({
+                        "type": "llm_delta",
+                        "turn_id": turn_id,
+                        "token": reply_text,
+                        "first_token_ms": t_tmpl_ms,
+                    })
+                    self.send_event({
+                        "type": "llm_done",
+                        "turn_id": turn_id,
+                        "text": reply_text,
+                        "metrics": metrics,
+                    })
 
-                if stream_backend_tts:
-                    if overlap_llm_tts:
-                        leftover = llm.clean_streaming_chunk(stream_buf)
-                        if leftover:
-                            sentence_q.put_nowait(leftover)
-                            sentences_enqueued += 1
-                        elif sentences_enqueued == 0 and reply_text:
-                            sentence_q.put_nowait(reply_text)
-                            sentences_enqueued += 1
-                    elif reply_text:
+                    if stream_backend_tts:
                         sentence_q.put_nowait(reply_text)
                         sentences_enqueued += 1
-                    sentence_q.put_nowait(None)
-                    if tts_worker_task is not None:
-                        await tts_worker_task
-                        tts_worker_task = None
+                        sentence_q.put_nowait(None)
+                        if tts_worker_task is not None:
+                            await tts_worker_task
+                            tts_worker_task = None
+                else:
+                    async with queue.acquire("llm"):
+                        async for ev in llm.stream_chat(
+                            user_text,
+                            history=history,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            cancel_event=cancel_event,
+                            memory_state=mem_state,
+                        ):
+                            if cancel_event.is_set():
+                                return
+                            if ev["type"] == "delta":
+                                tok = ev["token"]
+                                if overlap_llm_tts or mem_state is None:
+                                    self.send_event({
+                                        "type": "llm_delta",
+                                        "turn_id": turn_id,
+                                        "token": tok,
+                                        "first_token_ms": ev["first_token_ms"],
+                                    })
+                                if overlap_llm_tts:
+                                    stream_buf += tok
+                                    ready_sents, stream_buf = _extract_continuous_sentences(
+                                        stream_buf,
+                                        is_first=(sentences_enqueued == 0),
+                                    )
+                                    for sent in ready_sents:
+                                        cleaned_sent = llm.clean_streaming_chunk(sent)
+                                        if cleaned_sent:
+                                            sentence_q.put_nowait(cleaned_sent)
+                                            sentences_enqueued += 1
+                            elif ev["type"] == "done":
+                                raw_llm_text = ev["text"]
+                                reply_text = raw_llm_text
+                                metrics["llm_first_token_ms"] = ev["first_token_ms"]
+                                metrics["llm_completion_ms"] = ev["completion_ms"]
+
+                    if cancel_event.is_set():
+                        return
+
+                    if mem_state is not None:
+                        reply_text, guardrail_reason = validate_reply_against_state(reply_text, mem_state)
+                        if guardrail_reason:
+                            logger.warning(
+                                "WebRTC guardrail (%s) corrected Gemma reply for %s: %r -> %r",
+                                guardrail_reason,
+                                self.peer_id,
+                                raw_llm_text,
+                                reply_text,
+                            )
+                        session_store.save_assistant_turn(
+                            self.peer_id,
+                            assistant_text=reply_text,
+                            action_code=mem_state.action_code,
+                            hospital_introduced=(
+                                mem_state.hospital_introduced
+                                or mem_state.action_code in ("BARE_GREETING", "DIRECT_GREETING")
+                            ),
+                            verified=(mem_state.already_verified or mem_state.action_code == "VERIFY"),
+                            confirmed=(mem_state.already_confirmed or mem_state.action_code == "CONFIRM"),
+                            state_name=mem_state.state_name,
+                        )
+
+                    self.send_event({
+                        "type": "llm_done",
+                        "turn_id": turn_id,
+                        "text": reply_text,
+                        "metrics": metrics,
+                    })
+
+                    if stream_backend_tts:
+                        if overlap_llm_tts:
+                            leftover = llm.clean_streaming_chunk(stream_buf)
+                            if leftover:
+                                sentence_q.put_nowait(leftover)
+                                sentences_enqueued += 1
+                            elif sentences_enqueued == 0 and reply_text:
+                                sentence_q.put_nowait(reply_text)
+                                sentences_enqueued += 1
+                        elif reply_text:
+                            sentence_q.put_nowait(reply_text)
+                            sentences_enqueued += 1
+                        sentence_q.put_nowait(None)
+                        if tts_worker_task is not None:
+                            await tts_worker_task
+                            tts_worker_task = None
             finally:
                 if tts_worker_task is not None and not tts_worker_task.done():
                     sentence_q.put_nowait(None)
@@ -1043,6 +1497,8 @@ class WebRTCPeerSession:
                 if first_audio_offset_ms is not None:
                     metrics["time_to_first_audio_ms"] = first_audio_offset_ms
                 mem = mem_state if mem_state is not None else build_hospital_memory_state(history, user_text)
+                if mem.action_code == "GOODBYE":
+                    should_end_session = True
                 log_payload: Dict[str, Any] = {
                     "event": "turn_complete",
                     "peer_id": self.peer_id,
@@ -1062,14 +1518,17 @@ class WebRTCPeerSession:
                         "name": mem.patient_name,
                         "age": mem.patient_age,
                         "reason": mem.consultation_reason,
+                        "appointment_date": mem.appointment_date,
                         "phone": mem.phone_number,
                         "verified": mem.already_verified or mem.action_code == "VERIFY",
-                        "confirmed": mem.already_confirmed or mem.action_code == "CONFIRM",
+                        "confirmed": mem.already_confirmed or booking_confirmed_ok,
                         "next_action": mem.next_action,
                     },
                     "tts_slices": tts_slice_log,
                     "metrics": metrics,
                 }
+                if booking_tool_result_log is not None:
+                    log_payload["booking_tool_result"] = booking_tool_result_log
                 if raw_stt_text and raw_stt_text != user_text:
                     log_payload["raw_stt_text"] = raw_stt_text
                 if guardrail_reason:
@@ -1079,6 +1538,7 @@ class WebRTCPeerSession:
                 self.send_event({
                     "type": "turn_complete",
                     "turn_id": turn_id,
+                    "end_session": should_end_session,
                     "tts_chunks_sent": tts_chunks_sent,
                     "audio_via_webrtc": tts_chunks_sent > 0,
                     "audio_via_binary_dc": used_binary_audio_dc,
@@ -1115,9 +1575,12 @@ class WebRTCPeerSession:
 
                 metrics["tts_generation_ms"] = gen_ms
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
+                if mem_state is not None and mem_state.action_code == "GOODBYE":
+                    should_end_session = True
                 self.send_event({
                     "type": "turn_complete",
                     "turn_id": turn_id,
+                    "end_session": should_end_session,
                     "tts_chunks_sent": 1,
                     "audio_via_webrtc": True,
                     "audio_via_binary_dc": sent_dc,
@@ -1125,10 +1588,13 @@ class WebRTCPeerSession:
                     "metrics": metrics,
                 })
             else:
+                if mem_state is not None and mem_state.action_code == "GOODBYE":
+                    should_end_session = True
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
                 self.send_event({
                     "type": "turn_complete",
                     "turn_id": turn_id,
+                    "end_session": should_end_session,
                     "audio_via_webrtc": False,
                     "metrics": metrics,
                 })

@@ -35,6 +35,7 @@ def _sanitize_session_id(session_id: str) -> str:
 
 def _default_booking_dict() -> Dict[str, Any]:
     return {
+        "intent": "book",
         "booking_for": "self",
         "booking_for_known": False,
         "is_third_party": False,
@@ -42,11 +43,18 @@ def _default_booking_dict() -> Dict[str, Any]:
         "patient_name": None,
         "patient_age": None,
         "health_issue": None,
+        "appointment_date": None,
+        "new_appointment_date": None,
         "phone_number": None,
         "phone_digit_style": "ta",
+        "lookup_status": None,
+        "matched_appointment": None,
         "hospital_introduced": False,
         "verified": False,
         "confirmed": False,
+        "action_completed": False,
+        "booking_api_status": None,
+        "booking_api_response": None,
     }
 
 
@@ -172,6 +180,9 @@ class SessionBookingStore:
         hospital_introduced: bool = False,
         verified: bool = False,
         confirmed: bool = False,
+        state_name: Optional[str] = None,
+        booking_api_result: Optional[Dict[str, Any]] = None,
+        booking_updates: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Record the assistant's delivered reply and state milestones into the session JSON."""
         with self._lock:
@@ -180,6 +191,8 @@ class SessionBookingStore:
                 record = self._new_record(session_id)
 
             booking = record["booking"]
+            if booking_updates:
+                booking.update(booking_updates)
             if hospital_introduced:
                 booking["hospital_introduced"] = True
             if verified:
@@ -187,6 +200,12 @@ class SessionBookingStore:
             if confirmed:
                 booking["confirmed"] = True
                 booking["verified"] = True
+            if state_name:
+                booking["state_name"] = state_name
+            if booking_api_result is not None:
+                booking["booking_api_status"] = booking_api_result.get("status")
+                booking["booking_api_response"] = booking_api_result.get("response_data")
+                record["booking_api_call"] = booking_api_result
 
             record["last_action_code"] = action_code
             record["last_assistant_text"] = assistant_text

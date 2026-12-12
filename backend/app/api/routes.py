@@ -13,10 +13,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.audio.processing import AudioValidationError, validate_and_prepare_pcm16k
-from app.config import get_prompt_manager, get_settings
+from app.config import Settings, get_prompt_manager, get_settings, reload_env_settings
 from app.models.manager import get_model_manager
 from app.models.registry import MODEL_SPECS
-from app.services.llm_service import LLMServiceError, get_llm_service
+from app.services.conversation_memory import build_hospital_memory_state
+from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm_service
 from app.services.pipeline_queue import get_inference_queue
 from app.services.stt_service import STTServiceError, get_stt_service
 from app.services.tts_service import TTSServiceError, get_tts_service
@@ -50,7 +51,7 @@ class LowMemoryRequest(BaseModel):
 
 
 class PromptUpdateRequest(BaseModel):
-    content: str = Field(..., min_length=5, max_length=12000)
+    content: str = Field(..., min_length=5, max_length=32000)
 
 
 @router.get("/prompt")
@@ -79,6 +80,21 @@ async def apply_prompt_preset(preset_id: str) -> Dict[str, Any]:
 @router.get("/health")
 async def health_check() -> Dict[str, Any]:
     settings = get_settings()
+    try:
+        fresh = reload_env_settings()
+        ai_title = fresh.ai_title.strip() or settings.ai_title
+        user_response_wait_seconds = fresh.user_response_wait_seconds
+        tts_speaker_id = fresh.tts_speaker_id
+        tts_emotion_id = fresh.tts_emotion_id
+        tts_voice_speed = fresh.tts_voice_speed
+        tts_length_scale = fresh.tts_length_scale
+    except Exception:
+        ai_title = settings.ai_title
+        user_response_wait_seconds = settings.user_response_wait_seconds
+        tts_speaker_id = settings.tts_speaker_id
+        tts_emotion_id = settings.tts_emotion_id
+        tts_voice_speed = settings.tts_voice_speed
+        tts_length_scale = settings.tts_length_scale
     manager = get_model_manager()
     llm = get_llm_service()
     queue = get_inference_queue()
@@ -87,6 +103,12 @@ async def health_check() -> Dict[str, Any]:
     return {
         "status": "ok",
         "app": "Tamil Voice AI",
+        "ai_title": ai_title,
+        "user_response_wait_seconds": user_response_wait_seconds,
+        "tts_speaker_id": tts_speaker_id,
+        "tts_emotion_id": tts_emotion_id,
+        "tts_voice_speed": tts_voice_speed,
+        "tts_length_scale": tts_length_scale,
         "local_only": True,
         "low_memory_mode": settings.low_memory_mode,
         "pipeline_stage": queue.active_stage,
@@ -253,6 +275,11 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
     llm = get_llm_service()
     queue = get_inference_queue()
     history = [item.model_dump() for item in body.history]
+    mem_state = build_hospital_memory_state(
+        history,
+        body.message,
+        system_prompt_text=llm.prompt_manager.get_system_prompt(),
+    )
 
     if body.stream:
         cancel_event = asyncio.Event()
@@ -260,6 +287,22 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
         async def event_stream():
             async with queue.acquire("llm"):
                 try:
+                    if mem_state.action_code in TOOL_ACTION_CODES:
+                        progress_msg = mem_state.booking_progress_reply or (
+                            "சரிங்க, ஒரு நிமிஷம் இருங்க — இப்போ உங்க request process பண்ணிட்டு இருக்கேன்."
+                        )
+                        yield f"data: {json.dumps({'type': 'booking_status', 'state': mem_state.state_name, 'action': mem_state.action_code, 'text': progress_msg}, ensure_ascii=False)}\n\n"
+                        booking_res, final_text, _updates = await llm.run_appointment_tool_action(
+                            mem_state,
+                            history=history,
+                            user_text=body.message,
+                        )
+                        yield f"data: {json.dumps({'type': 'booking_tool_result', 'result': booking_res.to_log_dict()}, ensure_ascii=False)}\n\n"
+                        full_reply = f"{progress_msg} {final_text}".strip()
+                        yield f"data: {json.dumps({'type': 'delta', 'text': full_reply}, ensure_ascii=False)}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'text': full_reply, 'booking_tool': booking_res.to_log_dict()}, ensure_ascii=False)}\n\n"
+                        return
+
                     async for ev in llm.stream_chat(
                         body.message,
                         history=history,
@@ -277,6 +320,28 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
         return StreamingResponse(event_stream(), media_type="text/event-stream")
 
     t0 = time.perf_counter()
+    if mem_state.action_code in TOOL_ACTION_CODES:
+        async with queue.acquire("llm"):
+            booking_res, final_text, _updates = await llm.run_appointment_tool_action(
+                mem_state,
+                history=history,
+                user_text=body.message,
+            )
+        progress_msg = mem_state.booking_progress_reply or (
+            "சரிங்க, ஒரு நிமிஷம் இருங்க — இப்போ உங்க request process பண்ணிட்டு இருக்கேன்."
+        )
+        return {
+            "reply": f"{progress_msg} {final_text}".strip(),
+            "booking_progress_reply": progress_msg,
+            "confirmation_reply": final_text,
+            "booking_tool": booking_res.to_log_dict(),
+            "model": get_settings().llama_cpp_model,
+            "metrics": {
+                "booking_api_ms": booking_res.duration_ms,
+                "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            },
+        }
+
     async with queue.acquire("llm"):
         try:
             res = await llm.generate(

@@ -150,16 +150,18 @@ def create_app() -> FastAPI:
         if ort_dir.is_dir():
             app.mount("/ort", StaticFiles(directory=str(ort_dir)), name="ort_wasm_assets")
 
+        no_cache_headers = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+
         @app.get("/", include_in_schema=False)
         async def serve_spa_root() -> FileResponse:
-            return FileResponse(frontend_dist / "index.html")
+            return FileResponse(frontend_dist / "index.html", headers=no_cache_headers)
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def serve_spa_fallback(full_path: str) -> FileResponse:
             candidate = (frontend_dist / full_path).resolve()
             if candidate.is_file() and str(candidate).startswith(str(frontend_dist.resolve())):
                 return FileResponse(candidate)
-            return FileResponse(frontend_dist / "index.html")
+            return FileResponse(frontend_dist / "index.html", headers=no_cache_headers)
 
     return app
 

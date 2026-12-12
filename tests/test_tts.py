@@ -179,3 +179,50 @@ def test_tts_pronounces_all_numeric_formats_including_tamil_attached_and_spaced_
     assert "முப்பத்தி ஐந்து" in n3
     assert "." not in n3
     assert not any(ch.isdigit() for ch in n3)
+
+
+def test_tts_adds_comma_pause_after_every_embedded_english_word() -> None:
+    tts = NinadaTTSService()
+
+    # Inline English words in Tamil sentences each get a comma pause for crisp Ninada pronunciation
+    norm_a = tts.normalize_clause("உங்க appointment book பண்ணணுமா?", lang="ta")
+    assert norm_a == "உங்க அப்பாயிண்ட்மென்ட், புக், பண்ணணுமா"
+
+    norm_b = tts.normalize_clause(
+        "Cancel பண்றதுக்கு பதிலா வேற date-க்கு reschedule பண்ணிக்கலாமா?",
+        lang="ta",
+    )
+    assert "கேன்சல்," in norm_b
+    assert "டேட் க்கு," in norm_b
+    assert "ரீஷெட்யூல்," in norm_b
+
+    norm_c = tts.normalize_clause("உங்க cancellation revoke ஆயிடுச்சு, active-ஆ இருக்கு.", lang="ta")
+    assert "கேன்சலேஷன்," in norm_c
+    assert "ரிவோக்," in norm_c
+    assert "ஆக்டிவ் ஆ," in norm_c
+
+
+def test_tts_slower_pacing_and_tanglish_articulation_cushion() -> None:
+    from app.config import Settings
+    from app.services.tts_service import _effective_clause_length_scale
+
+    # Verify code defaults (Female + Studio HiFi-GAN v1 + 0.85 speed) independent of live .env edits
+    defaults = Settings(_env_file=None)
+    assert defaults.tts_speaker_id == 0  # Female default
+    assert defaults.tts_emotion_id == 1  # Studio HiFi-GAN v1 default
+    assert defaults.tts_voice_speed == 0.85
+    assert defaults.tts_length_scale >= 1.15
+    assert Settings(_env_file=None, tts_voice_speed=1.25).tts_length_scale == 0.8
+    assert Settings(_env_file=None, tts_voice_speed=0.75).tts_length_scale == 1.333
+
+    # Tanglish-dense Tamil clauses get an extra pacing cushion over plain Tamil clauses
+    plain_ls = _effective_clause_length_scale("வணக்கம் எப்படி இருக்கீங்க", 1.18, "ta")
+    tanglish_ls = _effective_clause_length_scale("உங்க அப்பாயிண்ட்மென்ட்ட புது டேட்டுக்கு ரீஷெட்யூல் பண்ணிடலாமா", 1.18, "ta")
+    assert plain_ls == 1.18
+    assert tanglish_ls > plain_ls
+
+    tts = NinadaTTSService()
+    sample = "உங்க அப்பாயிண்ட்மென்ட்ட புது டேட்டுக்கு ரீஷெட்யூல் பண்ணிடலாமா?"
+    fast_res = tts.synthesize_wav(sample, length_scale=1.0)
+    slow_res = tts.synthesize_wav(sample, length_scale=defaults.tts_length_scale)
+    assert slow_res.duration_s > fast_res.duration_s

@@ -13,13 +13,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.audio.processing import AudioValidationError, validate_and_prepare_pcm16k
-from app.config import get_settings
+from app.config import get_settings, reload_env_settings
 from app.services.conversation_memory import (
     AppointmentMemoryState,
     build_hospital_memory_state,
     validate_reply_against_state,
 )
-from app.services.llm_service import LLMServiceError, get_llm_service
+from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm_service
 from app.services.pipeline_queue import get_inference_queue
 from app.services.session_store import get_session_store
 from app.services.stt_service import STTServiceError, get_stt_service
@@ -69,19 +69,20 @@ async def conversation_ws(websocket: WebSocket) -> None:
 
     async def run_turn(msg: Dict[str, Any], cancel_event: asyncio.Event) -> None:
         nonlocal phone_digit_style
+        live_settings = reload_env_settings()
         turn_id = msg.get("turn_id") or str(int(time.time() * 1000))
         history: List[Dict[str, str]] = msg.get("history") or []
         req_settings: Dict[str, Any] = msg.get("settings") or {}
         temperature = req_settings.get("temperature")
+        if temperature is None:
+            temperature = live_settings.llm_temperature
         max_tokens = req_settings.get("max_tokens")
+        if max_tokens is None:
+            max_tokens = live_settings.llm_max_tokens
         tts_mode = req_settings.get("tts_mode", "backend-onnx")
-        speaker_id = req_settings.get("speaker_id", settings.tts_speaker_id)
-        emotion_id = req_settings.get("emotion_id", settings.tts_emotion_id)
-        raw_length_scale = req_settings.get("length_scale", settings.tts_length_scale)
-        try:
-            length_scale = max(0.5, min(2.0, float(raw_length_scale)))
-        except (TypeError, ValueError):
-            length_scale = settings.tts_length_scale
+        speaker_id = live_settings.tts_speaker_id
+        emotion_id = live_settings.tts_emotion_id
+        length_scale = live_settings.tts_length_scale
         voice_playback = bool(req_settings.get("voice_playback", True))
         low_memory = req_settings.get("low_memory_mode")
         if isinstance(low_memory, bool):
@@ -263,47 +264,78 @@ async def conversation_ws(websocket: WebSocket) -> None:
             sentence_buf = ""
             first_tts_chunk_pending = True
             try:
-                async with queue.acquire("llm"):
-                    async for ev in llm.stream_chat(
-                        user_text,
-                        history=history,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        cancel_event=cancel_event,
-                        memory_state=mem_state,
-                    ):
-                        if cancel_event.is_set():
-                            return
-                        if ev["type"] == "delta":
-                            tok = ev["token"]
-                            if overlap_llm_tts or mem_state is None:
-                                await safe_send({
-                                    "type": "llm_delta",
-                                    "turn_id": turn_id,
-                                    "token": tok,
-                                    "first_token_ms": ev["first_token_ms"],
-                                })
-                            if overlap_llm_tts and tts_sentence_queue is not None:
-                                sentence_buf += tok
-                                ready_sents, sentence_buf = _extract_ready_sentences(
-                                    sentence_buf,
-                                    is_first=first_tts_chunk_pending,
-                                )
-                                for sent in ready_sents:
-                                    first_tts_chunk_pending = False
-                                    await tts_sentence_queue.put(sent)
-                        elif ev["type"] == "done":
-                            reply_text = ev["text"]
-                            metrics["llm_first_token_ms"] = ev["first_token_ms"]
-                            metrics["llm_completion_ms"] = ev["completion_ms"]
+                if mem_state is not None and mem_state.action_code in TOOL_ACTION_CODES:
+                    progress_msg = (
+                        mem_state.booking_progress_reply
+                        or "சரிங்க, ஒரு நிமிஷம் இருங்க, இப்போ உங்க ரெக்வெஸ்ட் பிராசஸ் பண்ணிட்டு இருக்கேன்."
+                    )
+                    await safe_send({
+                        "type": "booking_status",
+                        "turn_id": turn_id,
+                        "state": mem_state.state_name,
+                        "action": mem_state.action_code,
+                        "message": progress_msg,
+                    })
+                    if tts_sentence_queue is not None:
+                        await tts_sentence_queue.put(progress_msg)
 
-                if cancel_event.is_set():
-                    return
+                    async with queue.acquire("llm"):
+                        booking_res, final_msg, state_updates = await llm.run_appointment_tool_action(
+                            mem_state,
+                            session_id=ws_session_id,
+                            phone_digit_style=phone_digit_style,
+                            history=history,
+                            user_text=user_text,
+                        )
+                    if cancel_event.is_set():
+                        return
 
-                if mem_state is not None:
-                    reply_text, guardrail_reason = validate_reply_against_state(reply_text, mem_state)
-                    if guardrail_reason:
-                        logger.warning("WS guardrail (%s) corrected reply -> %r", guardrail_reason, reply_text)
+                    await safe_send({
+                        "type": "booking_tool_result",
+                        "turn_id": turn_id,
+                        "result": booking_res.to_log_dict(),
+                    })
+                    next_action_code = str(state_updates.pop("action_code_next", mem_state.action_code))
+                    next_state_name = str(state_updates.get("state_name") or mem_state.state_name)
+                    mem_state.state_name = next_state_name
+
+                    reply_text = f"{progress_msg} {final_msg}".strip()
+                    session_store.save_assistant_turn(
+                        ws_session_id,
+                        assistant_text=reply_text,
+                        action_code=next_action_code,
+                        hospital_introduced=True,
+                        verified=bool(state_updates.get("verified", mem_state.already_verified)),
+                        confirmed=bool(state_updates.get("confirmed", False)),
+                        state_name=next_state_name,
+                        booking_api_result=booking_res.to_log_dict(),
+                        booking_updates=state_updates,
+                    )
+                    await safe_send({
+                        "type": "llm_done",
+                        "turn_id": turn_id,
+                        "text": reply_text,
+                        "metrics": metrics,
+                    })
+                    if tts_sentence_queue is not None and tts_worker_task is not None:
+                        if final_msg:
+                            await tts_sentence_queue.put(final_msg)
+                        await tts_sentence_queue.put(None)
+                        await tts_worker_task
+                        metrics["tts_generation_ms"] = round(tts_total_gen_ms, 2)
+                        metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
+                        await safe_send({
+                            "type": "turn_complete",
+                            "turn_id": turn_id,
+                            "tts_chunks_sent": tts_chunks_sent,
+                            "metrics": metrics,
+                        })
+                        return
+                elif mem_state is not None and mem_state.fallback_reply:
+                    reply_text = mem_state.fallback_reply.strip()
+                    metrics["llm_first_token_ms"] = 0.0
+                    metrics["llm_completion_ms"] = 0.0
+                    metrics["template_state"] = mem_state.state_name
                     session_store.save_assistant_turn(
                         ws_session_id,
                         assistant_text=reply_text,
@@ -314,33 +346,107 @@ async def conversation_ws(websocket: WebSocket) -> None:
                         ),
                         verified=(mem_state.already_verified or mem_state.action_code == "VERIFY"),
                         confirmed=(mem_state.already_confirmed or mem_state.action_code == "CONFIRM"),
+                        state_name=mem_state.state_name,
                     )
-
-                await safe_send({
-                    "type": "llm_done",
-                    "turn_id": turn_id,
-                    "text": reply_text,
-                    "metrics": metrics,
-                })
-
-                # Flush remaining tail text into real-time TTS worker
-                if tts_sentence_queue is not None and tts_worker_task is not None:
-                    if overlap_llm_tts:
-                        if sentence_buf.strip():
-                            await tts_sentence_queue.put(sentence_buf.strip())
-                    elif reply_text:
-                        await tts_sentence_queue.put(reply_text)
-                    await tts_sentence_queue.put(None)
-                    await tts_worker_task
-                    metrics["tts_generation_ms"] = round(tts_total_gen_ms, 2)
-                    metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
                     await safe_send({
-                        "type": "turn_complete",
+                        "type": "llm_done",
                         "turn_id": turn_id,
-                        "tts_chunks_sent": tts_chunks_sent,
+                        "text": reply_text,
                         "metrics": metrics,
                     })
-                    return
+                    if tts_sentence_queue is not None and tts_worker_task is not None:
+                        await tts_sentence_queue.put(reply_text)
+                        await tts_sentence_queue.put(None)
+                        await tts_worker_task
+                        metrics["tts_generation_ms"] = round(tts_total_gen_ms, 2)
+                        metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
+                        await safe_send({
+                            "type": "turn_complete",
+                            "turn_id": turn_id,
+                            "tts_chunks_sent": tts_chunks_sent,
+                            "metrics": metrics,
+                        })
+                        return
+                else:
+                    async with queue.acquire("llm"):
+                        async for ev in llm.stream_chat(
+                            user_text,
+                            history=history,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            cancel_event=cancel_event,
+                            memory_state=mem_state,
+                        ):
+                            if cancel_event.is_set():
+                                return
+                            if ev["type"] == "delta":
+                                tok = ev["token"]
+                                if overlap_llm_tts or mem_state is None:
+                                    await safe_send({
+                                        "type": "llm_delta",
+                                        "turn_id": turn_id,
+                                        "token": tok,
+                                        "first_token_ms": ev["first_token_ms"],
+                                    })
+                                if overlap_llm_tts and tts_sentence_queue is not None:
+                                    sentence_buf += tok
+                                    ready_sents, sentence_buf = _extract_ready_sentences(
+                                        sentence_buf,
+                                        is_first=first_tts_chunk_pending,
+                                    )
+                                    for sent in ready_sents:
+                                        first_tts_chunk_pending = False
+                                        await tts_sentence_queue.put(sent)
+                            elif ev["type"] == "done":
+                                reply_text = ev["text"]
+                                metrics["llm_first_token_ms"] = ev["first_token_ms"]
+                                metrics["llm_completion_ms"] = ev["completion_ms"]
+
+                    if cancel_event.is_set():
+                        return
+
+                    if mem_state is not None:
+                        reply_text, guardrail_reason = validate_reply_against_state(reply_text, mem_state)
+                        if guardrail_reason:
+                            logger.warning("WS guardrail (%s) corrected reply -> %r", guardrail_reason, reply_text)
+                        session_store.save_assistant_turn(
+                            ws_session_id,
+                            assistant_text=reply_text,
+                            action_code=mem_state.action_code,
+                            hospital_introduced=(
+                                mem_state.hospital_introduced
+                                or mem_state.action_code in ("BARE_GREETING", "DIRECT_GREETING")
+                            ),
+                            verified=(mem_state.already_verified or mem_state.action_code == "VERIFY"),
+                            confirmed=(mem_state.already_confirmed or mem_state.action_code == "CONFIRM"),
+                            state_name=mem_state.state_name,
+                        )
+
+                    await safe_send({
+                        "type": "llm_done",
+                        "turn_id": turn_id,
+                        "text": reply_text,
+                        "metrics": metrics,
+                    })
+
+                    # Flush remaining tail text into real-time TTS worker
+                    if tts_sentence_queue is not None and tts_worker_task is not None:
+                        if overlap_llm_tts:
+                            if sentence_buf.strip():
+                                await tts_sentence_queue.put(sentence_buf.strip())
+                        elif reply_text:
+                            await tts_sentence_queue.put(reply_text)
+                        await tts_sentence_queue.put(None)
+                        await tts_worker_task
+                        metrics["tts_generation_ms"] = round(tts_total_gen_ms, 2)
+                        metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
+                        await safe_send({
+                            "type": "turn_complete",
+                            "turn_id": turn_id,
+                            "tts_chunks_sent": tts_chunks_sent,
+                            "metrics": metrics,
+                        })
+                        return
             finally:
                 if tts_worker_task is not None and not tts_worker_task.done():
                     if tts_sentence_queue is not None:

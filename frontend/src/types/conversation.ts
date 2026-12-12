@@ -98,9 +98,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   llmTemperature: 0.15,
   executionProvider: "wasm",
   ttsExecutionMode: "backend-onnx",
-  ttsSpeakerId: 0,
-  ttsEmotionId: 0,
-  ttsLengthScale: 1.0,
+  ttsSpeakerId: 0, // 0 = Female (default), 1 = Male
+  ttsEmotionId: 1, // 0 = Fast Mobile iSTFTNet, 1 = Studio HiFi-GAN v1 (rich & clear voice, default)
+  ttsLengthScale: 1.176, // Derived from .env TTS_VOICE_SPEED (0.85 default -> 1.176)
   ttsVolumeBoost: 1.8,
   lowMemoryMode: false,
   showDiagnostics: false,

@@ -1,0 +1,1215 @@
+{
+  "name": "ai-middleware",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "book-appointment",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -320,
+        -240
+      ],
+      "id": "834beb5d-8e45-4867-9246-e99fc247329e",
+      "name": "book-appointment",
+      "webhookId": "9430c336-457b-4954-a400-ae41522cfeb2"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b1",
+              "name": "appointment_id",
+              "value": "={{ 'APT-' + $now.toMillis() + '-' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-4) }}",
+              "type": "string"
+            },
+            {
+              "id": "b2",
+              "name": "session_id",
+              "value": "={{ $json.body.session_id || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "b3",
+              "name": "hospital",
+              "value": "={{ $json.body.hospital || 'Rahul Multi Speciality Hospital' }}",
+              "type": "string"
+            },
+            {
+              "id": "b4",
+              "name": "booking_for",
+              "value": "={{ $json.body.booking_for || 'self' }}",
+              "type": "string"
+            },
+            {
+              "id": "b5",
+              "name": "is_third_party",
+              "value": "={{ Boolean($json.body.is_third_party) }}",
+              "type": "boolean"
+            },
+            {
+              "id": "b6",
+              "name": "patient_name",
+              "value": "={{ $json.body.patient_name || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "b7",
+              "name": "patient_age",
+              "value": "={{ $json.body.patient_age ?? '' }}",
+              "type": "string"
+            },
+            {
+              "id": "b8",
+              "name": "phone_number",
+              "value": "={{ String($json.body.phone_number || '').replace(/\\D/g, '') }}",
+              "type": "string"
+            },
+            {
+              "id": "b9",
+              "name": "reason_for_consultation",
+              "value": "={{ $json.body.reason_for_consultation || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "b10",
+              "name": "appointment_date",
+              "value": "={{ $json.body.appointment_date || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "b11",
+              "name": "phone_digit_style",
+              "value": "={{ $json.body.phone_digit_style || 'ta' }}",
+              "type": "string"
+            },
+            {
+              "id": "b12",
+              "name": "status",
+              "value": "booked",
+              "type": "string"
+            },
+            {
+              "id": "b13",
+              "name": "requested_at",
+              "value": "={{ $json.body.requested_at || $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "b14",
+              "name": "created_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "b15",
+              "name": "updated_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        -80,
+        -240
+      ],
+      "id": "1d4c0c2a-9a11-4f6a-8c10-100000000001",
+      "name": "prepare-booking-doc"
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "collection": "appointments",
+        "fields": "appointment_id,session_id,hospital,booking_for,is_third_party,patient_name,patient_age,phone_number,reason_for_consultation,appointment_date,phone_digit_style,status,requested_at,created_at,updated_at",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        160,
+        -240
+      ],
+      "id": "1d4c0c2a-9a11-4f6a-8c10-100000000002",
+      "name": "mongodb-insert-appointment"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, status: 'booked', appointment_id: $('prepare-booking-doc').first().json.appointment_id, patient_name: $('prepare-booking-doc').first().json.patient_name, patient_age: $('prepare-booking-doc').first().json.patient_age, phone_number: $('prepare-booking-doc').first().json.phone_number, reason_for_consultation: $('prepare-booking-doc').first().json.reason_for_consultation, appointment_date: $('prepare-booking-doc').first().json.appointment_date, booking_for: $('prepare-booking-doc').first().json.booking_for, created_at: $('prepare-booking-doc').first().json.created_at }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        400,
+        -240
+      ],
+      "id": "80c8f347-1504-4186-a3f5-6c65ac6dc727",
+      "name": "booking-response"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "check-appointment",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -320,
+        20
+      ],
+      "id": "2d4c0c2a-9a11-4f6a-8c10-200000000001",
+      "name": "check-appointment",
+      "webhookId": "a1b2c3d4-457b-4954-a400-ae41522c0002"
+    },
+    {
+      "parameters": {
+        "operation": "find",
+        "collection": "appointments",
+        "query": "={{ JSON.stringify({ $or: [{ phone_number: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10)), '+91' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '91' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '0' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10)] } }, { phone_number: { $regex: String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10).split('').join('[\\\\s\\\\-]*') + '$' } }, { phone: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }, { phoneNumber: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }], status: { $ne: 'cancelled' } }) }}",
+        "options": {
+          "limit": 1,
+          "sort": "{\"updated_at\": -1, \"created_at\": -1, \"_id\": -1}"
+        }
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        -80,
+        20
+      ],
+      "id": "2d4c0c2a-9a11-4f6a-8c10-200000000002",
+      "name": "mongodb-find-appointment",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-exists-1",
+              "leftValue": "={{ $json._id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        20
+      ],
+      "id": "2d4c0c2a-9a11-4f6a-8c10-200000000003",
+      "name": "check-appointment-exists"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, found: true, status: $json.status || 'booked', appointment: { appointment_id: $json.appointment_id || String($json._id), patient_name: $json.patient_name || '', patient_age: $json.patient_age ?? '', phone_number: $json.phone_number || '', reason_for_consultation: $json.reason_for_consultation || '', appointment_date: $json.appointment_date || '', booking_for: $json.booking_for || 'self', is_third_party: Boolean($json.is_third_party), status: $json.status || 'booked' } }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        420,
+        -40
+      ],
+      "id": "2d4c0c2a-9a11-4f6a-8c10-200000000004",
+      "name": "check-found-response"
+    },
+    {
+      "parameters": {
+        "operation": "find",
+        "collection": "appointments",
+        "query": "={{ JSON.stringify({ $or: [{ phone_number: { $in: [String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10)), '+91' + String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '91' + String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '0' + String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10)] } }, { phone_number: { $regex: String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10).split('').join('[\\\\s\\\\-]*') + '$' } }, { phone: { $in: [String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }, { phoneNumber: { $in: [String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($('check-appointment').first().json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }], status: 'cancelled' }) }}",
+        "options": {
+          "limit": 1,
+          "sort": "{\"cancelled_at\": -1, \"updated_at\": -1, \"_id\": -1}"
+        }
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        420,
+        100
+      ],
+      "id": "2d4c0c2a-9a11-4f6a-8c10-200000000006",
+      "name": "mongodb-find-cancelled-fallback",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c-cancelled-1",
+              "leftValue": "={{ $json._id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        100
+      ],
+      "id": "2d4c0c2a-9a11-4f6a-8c10-200000000007",
+      "name": "check-cancelled-exists"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, found: true, is_cancelled: true, status: 'cancelled', message: 'Found a cancelled appointment for this phone number.', appointment: { appointment_id: $json.appointment_id || String($json._id), patient_name: $json.patient_name || '', patient_age: $json.patient_age ?? '', phone_number: $json.phone_number || '', reason_for_consultation: $json.reason_for_consultation || '', appointment_date: $json.appointment_date || '', booking_for: $json.booking_for || 'self', is_third_party: Boolean($json.is_third_party), status: 'cancelled' } }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        900,
+        40
+      ],
+      "id": "2d4c0c2a-9a11-4f6a-8c10-200000000008",
+      "name": "check-cancelled-found-response"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, found: false, status: 'not_found', message: 'No active appointment found for this phone number.' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        900,
+        160
+      ],
+      "id": "2d4c0c2a-9a11-4f6a-8c10-200000000005",
+      "name": "check-not-found-response"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "reschedule-appointment",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -320,
+        300
+      ],
+      "id": "3d4c0c2a-9a11-4f6a-8c10-300000000001",
+      "name": "reschedule-appointment",
+      "webhookId": "a1b2c3d4-457b-4954-a400-ae41522c0003"
+    },
+    {
+      "parameters": {
+        "operation": "find",
+        "collection": "appointments",
+        "query": "={{ JSON.stringify({ $or: [{ phone_number: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10)), '+91' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '91' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '0' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10)] } }, { phone_number: { $regex: String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10).split('').join('[\\\\s\\\\-]*') + '$' } }, { phone: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }, { phoneNumber: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }], ...($json.body.include_cancelled ? {} : { status: { $ne: 'cancelled' } }) }) }}",
+        "options": {
+          "limit": 1,
+          "sort": "{\"updated_at\": -1, \"created_at\": -1, \"_id\": -1}"
+        }
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        -80,
+        300
+      ],
+      "id": "3d4c0c2a-9a11-4f6a-8c10-300000000002",
+      "name": "mongodb-find-for-reschedule",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "r-exists-1",
+              "leftValue": "={{ $json._id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        300
+      ],
+      "id": "3d4c0c2a-9a11-4f6a-8c10-300000000003",
+      "name": "reschedule-appointment-exists"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "r2",
+              "name": "appointment_id",
+              "value": "={{ $json.appointment_id }}",
+              "type": "string"
+            },
+            {
+              "id": "r3",
+              "name": "patient_name",
+              "value": "={{ $json.patient_name || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "r4",
+              "name": "phone_number",
+              "value": "={{ $json.phone_number || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "r5",
+              "name": "previous_appointment_date",
+              "value": "={{ $json.appointment_date || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "r6",
+              "name": "appointment_date",
+              "value": "={{ $('reschedule-appointment').first().json.body.new_appointment_date || $('reschedule-appointment').first().json.body.appointment_date || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "r7",
+              "name": "status",
+              "value": "rescheduled",
+              "type": "string"
+            },
+            {
+              "id": "r7b",
+              "name": "cancellation_reason",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "r8",
+              "name": "updated_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        400,
+        240
+      ],
+      "id": "3d4c0c2a-9a11-4f6a-8c10-300000000004",
+      "name": "prepare-reschedule-doc"
+    },
+    {
+      "parameters": {
+        "operation": "findOneAndUpdate",
+        "collection": "appointments",
+        "updateKey": "appointment_id",
+        "fields": "appointment_id,appointment_date,previous_appointment_date,status,cancellation_reason,updated_at",
+        "upsert": false,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        640,
+        240
+      ],
+      "id": "3d4c0c2a-9a11-4f6a-8c10-300000000005",
+      "name": "mongodb-update-reschedule"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, found: true, status: $json.status || 'rescheduled', appointment_id: $json.appointment_id || $('prepare-reschedule-doc').first().json.appointment_id, patient_name: $json.patient_name || $('prepare-reschedule-doc').first().json.patient_name, phone_number: $json.phone_number || $('prepare-reschedule-doc').first().json.phone_number, previous_appointment_date: $json.previous_appointment_date || $('prepare-reschedule-doc').first().json.previous_appointment_date, appointment_date: $json.appointment_date || $('prepare-reschedule-doc').first().json.appointment_date, updated_at: $json.updated_at || $('prepare-reschedule-doc').first().json.updated_at }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        880,
+        240
+      ],
+      "id": "3d4c0c2a-9a11-4f6a-8c10-300000000006",
+      "name": "reschedule-success-response"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, found: false, status: 'not_found', message: 'No active appointment found for this phone number.' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        400,
+        380
+      ],
+      "id": "3d4c0c2a-9a11-4f6a-8c10-300000000007",
+      "name": "reschedule-not-found-response"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "cancel-appointment",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -320,
+        580
+      ],
+      "id": "4d4c0c2a-9a11-4f6a-8c10-400000000001",
+      "name": "cancel-appointment",
+      "webhookId": "a1b2c3d4-457b-4954-a400-ae41522c0004"
+    },
+    {
+      "parameters": {
+        "operation": "find",
+        "collection": "appointments",
+        "query": "={{ JSON.stringify({ $or: [{ phone_number: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10)), '+91' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '91' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '0' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10)] } }, { phone_number: { $regex: String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10).split('').join('[\\\\s\\\\-]*') + '$' } }, { phone: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }, { phoneNumber: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }], status: { $ne: 'cancelled' } }) }}",
+        "options": {
+          "limit": 1,
+          "sort": "{\"updated_at\": -1, \"created_at\": -1, \"_id\": -1}"
+        }
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        -80,
+        580
+      ],
+      "id": "4d4c0c2a-9a11-4f6a-8c10-400000000002",
+      "name": "mongodb-find-for-cancel",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "x-exists-1",
+              "leftValue": "={{ $json._id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        580
+      ],
+      "id": "4d4c0c2a-9a11-4f6a-8c10-400000000003",
+      "name": "cancel-appointment-exists"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "x2",
+              "name": "appointment_id",
+              "value": "={{ $json.appointment_id }}",
+              "type": "string"
+            },
+            {
+              "id": "x3",
+              "name": "patient_name",
+              "value": "={{ $json.patient_name || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "x4",
+              "name": "phone_number",
+              "value": "={{ $json.phone_number || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "x5",
+              "name": "appointment_date",
+              "value": "={{ $json.appointment_date || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "x6",
+              "name": "status",
+              "value": "cancelled",
+              "type": "string"
+            },
+            {
+              "id": "x7",
+              "name": "cancellation_reason",
+              "value": "={{ $('cancel-appointment').first().json.body.cancellation_reason || 'Requested by caller' }}",
+              "type": "string"
+            },
+            {
+              "id": "x8",
+              "name": "cancelled_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "x9",
+              "name": "updated_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        400,
+        520
+      ],
+      "id": "4d4c0c2a-9a11-4f6a-8c10-400000000004",
+      "name": "prepare-cancel-doc"
+    },
+    {
+      "parameters": {
+        "operation": "findOneAndUpdate",
+        "collection": "appointments",
+        "updateKey": "appointment_id",
+        "fields": "appointment_id,status,cancellation_reason,cancelled_at,updated_at",
+        "upsert": false,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        640,
+        520
+      ],
+      "id": "4d4c0c2a-9a11-4f6a-8c10-400000000005",
+      "name": "mongodb-update-cancel"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, found: true, status: $json.status || 'cancelled', appointment_id: $json.appointment_id || $('prepare-cancel-doc').first().json.appointment_id, patient_name: $json.patient_name || $('prepare-cancel-doc').first().json.patient_name, phone_number: $json.phone_number || $('prepare-cancel-doc').first().json.phone_number, appointment_date: $json.appointment_date || $('prepare-cancel-doc').first().json.appointment_date, cancelled_at: $json.cancelled_at || $('prepare-cancel-doc').first().json.cancelled_at }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        880,
+        520
+      ],
+      "id": "4d4c0c2a-9a11-4f6a-8c10-400000000006",
+      "name": "cancel-success-response"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, found: false, status: 'not_found', message: 'No active appointment found for this phone number.' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        400,
+        660
+      ],
+      "id": "4d4c0c2a-9a11-4f6a-8c10-400000000007",
+      "name": "cancel-not-found-response"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "revoke-cancellation",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -320,
+        860
+      ],
+      "id": "5d4c0c2a-9a11-4f6a-8c10-500000000001",
+      "name": "revoke-cancellation",
+      "webhookId": "a1b2c3d4-457b-4954-a400-ae41522c0005"
+    },
+    {
+      "parameters": {
+        "operation": "find",
+        "collection": "appointments",
+        "query": "={{ JSON.stringify({ $or: [{ phone_number: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10)), '+91' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '91' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), '0' + String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10)] } }, { phone_number: { $regex: String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10).split('').join('[\\\\s\\\\-]*') + '$' } }, { phone: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }, { phoneNumber: { $in: [String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10), Number(String($json.body.phone_number || '').replace(/\\D/g, '').slice(-10))] } }], status: 'cancelled' }) }}",
+        "options": {
+          "limit": 1,
+          "sort": "{\"cancelled_at\": -1, \"updated_at\": -1, \"_id\": -1}"
+        }
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        -80,
+        860
+      ],
+      "id": "5d4c0c2a-9a11-4f6a-8c10-500000000002",
+      "name": "mongodb-find-for-revoke",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "v-exists-1",
+              "leftValue": "={{ $json._id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        160,
+        860
+      ],
+      "id": "5d4c0c2a-9a11-4f6a-8c10-500000000003",
+      "name": "revoke-appointment-exists"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "v1",
+              "name": "appointment_id",
+              "value": "={{ $json.appointment_id }}",
+              "type": "string"
+            },
+            {
+              "id": "v2",
+              "name": "patient_name",
+              "value": "={{ $json.patient_name || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "v3",
+              "name": "phone_number",
+              "value": "={{ $json.phone_number || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "v4",
+              "name": "appointment_date",
+              "value": "={{ $json.appointment_date || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "v5",
+              "name": "status",
+              "value": "booked",
+              "type": "string"
+            },
+            {
+              "id": "v6",
+              "name": "cancellation_reason",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "v7",
+              "name": "revoked_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            },
+            {
+              "id": "v8",
+              "name": "updated_at",
+              "value": "={{ $now.toISO() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        400,
+        800
+      ],
+      "id": "5d4c0c2a-9a11-4f6a-8c10-500000000004",
+      "name": "prepare-revoke-doc"
+    },
+    {
+      "parameters": {
+        "operation": "findOneAndUpdate",
+        "collection": "appointments",
+        "updateKey": "appointment_id",
+        "fields": "appointment_id,status,cancellation_reason,revoked_at,updated_at",
+        "upsert": false,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.mongoDb",
+      "typeVersion": 1.2,
+      "position": [
+        640,
+        800
+      ],
+      "id": "5d4c0c2a-9a11-4f6a-8c10-500000000005",
+      "name": "mongodb-update-revoke"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, found: true, status: $json.status || 'booked', appointment_id: $json.appointment_id || $('prepare-revoke-doc').first().json.appointment_id, patient_name: $json.patient_name || $('prepare-revoke-doc').first().json.patient_name, phone_number: $json.phone_number || $('prepare-revoke-doc').first().json.phone_number, appointment_date: $json.appointment_date || $('prepare-revoke-doc').first().json.appointment_date, revoked_at: $json.revoked_at || $('prepare-revoke-doc').first().json.revoked_at }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        880,
+        800
+      ],
+      "id": "5d4c0c2a-9a11-4f6a-8c10-500000000006",
+      "name": "revoke-success-response"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, found: false, status: 'not_found', message: 'No cancelled appointment found for this phone number.' }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        400,
+        940
+      ],
+      "id": "5d4c0c2a-9a11-4f6a-8c10-500000000007",
+      "name": "revoke-not-found-response"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "book-appointment": {
+      "main": [
+        [
+          {
+            "node": "prepare-booking-doc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "prepare-booking-doc": {
+      "main": [
+        [
+          {
+            "node": "mongodb-insert-appointment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "mongodb-insert-appointment": {
+      "main": [
+        [
+          {
+            "node": "booking-response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check-appointment": {
+      "main": [
+        [
+          {
+            "node": "mongodb-find-appointment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "mongodb-find-appointment": {
+      "main": [
+        [
+          {
+            "node": "check-appointment-exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check-appointment-exists": {
+      "main": [
+        [
+          {
+            "node": "check-found-response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "mongodb-find-cancelled-fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "mongodb-find-cancelled-fallback": {
+      "main": [
+        [
+          {
+            "node": "check-cancelled-exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check-cancelled-exists": {
+      "main": [
+        [
+          {
+            "node": "check-cancelled-found-response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "check-not-found-response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "reschedule-appointment": {
+      "main": [
+        [
+          {
+            "node": "mongodb-find-for-reschedule",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "mongodb-find-for-reschedule": {
+      "main": [
+        [
+          {
+            "node": "reschedule-appointment-exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "reschedule-appointment-exists": {
+      "main": [
+        [
+          {
+            "node": "prepare-reschedule-doc",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "reschedule-not-found-response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "prepare-reschedule-doc": {
+      "main": [
+        [
+          {
+            "node": "mongodb-update-reschedule",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "mongodb-update-reschedule": {
+      "main": [
+        [
+          {
+            "node": "reschedule-success-response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "cancel-appointment": {
+      "main": [
+        [
+          {
+            "node": "mongodb-find-for-cancel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "mongodb-find-for-cancel": {
+      "main": [
+        [
+          {
+            "node": "cancel-appointment-exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "cancel-appointment-exists": {
+      "main": [
+        [
+          {
+            "node": "prepare-cancel-doc",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "cancel-not-found-response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "prepare-cancel-doc": {
+      "main": [
+        [
+          {
+            "node": "mongodb-update-cancel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "mongodb-update-cancel": {
+      "main": [
+        [
+          {
+            "node": "cancel-success-response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "revoke-cancellation": {
+      "main": [
+        [
+          {
+            "node": "mongodb-find-for-revoke",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "mongodb-find-for-revoke": {
+      "main": [
+        [
+          {
+            "node": "revoke-appointment-exists",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "revoke-appointment-exists": {
+      "main": [
+        [
+          {
+            "node": "prepare-revoke-doc",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "revoke-not-found-response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "prepare-revoke-doc": {
+      "main": [
+        [
+          {
+            "node": "mongodb-update-revoke",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "mongodb-update-revoke": {
+      "main": [
+        [
+          {
+            "node": "revoke-success-response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "d8b64fee-77cc-4dff-a6bb-ad244a412bce",
+  "meta": {
+    "instanceId": "b115799af22cb6d08ae9e89686e73b369812b0d8650d2988980ec2c6068af9f3"
+  },
+  "nodeGroups": [],
+  "id": "xz7Z9Lry0t5wFNTu",
+  "tags": []
+}

@@ -5,9 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 if [ -f "$ROOT_DIR/.env" ]; then
-  set -a
+  # Source for local script variables only (do NOT export into uvicorn's os.environ,
+  # so live edits to .env are hot-reloaded by the backend without stale env shadowing).
   source "$ROOT_DIR/.env"
-  set +a
 fi
 
 APP_HOST="${APP_HOST:-127.0.0.1}"

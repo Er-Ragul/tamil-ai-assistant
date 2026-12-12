@@ -13,6 +13,7 @@ import { SileroVadEngine, type VadSegmentEvent } from "../audio/sileroVad";
 import { extractReadyStreamingPhrases } from "../audio/tamilNormalizer";
 import { MmsTamilBrowserTts } from "../audio/ttsEngine";
 import {
+  fetchHealth,
   fetchModelsStatus,
   loadBackendModel,
   synthesizeTtsBackend,
@@ -33,8 +34,10 @@ import {
   type TimingMetrics,
 } from "../types/conversation";
 
-const STORAGE_KEY_SETTINGS = "tamil_voice_ai_settings_v8";
+const STORAGE_KEY_SETTINGS = "tamil_voice_ai_settings_v10";
 const LEGACY_STORAGE_KEYS = [
+  "tamil_voice_ai_settings_v9",
+  "tamil_voice_ai_settings_v8",
   "tamil_voice_ai_settings_v7",
   "tamil_voice_ai_settings_v6",
   "tamil_voice_ai_settings_v5",
@@ -133,6 +136,8 @@ const INITIAL_WEBRTC_STATUS: WebRtcStatusSnapshot = {
 
 export function useVoiceAssistant() {
   const [state, setState] = useState<ConversationState>("IDLE");
+  const [aiTitle, setAiTitle] = useState<string>("Tamil Voice AI");
+  const [callEnded, setCallEnded] = useState<boolean>(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [settings, setSettings] = useState<AppSettings>(loadSavedSettings);
   const [modelsStatus, setModelsStatus] = useState<ModelsStatusResponse | null>(null);
@@ -162,6 +167,11 @@ export function useVoiceAssistant() {
   const turnVadMsRef = useRef<number | undefined>(undefined);
   const vadResumeAfterRef = useRef<number>(0);
   const waitingDrainTurnRef = useRef<string | null>(null);
+  const pendingEndSessionTurnRef = useRef<string | null>(null);
+  const endSessionTimerRef = useRef<number | null>(null);
+  const userResponseWaitSecondsRef = useRef<number>(5);
+  const silenceWaitTimerRef = useRef<number | null>(null);
+  const silencePromptCountRef = useRef<number>(0);
   const drainedTurnsRef = useRef<Set<string>>(new Set());
   const drainFallbackTimerRef = useRef<number | null>(null);
   const turnChunkBuffersRef = useRef<ArrayBuffer[]>([]);
@@ -184,13 +194,89 @@ export function useVoiceAssistant() {
     }
   }, []);
 
+  const clearSilenceTimer = useCallback(() => {
+    if (silenceWaitTimerRef.current !== null) {
+      window.clearTimeout(silenceWaitTimerRef.current);
+      silenceWaitTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleSilenceTimer = useCallback(() => {
+    clearSilenceTimer();
+    const waitSec = userResponseWaitSecondsRef.current;
+    if (!Number.isFinite(waitSec) || waitSec <= 0) return;
+    if (!micRef.current || !webrtcRef.current?.isConnected) return;
+    if (pendingEndSessionTurnRef.current) return;
+    if (stateRef.current !== "LISTENING" || activeTurnIdRef.current !== null) return;
+
+    silenceWaitTimerRef.current = window.setTimeout(() => {
+      silenceWaitTimerRef.current = null;
+      if (!micRef.current || !webrtcRef.current?.isConnected) return;
+      if (pendingEndSessionTurnRef.current) return;
+      if (stateRef.current !== "LISTENING" || activeTurnIdRef.current !== null) return;
+      if (vadRef.current?.isInSpeech) return;
+
+      const nextCount = silencePromptCountRef.current + 1;
+      silencePromptCountRef.current = nextCount;
+      const turnId = `silence-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      activeTurnIdRef.current = turnId;
+      turnStartPerfRef.current = performance.now();
+      turnVadMsRef.current = undefined;
+      stateRef.current = "SPEAKING";
+      setState("SPEAKING");
+
+      const history = messagesRef.current
+        .filter((m) => m.text.trim().length > 0 && !m.streaming && !m.clarification)
+        .slice(-16)
+        .map((m) => ({ role: m.role, content: m.text }));
+      const turnSettings = {
+        tts_mode: settingsRef.current.ttsExecutionMode,
+        voice_playback: settingsRef.current.voicePlaybackEnabled,
+        low_memory_mode: settingsRef.current.lowMemoryMode,
+      };
+      webrtcRef.current.sendSilenceTimeout(turnId, nextCount, waitSec, history, turnSettings);
+    }, Math.round(waitSec * 1000));
+  }, [clearSilenceTimer]);
+
+  const muteMicrophoneOnly = useCallback(() => {
+    clearSilenceTimer();
+    webrtcRef.current?.setMicStreamingActive(false);
+    if (micRef.current) {
+      micRef.current.stop();
+      micRef.current = null;
+    }
+    vadRef.current?.resetState();
+    setIsMicActive(false);
+    setVadProb(0);
+    setVadSpeaking(false);
+  }, [clearSilenceTimer]);
+
   const finishSpeakingTurn = useCallback(
     (turnId: string) => {
       clearDrainTimer();
+      clearSilenceTimer();
       if (waitingDrainTurnRef.current === turnId) {
         waitingDrainTurnRef.current = null;
       }
       vadRef.current?.setBargeInMode(false);
+      // If backend signaled end_session (booking/reschedule/cancel/revoke completed or goodbye),
+      // close the WebRTC session cleanly after final audio finishes and prepare for a fresh call!
+      if (pendingEndSessionTurnRef.current === turnId) {
+        pendingEndSessionTurnRef.current = null;
+        activeTurnIdRef.current = null;
+        muteMicrophoneOnly();
+        if (endSessionTimerRef.current !== null) {
+          window.clearTimeout(endSessionTimerRef.current);
+        }
+        endSessionTimerRef.current = window.setTimeout(() => {
+          endSessionTimerRef.current = null;
+          webrtcRef.current?.disconnect();
+          setCallEnded(true);
+          stateRef.current = "IDLE";
+          setState("IDLE");
+        }, 450);
+        return;
+      }
       // Do not wipe VAD if user already started speaking right as AI finished!
       if (!vadRef.current?.isInSpeech) {
         vadResumeAfterRef.current = Date.now() + 150;
@@ -200,10 +286,50 @@ export function useVoiceAssistant() {
         const nextState: ConversationState = micRef.current ? "LISTENING" : "IDLE";
         stateRef.current = nextState;
         setState(nextState);
+        if (nextState === "LISTENING") {
+          scheduleSilenceTimer();
+        }
       }
     },
-    [clearDrainTimer]
+    [clearDrainTimer, clearSilenceTimer, muteMicrophoneOnly, scheduleSilenceTimer]
   );
+
+  const refreshHealthTitle = useCallback(async () => {
+    try {
+      const h = await fetchHealth();
+      if (h.ai_title && h.ai_title.trim()) {
+        const title = h.ai_title.trim();
+        setAiTitle(title);
+        document.title = title;
+      }
+      if (typeof h.user_response_wait_seconds === "number" && Number.isFinite(h.user_response_wait_seconds)) {
+        userResponseWaitSecondsRef.current = Math.max(0, h.user_response_wait_seconds);
+      }
+      const patch: Partial<AppSettings> = {};
+      if (typeof h.tts_speaker_id === "number" && Number.isFinite(h.tts_speaker_id)) {
+        patch.ttsSpeakerId = Math.max(0, Math.round(h.tts_speaker_id));
+      }
+      if (typeof h.tts_emotion_id === "number" && Number.isFinite(h.tts_emotion_id)) {
+        patch.ttsEmotionId = Math.max(0, Math.round(h.tts_emotion_id));
+      }
+      if (typeof h.tts_length_scale === "number" && Number.isFinite(h.tts_length_scale)) {
+        patch.ttsLengthScale = Math.max(0.5, Math.min(2.0, h.tts_length_scale));
+      } else if (typeof h.tts_voice_speed === "number" && Number.isFinite(h.tts_voice_speed) && h.tts_voice_speed > 0) {
+        patch.ttsLengthScale = Math.max(0.5, Math.min(2.0, Number((1.0 / h.tts_voice_speed).toFixed(3))));
+      }
+      if (Object.keys(patch).length > 0) {
+        settingsRef.current = { ...settingsRef.current, ...patch };
+        setSettings((prev) => {
+          const changed = Object.entries(patch).some(
+            ([k, v]) => prev[k as keyof AppSettings] !== v
+          );
+          return changed ? { ...prev, ...patch } : prev;
+        });
+      }
+    } catch {
+      // keep current title & config
+    }
+  }, []);
 
   const refreshModels = useCallback(async () => {
     try {
@@ -242,8 +368,12 @@ export function useVoiceAssistant() {
           webrtcRef.current?.setPlaybackGain(next.ttsVolumeBoost);
           ttsRef.current?.setPlaybackGain(next.ttsVolumeBoost);
         }
-        if (patch.ttsLengthScale !== undefined) {
-          ttsRef.current?.setPlaybackRate(1.0 / next.ttsLengthScale);
+        if (patch.ttsLengthScale !== undefined || patch.ttsExecutionMode !== undefined) {
+          // Keep Web Audio playbackRate at 1.0 in backend-onnx mode so Ninada's neural length_scale
+          // controls speed natively without pitch-shifting or cancelling out .env TTS_VOICE_SPEED!
+          ttsRef.current?.setPlaybackRate(
+            next.ttsExecutionMode === "browser-onnx" ? 1.0 / next.ttsLengthScale : 1.0
+          );
         }
         if (vadRef.current) {
           vadRef.current.updateConfig({
@@ -409,6 +539,7 @@ export function useVoiceAssistant() {
     activeTurnIdRef.current = null;
     waitingDrainTurnRef.current = null;
     clearDrainTimer();
+    clearSilenceTimer();
     resetBrowserStreamState();
     ttsRef.current?.stopPlayback();
     webrtcRef.current?.sendCancel();
@@ -533,7 +664,12 @@ export function useVoiceAssistant() {
     client.setRemoteAudioMuted(muteRemote);
     client.setPlaybackGain(settingsRef.current.ttsVolumeBoost);
     ttsRef.current.setPlaybackGain(settingsRef.current.ttsVolumeBoost);
-    ttsRef.current.setPlaybackRate(1.0 / settingsRef.current.ttsLengthScale);
+    // Keep Web Audio playbackRate at 1.0 in backend-onnx mode so Ninada ONNX length_scale controls speed cleanly
+    ttsRef.current.setPlaybackRate(
+      settingsRef.current.ttsExecutionMode === "browser-onnx"
+        ? 1.0 / settingsRef.current.ttsLengthScale
+        : 1.0
+    );
 
     const unsubStatus = client.onStatus((snap) => {
       setWebrtcStatus(snap);
@@ -710,6 +846,13 @@ export function useVoiceAssistant() {
       if (ev.type === "turn_complete") {
         if (ev.turn_id !== activeTurnIdRef.current) return;
 
+        // If this turn completes the booking/reschedule/cancel/revoke or goodbye,
+        // mute the microphone immediately while letting the final spoken audio finish cleanly!
+        if (ev.end_session) {
+          pendingEndSessionTurnRef.current = ev.turn_id;
+          muteMicrophoneOnly();
+        }
+
         if (ev.audio_via_webrtc) {
           const totalMs = Number((performance.now() - turnStartPerfRef.current).toFixed(2));
           const finalMetrics: TimingMetrics = {
@@ -777,12 +920,18 @@ export function useVoiceAssistant() {
     });
 
     client.connect();
+    void refreshHealthTitle();
     void refreshModels();
     const interval = window.setInterval(() => void refreshModels(), 15000);
 
     return () => {
       window.clearInterval(interval);
+      if (endSessionTimerRef.current !== null) {
+        window.clearTimeout(endSessionTimerRef.current);
+        endSessionTimerRef.current = null;
+      }
       clearDrainTimer();
+      clearSilenceTimer();
       unsubStatus();
       unsubAudioChunk();
       unsubEvent();
@@ -792,7 +941,7 @@ export function useVoiceAssistant() {
       void ttsRef.current?.unload();
       audioObjectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
     };
-  }, [clearDrainTimer, enqueueBrowserStreamPhrase, finalizeBrowserStreamTurn, finishSpeakingTurn, refreshModels, speakBrowserTts]);
+  }, [clearDrainTimer, enqueueBrowserStreamPhrase, finalizeBrowserStreamTurn, finishSpeakingTurn, muteMicrophoneOnly, refreshHealthTitle, refreshModels, speakBrowserTts]);
 
   const buildHistoryPayload = () =>
     messagesRef.current
@@ -801,12 +950,7 @@ export function useVoiceAssistant() {
       .map((m) => ({ role: m.role, content: m.text }));
 
   const buildTurnSettingsPayload = () => ({
-    temperature: settingsRef.current.llmTemperature,
-    max_tokens: settingsRef.current.llmMaxTokens,
     tts_mode: settingsRef.current.ttsExecutionMode,
-    speaker_id: settingsRef.current.ttsSpeakerId,
-    emotion_id: settingsRef.current.ttsEmotionId,
-    length_scale: settingsRef.current.ttsLengthScale,
     voice_playback: settingsRef.current.voicePlaybackEnabled,
     low_memory_mode: settingsRef.current.lowMemoryMode,
   });
@@ -825,6 +969,8 @@ export function useVoiceAssistant() {
 
       setErrorBanner(null);
       clearDrainTimer();
+      clearSilenceTimer();
+      silencePromptCountRef.current = 0;
       waitingDrainTurnRef.current = null;
       resetBrowserStreamState();
       turnChunkBuffersRef.current = [];
@@ -856,6 +1002,15 @@ export function useVoiceAssistant() {
 
   const startListening = useCallback(async () => {
     setErrorBanner(null);
+    clearSilenceTimer();
+    silencePromptCountRef.current = 0;
+    const healthPromise = refreshHealthTitle();
+    if (endSessionTimerRef.current !== null) {
+      window.clearTimeout(endSessionTimerRef.current);
+      endSessionTimerRef.current = null;
+    }
+    pendingEndSessionTurnRef.current = null;
+
     // Unlock both live WebRTC remote <audio> and Web Audio synchronously inside user tap/click gesture
     webrtcRef.current?.unlockRemoteAudio();
     ttsRef.current?.unlockAudio();
@@ -867,6 +1022,12 @@ export function useVoiceAssistant() {
       waitingDrainTurnRef.current = null;
       clearDrainTimer();
     }
+
+    // Starting a brand-new phone call session: clear previous call transcript cleanly
+    setCallEnded(false);
+    audioObjectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    audioObjectUrlsRef.current = [];
+    setMessages([]);
 
     let mic: MicrophoneCapture | null = null;
     try {
@@ -900,7 +1061,14 @@ export function useVoiceAssistant() {
       stateRef.current = "LISTENING";
       setState("LISTENING");
 
-      // 2. Initialize Silero VAD ONNX Runtime Web
+      // 2. Ensure a fresh live WebRTC DataChannel session is connected AND latest .env config is loaded
+      const [connected] = await Promise.all([
+        webrtcRef.current ? webrtcRef.current.waitUntilConnected(8000) : Promise.resolve(false),
+        healthPromise,
+      ]);
+      if (!micRef.current) return;
+
+      // 3. Initialize Silero VAD ONNX Runtime Web
       if (!vadRef.current) {
         vadRef.current = new SileroVadEngine(
           {
@@ -913,6 +1081,8 @@ export function useVoiceAssistant() {
           {
             onSpeechStart: () => {
               setVadSpeaking(true);
+              clearSilenceTimer();
+              silencePromptCountRef.current = 0;
               // Natural mid-speech barge-in: immediately interrupt AI playback & generation when user speaks!
               if (stateRef.current === "SPEAKING" || stateRef.current === "GENERATING_RESPONSE") {
                 activeTurnIdRef.current = null;
@@ -952,6 +1122,17 @@ export function useVoiceAssistant() {
       } else {
         vadRef.current.resetState();
       }
+
+      // 4. Proactively greet the caller as soon as the mic turns on (phone-call style!)
+      if (connected && micRef.current && webrtcRef.current?.isConnected) {
+        const greetTurnId = `greet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        activeTurnIdRef.current = greetTurnId;
+        turnStartPerfRef.current = performance.now();
+        turnVadMsRef.current = undefined;
+        stateRef.current = "SPEAKING";
+        setState("SPEAKING");
+        webrtcRef.current.sendStartGreeting(greetTurnId, buildTurnSettingsPayload());
+      }
     } catch (err) {
       if (mic) {
         webrtcRef.current?.setMicStreamingActive(false);
@@ -964,25 +1145,26 @@ export function useVoiceAssistant() {
       stateRef.current = "ERROR";
       setState("ERROR");
     }
-  }, [clearDrainTimer, handleVadSpeechSegment]);
+  }, [clearDrainTimer, handleVadSpeechSegment, resetBrowserStreamState]);
 
   const stopListening = useCallback(async () => {
-    webrtcRef.current?.setMicStreamingActive(false);
-    if (micRef.current) {
-      micRef.current.stop();
-      micRef.current = null;
+    if (endSessionTimerRef.current !== null) {
+      window.clearTimeout(endSessionTimerRef.current);
+      endSessionTimerRef.current = null;
     }
-    setIsMicActive(false);
-    setVadProb(0);
-    setVadSpeaking(false);
-    if (vadRef.current) {
-      await vadRef.current.flush();
-    }
-    if (stateRef.current === "LISTENING") {
-      stateRef.current = "IDLE";
-      setState("IDLE");
-    }
-  }, []);
+    pendingEndSessionTurnRef.current = null;
+    activeTurnIdRef.current = null;
+    waitingDrainTurnRef.current = null;
+    clearDrainTimer();
+    ttsRef.current?.stopPlayback();
+    webrtcRef.current?.sendCancel();
+    muteMicrophoneOnly();
+    // Hang up current WebRTC session cleanly so the next mic tap opens a brand-new phone call session
+    webrtcRef.current?.disconnect();
+    setCallEnded(true);
+    stateRef.current = "IDLE";
+    setState("IDLE");
+  }, [clearDrainTimer, muteMicrophoneOnly]);
 
   const sendTextMessage = useCallback(
     (text: string) => {
@@ -998,6 +1180,8 @@ export function useVoiceAssistant() {
 
       setErrorBanner(null);
       clearDrainTimer();
+      clearSilenceTimer();
+      silencePromptCountRef.current = 0;
       waitingDrainTurnRef.current = null;
       resetBrowserStreamState();
       ttsRef.current?.stopPlayback();
@@ -1069,6 +1253,8 @@ export function useVoiceAssistant() {
   }, [stopSpeakingAndCancel]);
 
   return {
+    aiTitle,
+    callEnded,
     state,
     messages,
     settings,

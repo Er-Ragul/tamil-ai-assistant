@@ -97,7 +97,7 @@ def test_system_prompt_playbook_role_alternation_and_tamil_punctuation() -> None
     assert '"name":"ரவி"' in msgs[-1]["content"]
     assert '"age":"MISSING"' in msgs[-1]["content"]
 
-    # Deterministic memory tracker retains all 4 slots across turns and advances to VERIFY -> CONFIRM
+    # Deterministic memory tracker retains all 5 slots across turns and advances to VERIFY -> CONFIRM
     from app.services.conversation_memory import build_hospital_memory_state
 
     full_hist = [
@@ -108,6 +108,8 @@ def test_system_prompt_playbook_role_alternation_and_tamil_punctuation() -> None
         {"role": "user", "content": "62"},
         {"role": "assistant", "content": "சரிங்க, என்ன பிரச்சனைக்காக டாக்டர பாக்கணும்?"},
         {"role": "user", "content": "மூட்டு வலி இருக்கு"},
+        {"role": "assistant", "content": "சரிங்க, அவங்களுக்கு எந்த date-க்கு appointment book பண்ணணும்?"},
+        {"role": "user", "content": "நாளைக்கு"},
         {"role": "assistant", "content": "சரிங்க, உங்க போன் நம்பர் சொல்ல முடியுமா?"},
     ]
     st_verify = build_hospital_memory_state(full_hist, "9940556677")
@@ -117,6 +119,7 @@ def test_system_prompt_playbook_role_alternation_and_tamil_punctuation() -> None
     assert st_verify.patient_name == "லட்சுமி"
     assert st_verify.patient_age == "62"
     assert "joint pain" in (st_verify.consultation_reason or "")
+    assert st_verify.appointment_date is not None
     assert st_verify.phone_number == "9940556677"
     assert st_verify.action_code == "VERIFY"
     assert "VERIFY" in st_verify.next_action
@@ -124,12 +127,14 @@ def test_system_prompt_playbook_role_alternation_and_tamil_punctuation() -> None
 
     full_hist.extend([
         {"role": "user", "content": "9940556677"},
-        {"role": "assistant", "content": "சரிங்க, செக் பண்ணிக்கலாம். பேரு லட்சுமி, வயசு 62, மூட்டு வலி, போன் நம்பர் 9940556677. இதெல்லாம் சரியா இருக்காங்க?"},
+        {"role": "assistant", "content": "சரிங்க, செக் பண்ணிக்கலாம். பேரு லட்சுமி, வயசு 62, மூட்டு வலி, நாளைக்கு date-ல appointment, போன் நம்பர் 9940556677. இதெல்லாம் சரியா இருக்காங்க?"},
     ])
     st_confirm = build_hospital_memory_state(full_hist, "ஆமா சரி")
     assert st_confirm.already_verified is True
     assert st_confirm.user_confirmed is True
     assert st_confirm.patient_name == "லட்சுமி"  # Confirmation must NEVER overwrite patient name
+    assert st_confirm.state_name == "Booking Appointment"
+    assert st_confirm.booking_progress_reply
     assert "CONFIRM" in st_confirm.next_action
 
     # Regression: "அவங்க பேர் வந்து பானு", confirmation "ஆமா இதெல்லாம் சரிதான்", and STT typo "வைிற வலிக்குது"
@@ -293,10 +298,10 @@ def test_conversation_memory_log_regressions_guardian_regular_caller_clean_reaso
 
     # 5. Ambiguous post-verification reply triggers concise CLARIFY CONFIRMATION (not full re-read)
     verified_hist = [
-        {"role": "user", "content": "என் பேரு ராகுல், 30 வயசு, fever, 7010623482"},
+        {"role": "user", "content": "என் பேரு ராகுல், 30 வயசு, fever, நாளைக்கு, 7010623482"},
         {
             "role": "assistant",
-            "content": "சரிங்க, ஒரு தடவை confirm பண்ணிக்கலாம் — உங்க name ராகுல், age 30, fever-க்காக doctor-அ பாக்கணும், phone number 7010623482. எல்லாம் correct-ஆ இருக்காங்க?",
+            "content": "சரிங்க, ஒரு தடவை confirm பண்ணிக்கலாம் — உங்க name ராகுல், age 30, fever-க்காக நாளைக்கு doctor-அ பாக்கணும், phone number 7010623482. எல்லாம் correct-ஆ இருக்காங்க?",
         },
     ]
     st_ambig = build_hospital_memory_state(verified_hist, "That's it again.")
@@ -391,6 +396,7 @@ def test_session_json_store_and_anti_repetition_guardrail(tmp_path) -> None:
         ("அவங்களோட பேர பானு.", "ta"),
         ("age 52", "ta"),
         ("அவங்களுக்கு romatoid problem இருக்கு.", "ta"),
+        ("நாளைக்கு book பண்ணணும்.", "ta"),
         ("7010623482", "en"),
     ]
     last_state = None
@@ -434,8 +440,9 @@ def test_session_json_store_and_anti_repetition_guardrail(tmp_path) -> None:
     saved_json = json.loads(saved_path.read_text(encoding="utf-8"))
     assert saved_json["booking"]["booking_for"] == "அம்மா"
     assert saved_json["booking"]["patient_name"] == "பானு"
+    assert saved_json["booking"]["appointment_date"] is not None
     assert saved_json["booking"]["phone_digit_style"] == "en"
-    assert len(saved_json["user_inputs"]) == 5
+    assert len(saved_json["user_inputs"]) == 6
 
     # 3. Anti-hallucination & anti-repetition guardrail catches Gemma looping questions or mis-addressing guardian
     fixed_verify, reason1 = validate_reply_against_state(
@@ -494,7 +501,7 @@ def test_session_json_store_and_anti_repetition_guardrail(tmp_path) -> None:
     # 5. peer-1403f95c1900.json Turn 5: formal/syncopated Tamil phone + 'perfect-ஆ இருக்கு' confirmation + 'எரும்பலா'
     st_formal_ph = build_hospital_memory_state(
         [
-            {"role": "user", "content": "என்னோட பேரு ராகுல், age 28, சளி புடிச்சிருக்கு"},
+            {"role": "user", "content": "என்னோட பேரு ராகுல், age 28, சளி புடிச்சிருக்கு, நாளைக்கு"},
             {"role": "assistant", "content": "சரிங்க, உங்க 10-digit phone number சொல்ல முடியுமா?"},
         ],
         "எஸ், ஆஹ், phone number வந்து எலுவது 10 அறுவத்ரெண்டு 3482.",
@@ -504,16 +511,17 @@ def test_session_json_store_and_anti_repetition_guardrail(tmp_path) -> None:
 
     st_perf = build_hospital_memory_state(
         [
-            {"role": "user", "content": "என் பேரு ராகுல், 28 வயசு, சளி, 7010623482"},
+            {"role": "user", "content": "என் பேரு ராகுல், 28 வயசு, சளி, நாளைக்கு, 7010623482"},
             {
                 "role": "assistant",
-                "content": "சரிங்க, உங்க name ராகுல், age 28, cold-க்காக doctor-அ பாக்கணும், phone number 7010623482. எல்லாம் correct-ஆ இருக்கா?",
+                "content": "சரிங்க, உங்க name ராகுல், age 28, cold-க்காக நாளைக்கு doctor-அ பாக்கணும், phone number 7010623482. எல்லாம் correct-ஆ இருக்கா?",
             },
         ],
         "ஹம், எல்லாமே perfect-ஆ இருக்கு.",
     )
     assert st_perf.user_confirmed is True
     assert st_perf.action_code == "CONFIRM"
+    assert st_perf.state_name == "Booking Appointment"
 
     st_dry_cough = build_hospital_memory_state(
         [{"role": "assistant", "content": "என்ன health issue?"}],
@@ -551,6 +559,7 @@ def test_five_state_machine_templates_from_system_prompt() -> None:
     assert len(tmpls["Booking Query"]) == 2
     assert len(tmpls["Collecting Info"]) == 3
     assert len(tmpls["Verification"]) == 2
+    assert len(tmpls["Booking Appointment"]) == 3
     assert len(tmpls["Confirmation"]) == 2
 
     # 1. State: Greeting
@@ -590,27 +599,31 @@ def test_five_state_machine_templates_from_system_prompt() -> None:
     assert st_ci_mom.booking_for == "அம்மா"
     assert not st_ci_mom.fallback_reply.startswith("உங்க பேரு")
 
-    # 4. State: Verification -> uses Verification template + all 4 slots cleanly
+    # 4. State: Verification -> uses Verification template + all 5 slots cleanly
     hist_v = hist_ci + [
         {"role": "user", "content": "எனக்கு தான்."},
         {"role": "assistant", "content": tmpls["Collecting Info"][1]},
         {"role": "user", "content": "என் பேரு ராகுல், age 28, headache"},
+        {"role": "assistant", "content": "சரிங்க, எந்த date-க்கு appointment book பண்ணணும்?"},
+        {"role": "user", "content": "நாளைக்கு"},
         {"role": "assistant", "content": "சரிங்க, உங்க 10-digit phone number சொல்ல முடியுமா?"},
     ]
     st_v = build_hospital_memory_state(hist_v, "7010623482", system_prompt_text=prompt_text)
     assert st_v.state_name == "Verification"
     assert st_v.action_code == "VERIFY"
+    assert st_v.appointment_date is not None
     assert "ராகுல்" in st_v.fallback_reply and "28" in st_v.fallback_reply and "7010623482" in st_v.fallback_reply
     assert validate_reply_against_state(st_v.fallback_reply, st_v)[1] is None
 
-    # 5. State: Confirmation -> recognizes 'கன்ஃபார்ம் ஆயிடுச்சு' & passes guardrail
+    # 5. State: Booking Appointment -> Confirmation
     hist_c = hist_v + [
         {"role": "user", "content": "7010623482"},
         {"role": "assistant", "content": st_v.fallback_reply},
     ]
     st_c = build_hospital_memory_state(hist_c, "ஆமா சரி", system_prompt_text=prompt_text)
-    assert st_c.state_name == "Confirmation"
+    assert st_c.state_name == "Booking Appointment"
     assert st_c.action_code == "CONFIRM"
+    assert st_c.booking_progress_reply in tmpls["Booking Appointment"]
     assert st_c.fallback_reply in tmpls["Confirmation"]
     for t in tmpls["Confirmation"]:
         assert validate_reply_against_state(t, st_c)[1] is None

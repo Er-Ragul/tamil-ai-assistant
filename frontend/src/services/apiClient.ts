@@ -8,6 +8,12 @@ import type { ModelsStatusResponse } from "../types/conversation";
 export interface HealthResponse {
   status: string;
   app: string;
+  ai_title?: string;
+  user_response_wait_seconds?: number;
+  tts_speaker_id?: number;
+  tts_emotion_id?: number;
+  tts_voice_speed?: number;
+  tts_length_scale?: number;
   local_only: boolean;
   low_memory_mode: boolean;
   pipeline_stage: string;

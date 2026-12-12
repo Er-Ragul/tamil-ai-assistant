@@ -12,15 +12,37 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import httpx
 
 from app.config import PromptManager, Settings, get_prompt_manager, get_settings
+from app.services.booking_tool_service import (
+    BOOK_APPOINTMENT_TOOL,
+    CANCEL_APPOINTMENT_TOOL,
+    CHECK_APPOINTMENT_TOOL,
+    RESCHEDULE_APPOINTMENT_TOOL,
+    REVOKE_CANCELLATION_TOOL,
+    BookingToolResult,
+    build_cancel_appointment_payload,
+    build_check_appointment_payload,
+    build_reschedule_appointment_payload,
+    build_revoke_cancellation_payload,
+    build_verified_booking_payload,
+    execute_booking_post,
+    parse_gemma_tool_call,
+)
 from app.services.conversation_memory import (
     AppointmentMemoryState,
     build_hospital_memory_state,
+    format_date_for_speech,
+    parse_state_templates,
+    render_state_template,
+)
+
+TOOL_ACTION_CODES = frozenset(
+    {"CONFIRM", "CHECK_APPOINTMENT", "EXECUTE_RESCHEDULE", "EXECUTE_CANCEL", "EXECUTE_REVOKE"}
 )
 
 logger = logging.getLogger(__name__)
@@ -237,6 +259,7 @@ class LlamaCppLLMService:
 
         # Build / use durable JSON-backed memory state BEFORE trimming display history
         final_user_content = cleaned_user
+        effective_system_prompt = system_prompt
         if is_hospital:
             mem_state = (
                 memory_state
@@ -244,6 +267,19 @@ class LlamaCppLLMService:
                 else build_hospital_memory_state(normalized_hist, cleaned_user, system_prompt_text=system_prompt)
             )
             final_user_content = f"{cleaned_user}{mem_state.format_prompt_block()}"
+            # Compact the 40+ state playbook for llama.cpp's context window: keep header rules + ONLY the active state's
+            # templates (while prompt_manager.get_system_prompt() retains the full file for template rendering/API).
+            marker_idx = system_prompt.find("STATE MACHINE TEMPLATES")
+            if marker_idx > 0 and _estimate_gemma_tokens(system_prompt) > 700:
+                header_part = system_prompt[:marker_idx].strip()
+                active_tmpls = parse_state_templates(system_prompt).get(mem_state.state_name, [])
+                if active_tmpls:
+                    bullets = "\n".join(f"* {t}" for t in active_tmpls)
+                    effective_system_prompt = (
+                        f"{header_part}\n\nACTIVE STATE TEMPLATE:\nState: {mem_state.state_name}\n{bullets}"
+                    )
+                else:
+                    effective_system_prompt = header_part
             if self.settings.log_conversation_text:
                 logger.info(
                     "LLM MEMORY [turn=%d action=%s]: name=%s | age=%s | reason=%s | phone=%s",
@@ -271,7 +307,7 @@ class LlamaCppLLMService:
             512,
             self.settings.llm_context_length - self.settings.llm_max_tokens - 120,
         )
-        base_tokens = _estimate_gemma_tokens(system_prompt) + _estimate_gemma_tokens(final_user_content)
+        base_tokens = _estimate_gemma_tokens(effective_system_prompt) + _estimate_gemma_tokens(final_user_content)
         while normalized_hist:
             hist_tokens = sum(_estimate_gemma_tokens(m["content"]) for m in normalized_hist)
             if base_tokens + hist_tokens <= token_budget:
@@ -281,7 +317,7 @@ class LlamaCppLLMService:
             while normalized_hist and normalized_hist[0]["role"] != "user":
                 normalized_hist.pop(0)
 
-        messages: List[Dict[str, str]] = [{"role": "system", "content": system_prompt}]
+        messages: List[Dict[str, str]] = [{"role": "system", "content": effective_system_prompt}]
         messages.extend(normalized_hist)
         messages.append({"role": "user", "content": final_user_content})
         return messages
@@ -491,6 +527,598 @@ class LlamaCppLLMService:
             tokens_estimated=token_chunks,
             cancelled=cancelled,
         )
+
+    async def invoke_booking_tool(
+        self,
+        mem_state: AppointmentMemoryState,
+        *,
+        session_id: str = "",
+        phone_digit_style: str = "ta",
+        history: Optional[List[Dict[str, str]]] = None,
+        user_text: str = "",
+        api_url_override: Optional[str] = None,
+    ) -> BookingToolResult:
+        """Invoke Gemma 4 E2B with OpenAI-compatible `book_appointment` tool calling, then POST to n8n.
+
+        1. Sends `tools=[BOOK_APPOINTMENT_TOOL]` to local `llama-server` so Gemma emits a structured
+           `book_appointment` tool call containing all 5 collected details.
+        2. Merges/sanitizes arguments against the verified session JSON (preventing 2B digit typos).
+        3. Executes the HTTP POST request to `BOOKING_API_URL` (.env) with the full JSON body.
+        """
+        tool_args: Dict[str, Any] = {}
+        tool_source = "memory_fallback"
+
+        tool_messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You are a hospital appointment booking assistant. All 5 appointment details "
+                    "have been verified by the caller. Immediately call the `book_appointment` tool "
+                    "with the exact values from [BOOKING_JSON]."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"{(user_text or 'confirm').strip()}{mem_state.format_prompt_block()}\n"
+                    "Call `book_appointment` now with patient_name, patient_age, phone_number, "
+                    "reason_for_consultation, appointment_date, and booking_for."
+                ),
+            },
+        ]
+        llm_payload = {
+            "model": self.settings.llama_cpp_model,
+            "messages": tool_messages,
+            "tools": [BOOK_APPOINTMENT_TOOL],
+            "tool_choice": "auto",
+            "temperature": 0.0,
+            "max_tokens": 180,
+            "stream": False,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+
+        try:
+            timeout = httpx.Timeout(min(20.0, self.settings.llama_cpp_timeout_seconds), connect=3.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(f"{self.base_url}/v1/chat/completions", json=llm_payload)
+            if resp.status_code == 200:
+                resp_json = resp.json()
+                fn_name, parsed_args, src = parse_gemma_tool_call(resp_json)
+                if fn_name == "book_appointment" and isinstance(parsed_args, dict):
+                    tool_args = parsed_args
+                    tool_source = src
+                    logger.info(
+                        "Gemma 4 E2B invoked tool `book_appointment` (%s) with args=%s",
+                        src,
+                        json.dumps(tool_args, ensure_ascii=False),
+                    )
+                else:
+                    logger.info(
+                        "Gemma tool response did not emit explicit tool_calls; using verified session JSON for n8n POST."
+                    )
+            else:
+                logger.warning(
+                    "llama-server tool-calling request returned HTTP %d; using verified session JSON for n8n POST.",
+                    resp.status_code,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Gemma tool-calling request skipped (%s); executing n8n POST directly from verified session JSON.",
+                exc,
+            )
+
+        booking_payload = build_verified_booking_payload(
+            patient_name=mem_state.patient_name or "",
+            patient_age=mem_state.patient_age or "",
+            phone_number=mem_state.phone_number or "",
+            reason_for_consultation=mem_state.consultation_reason or "",
+            appointment_date=mem_state.appointment_date or "",
+            booking_for=mem_state.booking_for,
+            is_third_party=mem_state.is_third_party,
+            phone_digit_style=phone_digit_style,
+            session_id=session_id,
+            llm_tool_args=tool_args,
+        )
+        return await execute_booking_post(
+            booking_payload,
+            action="book",
+            api_url=api_url_override,
+            settings=self.settings,
+            tool_call_source=tool_source,
+            tool_arguments=tool_args,
+        )
+
+    async def _call_gemma_for_tool(
+        self,
+        *,
+        expected_tool_name: str,
+        tool_spec: Dict[str, Any],
+        system_instruction: str,
+        user_instruction: str,
+    ) -> Tuple[Dict[str, Any], str]:
+        """Request Gemma 4 E2B to emit a specific OpenAI-compatible tool call."""
+        tool_args: Dict[str, Any] = {}
+        tool_source = "memory_fallback"
+        llm_payload = {
+            "model": self.settings.llama_cpp_model,
+            "messages": [
+                {"role": "system", "content": system_instruction},
+                {"role": "user", "content": user_instruction},
+            ],
+            "tools": [tool_spec],
+            "tool_choice": "auto",
+            "temperature": 0.0,
+            "max_tokens": 160,
+            "stream": False,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        try:
+            timeout = httpx.Timeout(min(20.0, self.settings.llama_cpp_timeout_seconds), connect=3.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(f"{self.base_url}/v1/chat/completions", json=llm_payload)
+            if resp.status_code == 200:
+                fn_name, parsed_args, src = parse_gemma_tool_call(resp.json())
+                if fn_name == expected_tool_name and isinstance(parsed_args, dict):
+                    tool_args = parsed_args
+                    tool_source = src
+                    logger.info(
+                        "Gemma 4 E2B invoked tool `%s` (%s) with args=%s",
+                        expected_tool_name,
+                        src,
+                        json.dumps(tool_args, ensure_ascii=False),
+                    )
+            else:
+                logger.warning(
+                    "llama-server `%s` tool request returned HTTP %d; using verified session state.",
+                    expected_tool_name,
+                    resp.status_code,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Gemma `%s` tool call skipped (%s); executing n8n POST directly from verified session state.",
+                expected_tool_name,
+                exc,
+            )
+        return tool_args, tool_source
+
+    async def invoke_check_appointment_tool(
+        self,
+        phone_number: str,
+        *,
+        session_id: str = "",
+        user_text: str = "",
+        api_url_override: Optional[str] = None,
+    ) -> BookingToolResult:
+        """Invoke Gemma's `check_appointment` tool and POST to n8n CHECK_APPOINTMENT_API_URL."""
+        tool_args, tool_source = await self._call_gemma_for_tool(
+            expected_tool_name="check_appointment",
+            tool_spec=CHECK_APPOINTMENT_TOOL,
+            system_instruction=(
+                "You are a hospital booking assistant. Validate whether an active appointment "
+                "exists for the caller by calling `check_appointment` with their 10-digit phone_number."
+            ),
+            user_instruction=(
+                f"{(user_text or phone_number).strip()}\n"
+                f"Call `check_appointment` now with phone_number=\"{phone_number}\"."
+            ),
+        )
+        payload = build_check_appointment_payload(
+            phone_number=phone_number,
+            session_id=session_id,
+            llm_tool_args=tool_args,
+        )
+        return await execute_booking_post(
+            payload,
+            action="check",
+            api_url=api_url_override,
+            settings=self.settings,
+            tool_call_source=tool_source,
+            tool_arguments=tool_args,
+        )
+
+    async def invoke_reschedule_appointment_tool(
+        self,
+        mem_state: AppointmentMemoryState,
+        *,
+        session_id: str = "",
+        user_text: str = "",
+        api_url_override: Optional[str] = None,
+    ) -> BookingToolResult:
+        """Invoke Gemma's `reschedule_appointment` tool and POST to n8n RESCHEDULE_APPOINTMENT_API_URL."""
+        phone = mem_state.phone_number or ""
+        new_date = mem_state.new_appointment_date or mem_state.appointment_date or ""
+        tool_args, tool_source = await self._call_gemma_for_tool(
+            expected_tool_name="reschedule_appointment",
+            tool_spec=RESCHEDULE_APPOINTMENT_TOOL,
+            system_instruction=(
+                "You are a hospital booking assistant. The caller's existing appointment has been "
+                "verified by phone number and they confirmed rescheduling to a new date. "
+                "Immediately call `reschedule_appointment`."
+            ),
+            user_instruction=(
+                f"{(user_text or 'reschedule').strip()}{mem_state.format_prompt_block()}\n"
+                f"Call `reschedule_appointment` now with phone_number=\"{phone}\" "
+                f"and new_appointment_date=\"{new_date}\"."
+            ),
+        )
+        is_cancelled_match = (
+            str((mem_state.matched_appointment or {}).get("status") or "").strip().lower() == "cancelled"
+        )
+        payload = build_reschedule_appointment_payload(
+            phone_number=phone,
+            new_appointment_date=new_date,
+            previous_appointment_date=mem_state.appointment_date,
+            patient_name=mem_state.patient_name,
+            include_cancelled=is_cancelled_match,
+            session_id=session_id,
+            llm_tool_args=tool_args,
+        )
+        return await execute_booking_post(
+            payload,
+            action="reschedule",
+            api_url=api_url_override,
+            settings=self.settings,
+            tool_call_source=tool_source,
+            tool_arguments=tool_args,
+        )
+
+    async def invoke_cancel_appointment_tool(
+        self,
+        mem_state: AppointmentMemoryState,
+        *,
+        session_id: str = "",
+        cancellation_reason: str = "Requested by caller",
+        user_text: str = "",
+        api_url_override: Optional[str] = None,
+    ) -> BookingToolResult:
+        """Invoke Gemma's `cancel_appointment` tool and POST to n8n CANCEL_APPOINTMENT_API_URL."""
+        phone = mem_state.phone_number or ""
+        tool_args, tool_source = await self._call_gemma_for_tool(
+            expected_tool_name="cancel_appointment",
+            tool_spec=CANCEL_APPOINTMENT_TOOL,
+            system_instruction=(
+                "You are a hospital booking assistant. The caller's existing appointment has been "
+                "verified by phone number and they confirmed cancellation. "
+                "Immediately call `cancel_appointment`."
+            ),
+            user_instruction=(
+                f"{(user_text or 'cancel').strip()}{mem_state.format_prompt_block()}\n"
+                f"Call `cancel_appointment` now with phone_number=\"{phone}\"."
+            ),
+        )
+        payload = build_cancel_appointment_payload(
+            phone_number=phone,
+            cancellation_reason=cancellation_reason,
+            patient_name=mem_state.patient_name,
+            appointment_date=mem_state.appointment_date,
+            session_id=session_id,
+            llm_tool_args=tool_args,
+        )
+        return await execute_booking_post(
+            payload,
+            action="cancel",
+            api_url=api_url_override,
+            settings=self.settings,
+            tool_call_source=tool_source,
+            tool_arguments=tool_args,
+        )
+
+    async def invoke_revoke_cancellation_tool(
+        self,
+        mem_state: AppointmentMemoryState,
+        *,
+        session_id: str = "",
+        user_text: str = "",
+        api_url_override: Optional[str] = None,
+    ) -> BookingToolResult:
+        """Invoke Gemma's `revoke_cancellation` tool and POST to n8n REVOKE_CANCELLATION_API_URL."""
+        phone = mem_state.phone_number or ""
+        tool_args, tool_source = await self._call_gemma_for_tool(
+            expected_tool_name="revoke_cancellation",
+            tool_spec=REVOKE_CANCELLATION_TOOL,
+            system_instruction=(
+                "You are a hospital booking assistant. The caller wants to revoke a cancelled "
+                "appointment and restore it to active booked status. Immediately call `revoke_cancellation`."
+            ),
+            user_instruction=(
+                f"{(user_text or 'revoke cancellation').strip()}{mem_state.format_prompt_block()}\n"
+                f"Call `revoke_cancellation` now with phone_number=\"{phone}\"."
+            ),
+        )
+        payload = build_revoke_cancellation_payload(
+            phone_number=phone,
+            patient_name=mem_state.patient_name,
+            appointment_date=mem_state.appointment_date,
+            session_id=session_id,
+            llm_tool_args=tool_args,
+        )
+        return await execute_booking_post(
+            payload,
+            action="revoke",
+            api_url=api_url_override,
+            settings=self.settings,
+            tool_call_source=tool_source,
+            tool_arguments=tool_args,
+        )
+
+    async def run_appointment_tool_action(
+        self,
+        mem_state: AppointmentMemoryState,
+        *,
+        session_id: str = "",
+        phone_digit_style: str = "ta",
+        history: Optional[List[Dict[str, str]]] = None,
+        user_text: str = "",
+        api_url_override: Optional[str] = None,
+    ) -> Tuple[BookingToolResult, str, Dict[str, Any]]:
+        """Dispatch any tool-triggering state (`CONFIRM`, `CHECK_APPOINTMENT`, `EXECUTE_RESCHEDULE`, `EXECUTE_CANCEL`).
+
+        Returns `(tool_result, final_reply_message, session_booking_updates)`.
+        """
+        code = mem_state.action_code
+        templates = parse_state_templates(self.prompt_manager.get_system_prompt())
+
+        if code == "CHECK_APPOINTMENT":
+            phone = mem_state.phone_number or ""
+            res = await self.invoke_check_appointment_tool(
+                phone,
+                session_id=session_id,
+                user_text=user_text,
+                api_url_override=api_url_override,
+            )
+            if res.status == "not_found" or res.found is False:
+                final_msg = render_state_template(templates, "Appointment Not Found", phone=phone)
+                return res, final_msg, {
+                    "lookup_status": "not_found",
+                    "matched_appointment": None,
+                    "state_name": "Appointment Not Found",
+                    "action_code_next": "APPOINTMENT_NOT_FOUND",
+                }
+            if res.ok and (res.found is True or res.appointment is not None):
+                appt = res.appointment or {}
+                resp_dict = res.response_data if isinstance(res.response_data, dict) else {}
+                is_cancelled = bool(
+                    resp_dict.get("is_cancelled")
+                    or str(appt.get("status") or resp_dict.get("status") or "").strip().lower() == "cancelled"
+                )
+                p_name = str(appt.get("patient_name") or mem_state.patient_name or "").strip()
+                old_date = str(appt.get("appointment_date") or mem_state.appointment_date or "").strip()
+                spoken_old = format_date_for_speech(old_date) if old_date else "முன்னாடி புக் பண்ண"
+                who_lbl = f"பேஷன்ட் {p_name}-க்கு" if p_name else "உங்களுக்கு"
+                # Ignore any accidental new_appointment_date that equals the existing old_date
+                effective_new_date = (
+                    mem_state.new_appointment_date
+                    if (mem_state.new_appointment_date and mem_state.new_appointment_date != old_date)
+                    else None
+                )
+                if mem_state.intent == "cancel":
+                    if is_cancelled:
+                        final_msg = render_state_template(
+                            templates,
+                            "Cancelled Appointment Already Cancelled",
+                            phone=phone,
+                            who=who_lbl,
+                            date=spoken_old,
+                        )
+                        return res, final_msg, {
+                            "lookup_status": "not_found",
+                            "matched_appointment": appt,
+                            "patient_name": p_name or mem_state.patient_name,
+                            "appointment_date": old_date or mem_state.appointment_date,
+                            "state_name": "Cancelled Appointment Already Cancelled",
+                            "action_code_next": "APPOINTMENT_NOT_FOUND",
+                        }
+                    final_msg = render_state_template(
+                        templates,
+                        "Offer Reschedule Or Cancel",
+                        who=who_lbl,
+                        date=spoken_old,
+                    )
+                    next_state = "Offer Reschedule Or Cancel"
+                    next_code = "CONFIRM_CANCEL"
+                else:
+                    if is_cancelled:
+                        if effective_new_date:
+                            spoken_new = format_date_for_speech(effective_new_date)
+                            final_msg = render_state_template(
+                                templates,
+                                "Cancelled Appointment Confirm Reschedule",
+                                phone=phone,
+                                who=who_lbl,
+                                date=spoken_old,
+                                new_date=spoken_new,
+                            )
+                            next_code = "CONFIRM_RESCHEDULE"
+                            next_state = "Cancelled Appointment Confirm Reschedule"
+                        else:
+                            final_msg = render_state_template(
+                                templates,
+                                "Cancelled Appointment Reschedule",
+                                phone=phone,
+                                who=who_lbl,
+                                date=spoken_old,
+                            )
+                            next_code = "ASK_RESCHEDULE_DATE"
+                            next_state = "Cancelled Appointment Reschedule"
+                    elif effective_new_date:
+                        spoken_new = format_date_for_speech(effective_new_date)
+                        final_msg = render_state_template(
+                            templates,
+                            "Confirm Reschedule",
+                            who=who_lbl,
+                            date=spoken_old,
+                            new_date=spoken_new,
+                        )
+                        next_code = "CONFIRM_RESCHEDULE"
+                        next_state = "Confirm Reschedule"
+                    else:
+                        final_msg = render_state_template(
+                            templates,
+                            "Found Appointment Ask Reschedule Date",
+                            who=who_lbl,
+                            date=spoken_old,
+                        )
+                        next_code = "ASK_RESCHEDULE_DATE"
+                        next_state = "Found Appointment Ask Reschedule Date"
+                updates: Dict[str, Any] = {
+                    "lookup_status": "found",
+                    "matched_appointment": appt,
+                    "new_appointment_date": effective_new_date,
+                    "state_name": next_state,
+                    "action_code_next": next_code,
+                }
+                if p_name:
+                    updates["patient_name"] = p_name
+                if old_date:
+                    updates["appointment_date"] = old_date
+                return res, final_msg, updates
+
+            final_msg = render_state_template(templates, "Server Error")
+            return res, final_msg, {"lookup_status": None, "action_code_next": "CHECK_APPOINTMENT"}
+
+        if code == "EXECUTE_RESCHEDULE":
+            res = await self.invoke_reschedule_appointment_tool(
+                mem_state,
+                session_id=session_id,
+                user_text=user_text,
+                api_url_override=api_url_override,
+            )
+            if res.status == "not_found" or res.found is False:
+                final_msg = render_state_template(
+                    templates,
+                    "Appointment Not Found",
+                    phone=mem_state.phone_number or "",
+                )
+                return res, final_msg, {
+                    "lookup_status": "not_found",
+                    "matched_appointment": None,
+                    "new_appointment_date": None,
+                    "state_name": "Appointment Not Found",
+                    "action_code_next": "APPOINTMENT_NOT_FOUND",
+                }
+            if res.ok or res.status == "not_configured":
+                new_date = mem_state.new_appointment_date or mem_state.appointment_date or ""
+                spoken_new = format_date_for_speech(new_date)
+                final_msg = render_state_template(
+                    templates,
+                    "Reschedule Confirmed",
+                    new_date=spoken_new,
+                )
+                return res, final_msg, {
+                    "appointment_date": new_date,
+                    "new_appointment_date": None,
+                    "state_name": "Reschedule Confirmed",
+                    "verified": True,
+                    "confirmed": True,
+                    "action_completed": True,
+                    "action_code_next": "EXECUTE_RESCHEDULE",
+                }
+            final_msg = render_state_template(templates, "Server Error")
+            return res, final_msg, {"action_code_next": "CONFIRM_RESCHEDULE"}
+
+        if code == "EXECUTE_CANCEL":
+            res = await self.invoke_cancel_appointment_tool(
+                mem_state,
+                session_id=session_id,
+                user_text=user_text,
+                api_url_override=api_url_override,
+            )
+            if res.status == "not_found" or res.found is False:
+                final_msg = render_state_template(
+                    templates,
+                    "Appointment Not Found",
+                    phone=mem_state.phone_number or "",
+                )
+                return res, final_msg, {
+                    "lookup_status": "not_found",
+                    "matched_appointment": None,
+                    "state_name": "Appointment Not Found",
+                    "action_code_next": "APPOINTMENT_NOT_FOUND",
+                }
+            if res.ok or res.status == "not_configured":
+                final_msg = render_state_template(templates, "Cancel Confirmed")
+                return res, final_msg, {
+                    "state_name": "Cancel Confirmed",
+                    "verified": True,
+                    "confirmed": True,
+                    "action_completed": True,
+                    "action_code_next": "EXECUTE_CANCEL",
+                }
+            final_msg = render_state_template(templates, "Server Error")
+            return res, final_msg, {"action_code_next": "CONFIRM_CANCEL"}
+
+        if code == "EXECUTE_REVOKE":
+            res = await self.invoke_revoke_cancellation_tool(
+                mem_state,
+                session_id=session_id,
+                user_text=user_text,
+                api_url_override=api_url_override,
+            )
+            if res.status == "not_found" or res.found is False:
+                final_msg = render_state_template(
+                    templates,
+                    "Revoke Not Found",
+                    phone=mem_state.phone_number or "",
+                )
+                return res, final_msg, {
+                    "lookup_status": "not_found",
+                    "matched_appointment": None,
+                    "state_name": "Revoke Not Found",
+                    "action_code_next": "APPOINTMENT_NOT_FOUND",
+                }
+            if res.ok or res.status == "not_configured":
+                appt = res.appointment or {}
+                p_name = str(appt.get("patient_name") or mem_state.patient_name or "").strip()
+                dt_str = str(appt.get("appointment_date") or mem_state.appointment_date or "").strip()
+                spoken_dt = format_date_for_speech(dt_str) if dt_str else ""
+                who_lbl = f"பேஷன்ட் {p_name}-க்கு" if p_name else "உங்க"
+                final_msg = render_state_template(
+                    templates,
+                    "Revoke Confirmed",
+                    who=who_lbl,
+                    date=spoken_dt,
+                )
+                updates_rv: Dict[str, Any] = {
+                    "lookup_status": "found",
+                    "matched_appointment": appt or mem_state.matched_appointment,
+                    "state_name": "Revoke Confirmed",
+                    "verified": True,
+                    "confirmed": True,
+                    "action_completed": True,
+                    "action_code_next": "EXECUTE_REVOKE",
+                }
+                if p_name:
+                    updates_rv["patient_name"] = p_name
+                if dt_str:
+                    updates_rv["appointment_date"] = dt_str
+                return res, final_msg, updates_rv
+            final_msg = render_state_template(templates, "Server Error")
+            return res, final_msg, {"action_code_next": "EXECUTE_REVOKE"}
+
+        # Default: CONFIRM -> book_appointment
+        res = await self.invoke_booking_tool(
+            mem_state,
+            session_id=session_id,
+            phone_digit_style=phone_digit_style,
+            history=history,
+            user_text=user_text,
+            api_url_override=api_url_override,
+        )
+        if res.ok or res.status == "not_configured":
+            return res, mem_state.fallback_reply, {
+                "state_name": "Confirmation",
+                "verified": True,
+                "confirmed": True,
+                "action_completed": True,
+                "action_code_next": "CONFIRM",
+            }
+        final_msg = render_state_template(templates, "Server Error")
+        return res, final_msg, {
+            "state_name": "Verification",
+            "verified": True,
+            "confirmed": False,
+            "action_code_next": "VERIFY",
+        }
 
 
 _llm_instance: Optional[LlamaCppLLMService] = None
