@@ -79,7 +79,7 @@ def test_prompt_rest_api_endpoints_and_restore() -> None:
         orig = client.get("/api/prompt")
         assert orig.status_code == 200
         orig_data = orig.json()
-        orig_content = orig_data["content"]
+        orig_raw_content = orig_data.get("raw_content") or orig_data["content"]
         preset_ids = [p["id"] for p in orig_data["presets"]]
         assert "hospital_receptionist" in preset_ids
         assert "default_assistant" in preset_ids
@@ -94,5 +94,5 @@ def test_prompt_rest_api_endpoints_and_restore() -> None:
             assert custom.status_code == 200
             assert "நூலக உதவியாளர்" in custom.json()["content"]
         finally:
-            # Restore original prompt file cleanly
-            client.put("/api/prompt", json={"content": orig_content})
+            # Restore original unified multi-persona prompt file cleanly
+            client.put("/api/prompt", json={"content": orig_raw_content})

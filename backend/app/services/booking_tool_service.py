@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
+from app.config.persona_tools import PersonaToolsRegistry, get_persona_tools_registry
 from app.config.settings import Settings, get_settings, reload_env_settings
 
 logger = logging.getLogger(__name__)
@@ -256,9 +257,18 @@ def parse_gemma_tool_call(
             if parsed is not None:
                 return str(name), parsed, "gemma_tool_call"
 
-    # 2. Fallback: raw Gemma 4 tool tag emitted inside message.content
+    # 2. Fallback: raw Qwen `<tool_call>{...}</tool_call>` or Gemma 4 tool tag inside message.content
     content = (message.get("content") or "").strip()
     if content:
+        m_qwen = re.search(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", content, re.DOTALL | re.IGNORECASE)
+        if m_qwen:
+            parsed_q = _parse_loose_gemma_object(m_qwen.group(1))
+            if isinstance(parsed_q, dict) and parsed_q.get("name"):
+                q_args = parsed_q.get("arguments") or parsed_q.get("parameters") or {}
+                if isinstance(q_args, str):
+                    q_args = _parse_loose_gemma_object(q_args) or {}
+                if isinstance(q_args, dict):
+                    return str(parsed_q["name"]), q_args, "qwen_tool_call"
         m_raw = _GEMMA_RAW_TOOL_RE.search(content)
         if m_raw:
             parsed = _parse_loose_gemma_object(m_raw.group(2))
@@ -675,3 +685,54 @@ async def execute_booking_post(
             tool_call_source=tool_call_source,
             tool_arguments=tool_arguments or {},
         )
+
+
+async def execute_persona_tool(
+    tool_name: str,
+    payload: Dict[str, Any],
+    *,
+    persona: Optional[str] = None,
+    api_url: Optional[str] = None,
+    settings: Optional[Settings] = None,
+    registry: Optional[PersonaToolsRegistry] = None,
+    tool_call_source: str = "gemma_tool_call",
+    tool_arguments: Optional[Dict[str, Any]] = None,
+) -> BookingToolResult:
+    """Authorize and execute a persona-permitted n8n workflow tool defined in `tools_config.json`.
+
+    Strictly blocks any tool not listed in the active persona's `enabled_tools` allowlist.
+    """
+    reg = registry or get_persona_tools_registry()
+    active_persona = reg.get_active_persona(persona)
+    entry = reg.get_tool_entry(tool_name, persona=active_persona)
+    if entry is None:
+        logger.warning(
+            "Blocked unauthorized tool '%s' for active persona '%s'",
+            tool_name,
+            active_persona,
+        )
+        return BookingToolResult(
+            ok=False,
+            status="unauthorized_tool",
+            action=tool_name,
+            api_url="",
+            payload=payload,
+            error=f"Tool '{tool_name}' is not permitted for persona '{active_persona}'.",
+            tool_call_source=tool_call_source,
+            tool_arguments=tool_arguments or {},
+        )
+
+    action = str(entry.get("action") or tool_name).strip()
+    resolved_url = (api_url or "").strip() or reg.resolve_tool_endpoint(
+        tool_name,
+        persona=active_persona,
+        settings=settings,
+    )
+    return await execute_booking_post(
+        payload,
+        action=action,
+        api_url=resolved_url,
+        settings=settings,
+        tool_call_source=tool_call_source,
+        tool_arguments=tool_arguments,
+    )

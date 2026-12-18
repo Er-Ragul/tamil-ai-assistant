@@ -214,7 +214,6 @@ State: Emergency
 State: Silence Prompt
 * Hello, line-ல இருக்கீங்களா? சொல்லுங்க, நான் கேட்டுட்டு தான் இருக்கேன்.
 * Hello, என் voice கேக்குதா? உங்க response-க்காக wait பண்றேன்.
-* Sir, Madam, line-ல இருக்கீங்களா? சொல்லுங்க, எப்படி help பண்ணலாம்?
 
 State: Silence Followup
 * Hello, இன்னும் line-ல இருக்கீங்களா? கொஞ்சம் respond பண்ண முடியுமா?

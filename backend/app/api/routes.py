@@ -13,9 +13,15 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.audio.processing import AudioValidationError, validate_and_prepare_pcm16k
-from app.config import Settings, get_prompt_manager, get_settings, reload_env_settings
+from app.config import (
+    Settings,
+    get_persona_tools_registry,
+    get_prompt_manager,
+    get_settings,
+    reload_env_settings,
+)
 from app.models.manager import get_model_manager
-from app.models.registry import MODEL_SPECS
+from app.models.registry import LLM_MODEL_PRESETS, MODEL_SPECS
 from app.services.conversation_memory import build_hospital_memory_state
 from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm_service
 from app.services.pipeline_queue import get_inference_queue
@@ -77,6 +83,19 @@ async def apply_prompt_preset(preset_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.get("/personas")
+async def list_personas() -> Dict[str, Any]:
+    pm = get_prompt_manager()
+    reg = get_persona_tools_registry()
+    active = reg.get_active_persona()
+    return {
+        "active_persona": active,
+        "permitted_tools": reg.get_permitted_tool_names(active),
+        "prompt_personas": pm.list_personas(),
+        "tools_personas": reg.list_personas(),
+    }
+
+
 @router.get("/health")
 async def health_check() -> Dict[str, Any]:
     settings = get_settings()
@@ -88,6 +107,7 @@ async def health_check() -> Dict[str, Any]:
         tts_emotion_id = fresh.tts_emotion_id
         tts_voice_speed = fresh.tts_voice_speed
         tts_length_scale = fresh.tts_length_scale
+        enable_cellular_calls = fresh.enable_cellular_calls
     except Exception:
         ai_title = settings.ai_title
         user_response_wait_seconds = settings.user_response_wait_seconds
@@ -95,15 +115,24 @@ async def health_check() -> Dict[str, Any]:
         tts_emotion_id = settings.tts_emotion_id
         tts_voice_speed = settings.tts_voice_speed
         tts_length_scale = settings.tts_length_scale
+        enable_cellular_calls = settings.enable_cellular_calls
     manager = get_model_manager()
     llm = get_llm_service()
     queue = get_inference_queue()
+    reg = get_persona_tools_registry()
+    active_persona = reg.get_active_persona()
     llm_health = await llm.check_health()
 
     return {
         "status": "ok",
         "app": "Tamil Voice AI",
         "ai_title": ai_title,
+        "persona": active_persona,
+        "available_personas": get_prompt_manager().list_personas(),
+        "permitted_tools": reg.get_permitted_tool_names(active_persona),
+        "llm_model": llm.active_model_name,
+        "available_llm_presets": list(LLM_MODEL_PRESETS.keys()),
+        "cellular_calls_enabled": enable_cellular_calls,
         "user_response_wait_seconds": user_response_wait_seconds,
         "tts_speaker_id": tts_speaker_id,
         "tts_emotion_id": tts_emotion_id,
@@ -127,13 +156,14 @@ async def models_status() -> Dict[str, Any]:
 
 @router.post("/models/{model_id}/load")
 async def load_model(model_id: str) -> Dict[str, Any]:
-    if model_id not in MODEL_SPECS:
+    manager = get_model_manager()
+    canonical_id = manager.canonical_model_id(model_id)
+    if canonical_id not in MODEL_SPECS:
         raise HTTPException(status_code=404, detail=f"Unknown model_id '{model_id}'")
 
-    manager = get_model_manager()
     queue = get_inference_queue()
 
-    if model_id == "gemma_llm":
+    if canonical_id == "llm":
         llm = get_llm_service()
         health = await llm.check_health()
         info = manager.check_llama_cpp_installation()
@@ -146,16 +176,16 @@ async def load_model(model_id: str) -> Dict[str, Any]:
                     "weights_cached": info["weights_cached"],
                 },
             )
-        return {"model_id": model_id, "status": "ready", "llama_cpp": health}
+        return {"model_id": canonical_id, "status": "ready", "llama_cpp": health}
 
-    async with queue.acquire(f"load:{model_id}"):
+    async with queue.acquire(f"load:{canonical_id}"):
         try:
-            if model_id == "silero_vad":
-                await asyncio.to_thread(manager.ensure_downloaded, model_id)
-            elif model_id == "parakeet_tamil_stt":
+            if canonical_id == "silero_vad":
+                await asyncio.to_thread(manager.ensure_downloaded, canonical_id)
+            elif canonical_id == "parakeet_tamil_stt":
                 stt = get_stt_service()
                 await asyncio.to_thread(stt.load, True)
-            elif model_id == "ninada_tts":
+            elif canonical_id == "ninada_tts":
                 tts = get_tts_service()
                 await asyncio.to_thread(tts.load, True)
         except Exception as exc:
@@ -166,13 +196,14 @@ async def load_model(model_id: str) -> Dict[str, Any]:
 
 @router.post("/models/{model_id}/unload")
 async def unload_model(model_id: str) -> Dict[str, Any]:
-    if model_id not in MODEL_SPECS:
+    canonical_id = get_model_manager().canonical_model_id(model_id)
+    if canonical_id not in MODEL_SPECS:
         raise HTTPException(status_code=404, detail=f"Unknown model_id '{model_id}'")
 
     queue = get_inference_queue()
-    if model_id == "parakeet_tamil_stt":
+    if canonical_id == "parakeet_tamil_stt":
         get_stt_service().unload()
-    elif model_id == "ninada_tts":
+    elif canonical_id == "ninada_tts":
         get_tts_service().unload()
     queue.release_unused_memory()
     return get_model_manager().get_all_statuses()
@@ -275,10 +306,15 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
     llm = get_llm_service()
     queue = get_inference_queue()
     history = [item.model_dump() for item in body.history]
-    mem_state = build_hospital_memory_state(
-        history,
-        body.message,
-        system_prompt_text=llm.prompt_manager.get_system_prompt(),
+    is_hospital = llm.is_hospital_booking_prompt()
+    mem_state = (
+        build_hospital_memory_state(
+            history,
+            body.message,
+            system_prompt_text=llm.prompt_manager.get_system_prompt(),
+        )
+        if is_hospital
+        else None
     )
 
     if body.stream:
@@ -287,7 +323,7 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
         async def event_stream():
             async with queue.acquire("llm"):
                 try:
-                    if mem_state.action_code in TOOL_ACTION_CODES:
+                    if mem_state is not None and mem_state.action_code in TOOL_ACTION_CODES:
                         progress_msg = mem_state.booking_progress_reply or (
                             "சரிங்க, ஒரு நிமிஷம் இருங்க — இப்போ உங்க request process பண்ணிட்டு இருக்கேன்."
                         )
@@ -302,6 +338,21 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                         yield f"data: {json.dumps({'type': 'delta', 'text': full_reply}, ensure_ascii=False)}\n\n"
                         yield f"data: {json.dumps({'type': 'done', 'text': full_reply, 'booking_tool': booking_res.to_log_dict()}, ensure_ascii=False)}\n\n"
                         return
+
+                    if mem_state is None and llm.tools_registry.get_permitted_tool_names():
+                        dyn = await llm.run_dynamic_persona_tool_turn(
+                            body.message,
+                            history=history,
+                            temperature=body.temperature,
+                            max_tokens=body.max_tokens,
+                        )
+                        if dyn is not None:
+                            dyn_reply, dyn_tool = dyn
+                            if dyn_tool is not None:
+                                yield f"data: {json.dumps({'type': 'booking_tool_result', 'result': dyn_tool.to_log_dict()}, ensure_ascii=False)}\n\n"
+                            yield f"data: {json.dumps({'type': 'delta', 'text': dyn_reply}, ensure_ascii=False)}\n\n"
+                            yield f"data: {json.dumps({'type': 'done', 'text': dyn_reply, 'tool': dyn_tool.to_log_dict() if dyn_tool else None}, ensure_ascii=False)}\n\n"
+                            return
 
                     async for ev in llm.stream_chat(
                         body.message,
@@ -320,7 +371,7 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
         return StreamingResponse(event_stream(), media_type="text/event-stream")
 
     t0 = time.perf_counter()
-    if mem_state.action_code in TOOL_ACTION_CODES:
+    if mem_state is not None and mem_state.action_code in TOOL_ACTION_CODES:
         async with queue.acquire("llm"):
             booking_res, final_text, _updates = await llm.run_appointment_tool_action(
                 mem_state,
@@ -335,12 +386,36 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
             "booking_progress_reply": progress_msg,
             "confirmation_reply": final_text,
             "booking_tool": booking_res.to_log_dict(),
-            "model": get_settings().llama_cpp_model,
+            "persona": llm.tools_registry.get_active_persona(),
+            "model": llm.active_model_name,
             "metrics": {
                 "booking_api_ms": booking_res.duration_ms,
                 "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             },
         }
+
+    if mem_state is None and llm.tools_registry.get_permitted_tool_names():
+        async with queue.acquire("llm"):
+            try:
+                dyn = await llm.run_dynamic_persona_tool_turn(
+                    body.message,
+                    history=history,
+                    temperature=body.temperature,
+                    max_tokens=body.max_tokens,
+                )
+            except LLMServiceError as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+        if dyn is not None:
+            dyn_reply, dyn_tool = dyn
+            return {
+                "reply": dyn_reply,
+                "tool": dyn_tool.to_log_dict() if dyn_tool else None,
+                "persona": llm.tools_registry.get_active_persona(),
+                "model": llm.active_model_name,
+                "metrics": {
+                    "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                },
+            }
 
     async with queue.acquire("llm"):
         try:
@@ -355,7 +430,8 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
 
     return {
         "reply": res.text,
-        "model": get_settings().llama_cpp_model,
+        "persona": llm.tools_registry.get_active_persona(),
+        "model": llm.active_model_name,
         "metrics": {
             "llm_first_token_ms": res.first_token_ms,
             "llm_completion_ms": res.completion_ms,

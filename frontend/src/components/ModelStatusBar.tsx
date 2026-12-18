@@ -13,10 +13,17 @@ export const ModelStatusBar: React.FC<ModelStatusBarProps> = ({
   onOpenSettings,
 }) => {
   const m = modelsStatus?.models;
+  const llmInfo = m?.llm ?? m?.gemma_llm;
+  const llmDisplay = llmInfo?.display_name ?? "";
+  const llmLabel = llmDisplay.toLowerCase().includes("qwen")
+    ? "Qwen 3.5"
+    : llmDisplay.toLowerCase().includes("gemma")
+      ? "Gemma 4"
+      : "LLM";
   const items = [
     { label: "VAD", status: m?.silero_vad?.status ?? "loading" },
     { label: "STT", status: m?.parakeet_tamil_stt?.status ?? "loading" },
-    { label: "Gemma 4", status: m?.gemma_llm?.status ?? "loading" },
+    { label: llmLabel, status: llmInfo?.status ?? "loading" },
     { label: "TTS", status: m?.ninada_tts?.status ?? "loading" },
   ];
 

@@ -247,17 +247,48 @@ _ASKED_BOOKING_FOR_RE = re.compile(
 )
 
 
-def parse_state_templates(prompt_text: Optional[str]) -> Dict[str, List[str]]:
-    """Extract `State: <Name>` bullet templates from system_prompt.txt with safe defaults."""
-    templates: Dict[str, List[str]] = {k: list(v) for k, v in _DEFAULT_STATE_TEMPLATES.items()}
+def parse_state_templates(prompt_text: Optional[str], *, persona: Optional[str] = None) -> Dict[str, List[str]]:
+    """Extract `State: <Name>` bullet templates from the active persona section of system_prompt.txt."""
+    from app.config.persona_tools import get_persona_tools_registry
+    from app.config.prompt_loader import parse_persona_sections, resolve_persona_prompt_text
+
+    reg = get_persona_tools_registry()
+    if persona is not None:
+        use_hospital_defaults = reg.is_hospital_booking_persona(persona)
+    elif prompt_text:
+        _, sections = parse_persona_sections(prompt_text)
+        if sections:
+            use_hospital_defaults = reg.is_hospital_booking_persona()
+        else:
+            # Already-resolved or plain single-persona prompt: ONLY inherit hospital defaults if
+            # the prompt itself is actually a Rahul Hospital booking prompt!
+            low = prompt_text.lower()
+            use_hospital_defaults = (
+                ("ராகுல்" in prompt_text or "rahul" in low)
+                and ("அப்பாயிண்ட்மென்ட்" in prompt_text or "appointment" in low)
+            )
+    else:
+        use_hospital_defaults = reg.is_hospital_booking_persona()
+
+    if use_hospital_defaults:
+        templates: Dict[str, List[str]] = {k: list(v) for k, v in _DEFAULT_STATE_TEMPLATES.items()}
+    else:
+        # Non-hospital personas only inherit universal voice-call defaults (silence/goodbye/error)
+        templates = {
+            k: list(_DEFAULT_STATE_TEMPLATES[k])
+            for k in ("Silence Prompt", "Silence Followup", "Silence Hangup", "Goodbye", "Server Error")
+            if k in _DEFAULT_STATE_TEMPLATES
+        }
+
     if not prompt_text:
         return templates
 
+    scoped_text = resolve_persona_prompt_text(prompt_text, persona=persona)
     parsed: Dict[str, List[str]] = {}
     current_state: Optional[str] = None
     canonical_map = {k.lower(): k for k in _DEFAULT_STATE_TEMPLATES}
 
-    for line in prompt_text.splitlines():
+    for line in scoped_text.splitlines():
         m_state = _STATE_HEADER_RE.match(line)
         if m_state:
             raw_name = m_state.group(1).strip()
@@ -619,6 +650,12 @@ _GOODBYE_RE = re.compile(
     r"thanks|thank\s*you|bye|goodbye|nothing\s*else|nothing\s*more|that'?s\s*all|no\s*thanks|no\s*more|done)(?:ங்க|பா)?[\s,!.?]*$",
     re.IGNORECASE,
 )
+
+
+def is_explicit_goodbye(text: Optional[str]) -> bool:
+    """Return True if the user utterance is a clear call-ending goodbye (safe for any persona)."""
+    cleaned = (text or "").strip()
+    return bool(cleaned and _GOODBYE_RE.match(cleaned))
 
 _NON_NAME_WORDS = frozenset({
     "ஹலோ", "ஹெல்லோ", "ஹல்லோ", "வணக்கம்", "ஹாய்", "hello", "hi", "hey", "ok", "okay", "yes", "no", "சரி", "சரிங்க",

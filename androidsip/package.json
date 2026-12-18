@@ -1,0 +1,19 @@
+{
+  "name": "androidsip",
+  "version": "1.0.0",
+  "main": "index.js",
+  "dependencies": {
+    "expo": "~58.1.4",
+    "expo-status-bar": "~58.0.6",
+    "react": "19.3.0",
+    "react-native": "0.88.2"
+  },
+  "scripts": {
+    "start": "expo start",
+    "prebuild": "expo prebuild --platform android",
+    "prebuild:clean": "expo prebuild --platform android --clean",
+    "android": "expo run:android",
+    "web": "expo start --web"
+  },
+  "private": true
+}

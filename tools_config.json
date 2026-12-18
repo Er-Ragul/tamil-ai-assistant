@@ -1,0 +1,204 @@
+{
+  "version": "1.0",
+  "default_persona": "RECEPTIONIST",
+  "persona_aliases": {
+    "REPTIONIST": "RECEPTIONIST",
+    "HOSPITAL_RECEPTIONIST": "RECEPTIONIST",
+    "ASSISTANT": "GENERAL_ASSISTANT",
+    "DEFAULT_ASSISTANT": "GENERAL_ASSISTANT",
+    "TUTOR": "TAMIL_TUTOR"
+  },
+  "personas": {
+    "RECEPTIONIST": {
+      "display_name": "Hospital Receptionist (Tamil / Tanglish)",
+      "description": "Rahul Multi Speciality Hospital appointment booking, lookup, reschedule, cancellation, and revocation agent.",
+      "hospital_booking_mode": true,
+      "enabled_tools": [
+        "book_appointment",
+        "check_appointment",
+        "reschedule_appointment",
+        "cancel_appointment",
+        "revoke_cancellation"
+      ],
+      "tools": {
+        "book_appointment": {
+          "action": "book",
+          "http_method": "POST",
+          "endpoint_env": "BOOKING_API_URL",
+          "endpoint_url": "",
+          "timeout_seconds": 15,
+          "schema": {
+            "type": "function",
+            "function": {
+              "name": "book_appointment",
+              "description": "Submit a verified hospital appointment booking via HTTP POST to the n8n webhook configured in BOOKING_API_URL (.env). Call this ONLY after all 5 required fields (patient_name, patient_age, phone_number, reason_for_consultation, appointment_date) are collected and confirmed.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "patient_name": {
+                    "type": "string",
+                    "description": "Patient name (including initial if provided, e.g. 'V. பானு' or 'ராகுல்')."
+                  },
+                  "patient_age": {
+                    "type": "string",
+                    "description": "Patient age in years (e.g. '28')."
+                  },
+                  "phone_number": {
+                    "type": "string",
+                    "description": "Verified 10-digit contact phone number (e.g. '7010623482')."
+                  },
+                  "reason_for_consultation": {
+                    "type": "string",
+                    "description": "Clean reason / health issue for doctor consultation (e.g. 'fever, headache')."
+                  },
+                  "appointment_date": {
+                    "type": "string",
+                    "description": "Appointment booking date in YYYY-MM-DD format (e.g. '2026-12-16')."
+                  },
+                  "booking_for": {
+                    "type": "string",
+                    "description": "Who the appointment is for ('self' or family/guardian relation like 'அம்மா')."
+                  }
+                },
+                "required": [
+                  "patient_name",
+                  "patient_age",
+                  "phone_number",
+                  "reason_for_consultation",
+                  "appointment_date"
+                ]
+              }
+            }
+          }
+        },
+        "check_appointment": {
+          "action": "check",
+          "http_method": "POST",
+          "endpoint_env": "CHECK_APPOINTMENT_API_URL",
+          "endpoint_url": "",
+          "timeout_seconds": 15,
+          "schema": {
+            "type": "function",
+            "function": {
+              "name": "check_appointment",
+              "description": "Cross-check MongoDB via CHECK_APPOINTMENT_API_URL (.env) using the caller's 10-digit phone number to verify whether an active or cancelled appointment exists before rescheduling or cancelling.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "phone_number": {
+                    "type": "string",
+                    "description": "Caller's 10-digit registered phone number (e.g. '7010623482')."
+                  }
+                },
+                "required": [
+                  "phone_number"
+                ]
+              }
+            }
+          }
+        },
+        "reschedule_appointment": {
+          "action": "reschedule",
+          "http_method": "POST",
+          "endpoint_env": "RESCHEDULE_APPOINTMENT_API_URL",
+          "endpoint_url": "",
+          "timeout_seconds": 15,
+          "schema": {
+            "type": "function",
+            "function": {
+              "name": "reschedule_appointment",
+              "description": "Reschedule an existing verified appointment in MongoDB via RESCHEDULE_APPOINTMENT_API_URL (.env) to a new appointment date.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "phone_number": {
+                    "type": "string",
+                    "description": "Verified 10-digit registered phone number."
+                  },
+                  "new_appointment_date": {
+                    "type": "string",
+                    "description": "New appointment date in YYYY-MM-DD format (e.g. '2026-12-17')."
+                  }
+                },
+                "required": [
+                  "phone_number",
+                  "new_appointment_date"
+                ]
+              }
+            }
+          }
+        },
+        "cancel_appointment": {
+          "action": "cancel",
+          "http_method": "POST",
+          "endpoint_env": "CANCEL_APPOINTMENT_API_URL",
+          "endpoint_url": "",
+          "timeout_seconds": 15,
+          "schema": {
+            "type": "function",
+            "function": {
+              "name": "cancel_appointment",
+              "description": "Cancel an existing verified appointment in MongoDB via CANCEL_APPOINTMENT_API_URL (.env) using the caller's 10-digit phone number.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "phone_number": {
+                    "type": "string",
+                    "description": "Verified 10-digit registered phone number."
+                  },
+                  "cancellation_reason": {
+                    "type": "string",
+                    "description": "Optional reason for cancellation."
+                  }
+                },
+                "required": [
+                  "phone_number"
+                ]
+              }
+            }
+          }
+        },
+        "revoke_cancellation": {
+          "action": "revoke",
+          "http_method": "POST",
+          "endpoint_env": "REVOKE_CANCELLATION_API_URL",
+          "endpoint_url": "",
+          "timeout_seconds": 15,
+          "schema": {
+            "type": "function",
+            "function": {
+              "name": "revoke_cancellation",
+              "description": "Revoke a cancelled appointment and restore its status back to 'booked' in MongoDB via REVOKE_CANCELLATION_API_URL (.env) using the caller's 10-digit phone number.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "phone_number": {
+                    "type": "string",
+                    "description": "Verified 10-digit registered phone number of the cancelled appointment."
+                  }
+                },
+                "required": [
+                  "phone_number"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "GENERAL_ASSISTANT": {
+      "display_name": "General Tamil / Tanglish Voice Assistant",
+      "description": "Friendly everyday conversational Tamil/Tanglish assistant with zero hospital database access by default.",
+      "hospital_booking_mode": false,
+      "enabled_tools": [],
+      "tools": {}
+    },
+    "TAMIL_TUTOR": {
+      "display_name": "Spoken Tamil Language Tutor",
+      "description": "Patient spoken Tamil & Tanglish tutor helping learners practice everyday Tamil sentences.",
+      "hospital_booking_mode": false,
+      "enabled_tools": [],
+      "tools": {}
+    }
+  }
+}

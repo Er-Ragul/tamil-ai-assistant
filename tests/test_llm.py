@@ -73,9 +73,9 @@ async def test_gemma4_e2b_supports_mid_stream_interruption() -> None:
 def test_system_prompt_playbook_role_alternation_and_tamil_punctuation() -> None:
     from app.services.llm_service import normalize_tamil_punctuation
 
-    llm = LlamaCppLLMService()
+    llm = LlamaCppLLMService(settings=Settings(persona="RECEPTIONIST"))
     assert llm.prompt_manager.prompt_path.name == "system_prompt.txt"
-    prompt_text = llm.prompt_manager.get_system_prompt()
+    prompt_text = llm.prompt_manager.get_system_prompt(persona="RECEPTIONIST")
     assert "Rahul Multi Speciality Hospital" in prompt_text
     assert "BOOKING_JSON" in prompt_text
     assert "appointment" in prompt_text.lower()
@@ -551,9 +551,9 @@ def test_five_state_machine_templates_from_system_prompt() -> None:
         validate_reply_against_state,
     )
 
-    llm = LlamaCppLLMService()
-    prompt_text = llm.prompt_manager.get_system_prompt()
-    tmpls = parse_state_templates(prompt_text)
+    llm = LlamaCppLLMService(settings=Settings(persona="RECEPTIONIST"))
+    prompt_text = llm.prompt_manager.get_system_prompt(persona="RECEPTIONIST")
+    tmpls = parse_state_templates(prompt_text, persona="RECEPTIONIST")
 
     assert len(tmpls["Greeting"]) == 2
     assert len(tmpls["Booking Query"]) == 2
@@ -636,3 +636,120 @@ def test_five_state_machine_templates_from_system_prompt() -> None:
     st_after = build_hospital_memory_state(hist_after, "சரி ஓகே", system_prompt_text=prompt_text)
     assert st_after.already_confirmed is True
     assert st_after.action_code == "ALREADY_CONFIRMED"
+
+
+def test_llm_model_switching_presets_custom_hf_and_qwen_compatibility(tmp_path) -> None:
+    """Verify `.env` LLM_MODEL switching between Qwen 3.5 2B (default), Gemma 4 E2B, and custom HF GGUF."""
+    import asyncio
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    from app.models.manager import ModelManager, _select_gguf_from_candidates
+    from app.models.registry import normalize_llm_model_name, resolve_llm_model_spec
+    from app.services.booking_tool_service import parse_gemma_tool_call
+    from app.services.llm_service import normalize_tamil_punctuation
+
+    # 1. Default model (without .env override) is Qwen 3.5 2B; aliases switch cleanly between Qwen and Gemma
+    assert Settings(_env_file=None).llama_cpp_model == "qwen3.5:2b"
+    assert Settings(llm_model="qwen").llama_cpp_model == "qwen3.5:2b"
+    assert Settings(llm_model="qwen3.5:2b").llama_cpp_model == "qwen3.5:2b"
+    assert Settings(llm_model="gemma").llama_cpp_model == "gemma4:e2b"
+    assert Settings(llm_model="gemma4:e2b").llama_cpp_model == "gemma4:e2b"
+    assert normalize_llm_model_name("unsloth/Qwen3.5-2B-GGUF:Q5_K_M") == "unsloth/Qwen3.5-2B-GGUF:Q5_K_M"
+
+    q_alias, q_spec = resolve_llm_model_spec("qwen")
+    assert q_alias == "qwen3.5:2b"
+    assert q_spec.repo_id == "unsloth/Qwen3.5-2B-GGUF"
+    assert q_spec.files[0].filename == "Qwen3.5-2B-Q4_K_M.gguf"
+
+    g_alias, g_spec = resolve_llm_model_spec("gemma")
+    assert g_alias == "gemma4:e2b"
+    assert g_spec.repo_id == "ggml-org/gemma-4-E2B-it-GGUF"
+    assert g_spec.files[0].filename == "gemma-4-E2B-it-Q4_0.gguf"
+
+    c_alias, c_spec = resolve_llm_model_spec("unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-Q5_K_M.gguf")
+    assert c_alias == "unsloth/Qwen3.5-2B-GGUF:Qwen3.5-2B-Q5_K_M.gguf"
+    assert c_spec.repo_id == "unsloth/Qwen3.5-2B-GGUF"
+    assert c_spec.files[0].filename == "Qwen3.5-2B-Q5_K_M.gguf"
+
+    # mmproj GGUFs must NEVER be selected as the main LLM model
+    picked = _select_gguf_from_candidates(
+        ["mmproj-BF16.gguf", "mmproj-F16.gguf", "Qwen3.5-2B-Q4_K_M.gguf", "Qwen3.5-2B-Q5_K_M.gguf"],
+        quant_hint="Q5_K_M",
+    )
+    assert picked == "Qwen3.5-2B-Q5_K_M.gguf"
+
+    # ModelManager respects explicit llm_model, caches in per-model dir, and ignores mmproj files
+    cache_dir = tmp_path / "models_cache"
+    qwen_dir = cache_dir / "Qwen3.5-2B-GGUF"
+    qwen_dir.mkdir(parents=True)
+    (qwen_dir / "mmproj-F16.gguf").write_bytes(b"mmproj")
+    mgr_qwen = ModelManager(settings=Settings(model_cache_dir=str(cache_dir), llm_model="qwen"))
+    assert mgr_qwen.verify_files("llm")[0] is False  # mmproj alone does NOT count!
+
+    (qwen_dir / "Qwen3.5-2B-Q4_K_M.gguf").write_bytes(b"fake-qwen-gguf")
+    assert mgr_qwen.verify_files("llm")[0] is True
+    assert mgr_qwen.canonical_model_id("gemma_llm") == "llm"
+    resolved = mgr_qwen.resolve_and_ensure_active_llm(download=False)
+    assert resolved["alias"] == "qwen3.5:2b"
+    assert resolved["gguf_path"].endswith("Qwen3.5-2B-Q4_K_M.gguf")
+
+    # 2. Qwen <think>...</think> blocks are stripped before TTS
+    cleaned = normalize_tamil_punctuation("<think>User asked for booking.</think> வணக்கம்! உங்களுக்கு appointment book பண்ணணுமா")
+    assert "<think>" not in cleaned
+    assert "User asked" not in cleaned
+    assert cleaned == "வணக்கம்! உங்களுக்கு appointment book பண்ணணுமா?"
+
+    # 3. Qwen <tool_call>...</tool_call> fallback is parsed cleanly
+    fn_name, fn_args, src = parse_gemma_tool_call(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": '<tool_call>{"name": "check_appointment", "arguments": {"phone_number": "7010623482"}}</tool_call>',
+                    }
+                }
+            ]
+        }
+    )
+    assert fn_name == "check_appointment"
+    assert fn_args == {"phone_number": "7010623482"}
+    assert src == "qwen_tool_call"
+
+    # 4. Health check dynamically matches Qwen 3.5 2B vs Gemma 4 E2B
+    class MockHealthHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/health":
+                body = json.dumps({"status": "ok"}).encode("utf-8")
+            else:
+                body = json.dumps({"data": [{"id": "qwen3.5:2b"}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), MockHealthHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        llm_q = LlamaCppLLMService(settings=Settings(llama_cpp_base_url=f"http://127.0.0.1:{port}", llm_model="qwen"))
+        h_q = asyncio.run(llm_q.check_health())
+        assert h_q["reachable"] is True
+        assert h_q["expected_model"] == "qwen3.5:2b"
+        assert h_q["model_available"] is True
+
+        llm_g = LlamaCppLLMService(settings=Settings(llama_cpp_base_url=f"http://127.0.0.1:{port}", llm_model="gemma"))
+        h_g = asyncio.run(llm_g.check_health())
+        assert h_g["reachable"] is True
+        assert h_g["expected_model"] == "gemma4:e2b"
+        assert h_g["model_available"] is False
+    finally:
+        srv.shutdown()
+        srv.server_close()

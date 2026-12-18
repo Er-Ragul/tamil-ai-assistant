@@ -17,7 +17,15 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.config import PromptManager, Settings, get_prompt_manager, get_settings
+from app.config import (
+    PersonaToolsRegistry,
+    PromptManager,
+    Settings,
+    get_persona_tools_registry,
+    get_prompt_manager,
+    get_settings,
+    reload_env_settings,
+)
 from app.services.booking_tool_service import (
     BOOK_APPOINTMENT_TOOL,
     CANCEL_APPOINTMENT_TOOL,
@@ -32,6 +40,7 @@ from app.services.booking_tool_service import (
     build_revoke_cancellation_payload,
     build_verified_booking_payload,
     execute_booking_post,
+    execute_persona_tool,
     parse_gemma_tool_call,
 )
 from app.services.conversation_memory import (
@@ -49,9 +58,9 @@ TOOL_ACTION_CODES = frozenset(
 
 logger = logging.getLogger(__name__)
 
-# Gemma 4 reasoning blocks (if enabled on server) should not be spoken aloud
+# Reasoning blocks emitted by Gemma 4 or Qwen 3/3.5 (if enabled on server) must never be spoken aloud
 _THOUGHT_TAG_RE = re.compile(
-    r"<\|channel>thought.*?<channel\|>|<\|thought\|>.*?<\|/thought\|>|<thought>.*?</thought>",
+    r"<\|channel>thought.*?<channel\|>|<\|thought\|>.*?<\|/thought\|>|<thought>.*?</thought>|<think>.*?</think>|<think>.*$",
     re.DOTALL,
 )
 
@@ -125,22 +134,40 @@ class LLMGenerationResult:
 
 
 class LLMServiceError(RuntimeError):
-    """Raised when llama.cpp is unreachable, misconfigured, or missing gemma4:e2b."""
+    """Raised when llama.cpp is unreachable, misconfigured, or missing the configured LLM model."""
 
 
 class LlamaCppLLMService:
-    """Async streaming client for local llama.cpp server running Gemma 4 E2B."""
+    """Async streaming client for local llama.cpp server (Qwen 3.5 2B, Gemma 4 E2B, or custom GGUF)."""
 
     def __init__(
         self,
         settings: Optional[Settings] = None,
         prompt_manager: Optional[PromptManager] = None,
+        tools_registry: Optional[PersonaToolsRegistry] = None,
     ) -> None:
+        self._explicit_settings = settings is not None
         self.settings = settings or get_settings()
         self.prompt_manager = prompt_manager or (
             PromptManager(settings=self.settings) if settings is not None else get_prompt_manager()
         )
+        self.tools_registry = tools_registry or (
+            PersonaToolsRegistry(settings=self.settings) if settings is not None else get_persona_tools_registry()
+        )
         self._validate_local_endpoint(self.settings.llama_cpp_base_url)
+
+    @property
+    def active_model_name(self) -> str:
+        """Return the active LLM model alias (honors explicit Settings in tests or live `.env`)."""
+        if self._explicit_settings and (
+            "llm_model" in self.settings.model_fields_set
+            or "llama_cpp_model" in self.settings.model_fields_set
+        ):
+            return self.settings.llama_cpp_model
+        try:
+            return reload_env_settings().llama_cpp_model
+        except Exception:
+            return self.settings.llama_cpp_model
 
     @staticmethod
     def _validate_local_endpoint(base_url: str) -> None:
@@ -159,7 +186,8 @@ class LlamaCppLLMService:
         return self.settings.llama_cpp_base_url.rstrip("/")
 
     async def check_health(self) -> Dict[str, Any]:
-        """Check whether llama-server is alive and serving Gemma 4 E2B."""
+        """Check whether llama-server is alive and serving the configured local LLM."""
+        expected_model = self.active_model_name
         timeout = httpx.Timeout(3.0, connect=2.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
             try:
@@ -180,9 +208,20 @@ class LlamaCppLLMService:
                         if mid:
                             models_list.append(str(mid))
 
-                expected = self.settings.llama_cpp_model.lower()
+                expected = expected_model.lower()
+                match_tokens = {expected}
+                if "qwen" in expected:
+                    match_tokens.update({"qwen3.5", "qwen-3.5", "qwen35", "qwen3.5-2b"})
+                elif "gemma" in expected:
+                    match_tokens.update({"gemma-4-e2b", "gemma4"})
+                elif "/" in expected:
+                    tail = expected.split("/")[-1]
+                    match_tokens.add(tail.split(":")[0])
+                    if ":" in tail:
+                        match_tokens.add(tail.split(":", 1)[1].replace(".gguf", ""))
+
                 model_available = any(
-                    expected in m.lower() or "gemma-4-e2b" in m.lower() or "gemma4" in m.lower()
+                    any(tok and tok in m.lower() for tok in match_tokens)
                     for m in models_list
                 )
                 return {
@@ -190,7 +229,7 @@ class LlamaCppLLMService:
                     "status": health_body.get("status", "ok" if reachable else "error"),
                     "models": models_list,
                     "model_available": model_available,
-                    "expected_model": self.settings.llama_cpp_model,
+                    "expected_model": expected_model,
                     "endpoint": self.base_url,
                 }
             except httpx.ConnectError:
@@ -199,7 +238,7 @@ class LlamaCppLLMService:
                     "status": "unreachable",
                     "models": [],
                     "model_available": False,
-                    "expected_model": self.settings.llama_cpp_model,
+                    "expected_model": expected_model,
                     "endpoint": self.base_url,
                     "error": f"llama.cpp server is not running at {self.base_url}",
                 }
@@ -209,15 +248,24 @@ class LlamaCppLLMService:
                     "status": "error",
                     "models": [],
                     "model_available": False,
-                    "expected_model": self.settings.llama_cpp_model,
+                    "expected_model": expected_model,
                     "endpoint": self.base_url,
                     "error": str(exc),
                 }
 
-    def is_hospital_booking_prompt(self, system_prompt: Optional[str] = None) -> bool:
-        sp = system_prompt if system_prompt is not None else self.prompt_manager.get_system_prompt()
+    def is_hospital_booking_prompt(
+        self,
+        system_prompt: Optional[str] = None,
+        *,
+        persona: Optional[str] = None,
+    ) -> bool:
+        if system_prompt is not None:
+            sp_low = system_prompt.lower()
+            return ("ராகுல்" in system_prompt or "rahul" in sp_low) and ("அப்பாயிண்ட்மென்ட்" in system_prompt or "appointment" in sp_low)
+        sp = self.prompt_manager.get_system_prompt(persona=persona)
         sp_low = sp.lower()
-        return ("ராகுல்" in sp or "rahul" in sp_low) and ("அப்பாயிண்ட்மென்ட்" in sp or "appointment" in sp_low)
+        has_hospital_prompt = ("ராகுல்" in sp or "rahul" in sp_low) and ("அப்பாயிண்ட்மென்ட்" in sp or "appointment" in sp_low)
+        return has_hospital_prompt and self.tools_registry.is_hospital_booking_persona(persona=persona)
 
     def build_messages(
         self,
@@ -297,6 +345,11 @@ class LlamaCppLLMService:
             # of raw dialogue to Gemma 4 E2B to prevent Q&A pattern imitation & keep prefill ultra-fast!
             effective_turns = min(turns, 2)
         else:
+            # Strip static `State: ...` voice-call greeting/silence templates from non-hospital LLM prompts
+            # so the model focuses cleanly on natural conversation & fast prefill!
+            state_idx = re.search(r"^\s*State\s*:", system_prompt, re.MULTILINE | re.IGNORECASE)
+            if state_idx and state_idx.start() > 0:
+                effective_system_prompt = system_prompt[: state_idx.start()].strip()
             effective_turns = turns
 
         # Keep last N turns (pairs of user+assistant)
@@ -347,7 +400,7 @@ class LlamaCppLLMService:
                 return False
             system_prompt = self.prompt_manager.get_system_prompt()
             payload = {
-                "model": self.settings.llama_cpp_model,
+                "model": self.active_model_name,
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": "வணக்கம்"},
@@ -364,7 +417,8 @@ class LlamaCppLLMService:
                 resp = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
                 if resp.status_code == 200:
                     logger.info(
-                        "Pre-warmed Gemma 4 E2B system-prompt KV-cache in %.0f ms",
+                        "Pre-warmed %s system-prompt KV-cache in %.0f ms",
+                        self.active_model_name,
                         (time.perf_counter() - t0) * 1000.0,
                     )
                     return True
@@ -393,7 +447,7 @@ class LlamaCppLLMService:
 
         messages = self.build_messages(user_text, history=history, memory_state=memory_state)
         payload = {
-            "model": self.settings.llama_cpp_model,
+            "model": self.active_model_name,
             "messages": messages,
             "temperature": temperature if temperature is not None else self.settings.llm_temperature,
             "top_p": self.settings.llm_top_p,
@@ -464,7 +518,7 @@ class LlamaCppLLMService:
         except httpx.ConnectError as exc:
             raise LLMServiceError(
                 f"Cannot connect to local llama.cpp server at {self.base_url}. "
-                "Start llama-server with Gemma 4 E2B (gemma4:e2b) first."
+                f"Start llama-server with {self.active_model_name} first."
             ) from exc
         except httpx.TimeoutException as exc:
             raise LLMServiceError(
@@ -500,6 +554,7 @@ class LlamaCppLLMService:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         cancel_event: Optional[asyncio.Event] = None,
+        memory_state: Optional[AppointmentMemoryState] = None,
     ) -> LLMGenerationResult:
         """Non-streaming convenience wrapper that still consumes llama.cpp stream for latency metrics."""
         result_text = ""
@@ -514,6 +569,7 @@ class LlamaCppLLMService:
             temperature=temperature,
             max_tokens=max_tokens,
             cancel_event=cancel_event,
+            memory_state=memory_state,
         ):
             if event["type"] == "delta":
                 token_chunks += 1
@@ -540,14 +596,21 @@ class LlamaCppLLMService:
         history: Optional[List[Dict[str, str]]] = None,
         user_text: str = "",
         api_url_override: Optional[str] = None,
+        persona: Optional[str] = None,
     ) -> BookingToolResult:
-        """Invoke Gemma 4 E2B with OpenAI-compatible `book_appointment` tool calling, then POST to n8n.
+        """Invoke Gemma 4 E2B with persona-permitted `book_appointment` tool calling, then POST to n8n."""
+        active_persona = self.tools_registry.get_active_persona(persona)
+        tool_spec = self.tools_registry.get_tool_spec("book_appointment", persona=active_persona)
+        if tool_spec is None:
+            return BookingToolResult(
+                ok=False,
+                status="unauthorized_tool",
+                action="book",
+                api_url="",
+                payload={},
+                error=f"Tool 'book_appointment' is not permitted for persona '{active_persona}'.",
+            )
 
-        1. Sends `tools=[BOOK_APPOINTMENT_TOOL]` to local `llama-server` so Gemma emits a structured
-           `book_appointment` tool call containing all 5 collected details.
-        2. Merges/sanitizes arguments against the verified session JSON (preventing 2B digit typos).
-        3. Executes the HTTP POST request to `BOOKING_API_URL` (.env) with the full JSON body.
-        """
         tool_args: Dict[str, Any] = {}
         tool_source = "memory_fallback"
 
@@ -570,9 +633,9 @@ class LlamaCppLLMService:
             },
         ]
         llm_payload = {
-            "model": self.settings.llama_cpp_model,
+            "model": self.active_model_name,
             "messages": tool_messages,
-            "tools": [BOOK_APPOINTMENT_TOOL],
+            "tools": [tool_spec],
             "tool_choice": "auto",
             "temperature": 0.0,
             "max_tokens": 180,
@@ -622,11 +685,13 @@ class LlamaCppLLMService:
             session_id=session_id,
             llm_tool_args=tool_args,
         )
-        return await execute_booking_post(
+        return await execute_persona_tool(
+            "book_appointment",
             booking_payload,
-            action="book",
+            persona=active_persona,
             api_url=api_url_override,
             settings=self.settings,
+            registry=self.tools_registry,
             tool_call_source=tool_source,
             tool_arguments=tool_args,
         )
@@ -643,7 +708,7 @@ class LlamaCppLLMService:
         tool_args: Dict[str, Any] = {}
         tool_source = "memory_fallback"
         llm_payload = {
-            "model": self.settings.llama_cpp_model,
+            "model": self.active_model_name,
             "messages": [
                 {"role": "system", "content": system_instruction},
                 {"role": "user", "content": user_instruction},
@@ -691,11 +756,23 @@ class LlamaCppLLMService:
         session_id: str = "",
         user_text: str = "",
         api_url_override: Optional[str] = None,
+        persona: Optional[str] = None,
     ) -> BookingToolResult:
-        """Invoke Gemma's `check_appointment` tool and POST to n8n CHECK_APPOINTMENT_API_URL."""
+        """Invoke Gemma's persona-permitted `check_appointment` tool and POST to n8n."""
+        active_persona = self.tools_registry.get_active_persona(persona)
+        tool_spec = self.tools_registry.get_tool_spec("check_appointment", persona=active_persona)
+        if tool_spec is None:
+            return BookingToolResult(
+                ok=False,
+                status="unauthorized_tool",
+                action="check",
+                api_url="",
+                payload={"phone_number": phone_number},
+                error=f"Tool 'check_appointment' is not permitted for persona '{active_persona}'.",
+            )
         tool_args, tool_source = await self._call_gemma_for_tool(
             expected_tool_name="check_appointment",
-            tool_spec=CHECK_APPOINTMENT_TOOL,
+            tool_spec=tool_spec,
             system_instruction=(
                 "You are a hospital booking assistant. Validate whether an active appointment "
                 "exists for the caller by calling `check_appointment` with their 10-digit phone_number."
@@ -710,11 +787,13 @@ class LlamaCppLLMService:
             session_id=session_id,
             llm_tool_args=tool_args,
         )
-        return await execute_booking_post(
+        return await execute_persona_tool(
+            "check_appointment",
             payload,
-            action="check",
+            persona=active_persona,
             api_url=api_url_override,
             settings=self.settings,
+            registry=self.tools_registry,
             tool_call_source=tool_source,
             tool_arguments=tool_args,
         )
@@ -726,13 +805,25 @@ class LlamaCppLLMService:
         session_id: str = "",
         user_text: str = "",
         api_url_override: Optional[str] = None,
+        persona: Optional[str] = None,
     ) -> BookingToolResult:
-        """Invoke Gemma's `reschedule_appointment` tool and POST to n8n RESCHEDULE_APPOINTMENT_API_URL."""
+        """Invoke Gemma's persona-permitted `reschedule_appointment` tool and POST to n8n."""
+        active_persona = self.tools_registry.get_active_persona(persona)
+        tool_spec = self.tools_registry.get_tool_spec("reschedule_appointment", persona=active_persona)
+        if tool_spec is None:
+            return BookingToolResult(
+                ok=False,
+                status="unauthorized_tool",
+                action="reschedule",
+                api_url="",
+                payload={},
+                error=f"Tool 'reschedule_appointment' is not permitted for persona '{active_persona}'.",
+            )
         phone = mem_state.phone_number or ""
         new_date = mem_state.new_appointment_date or mem_state.appointment_date or ""
         tool_args, tool_source = await self._call_gemma_for_tool(
             expected_tool_name="reschedule_appointment",
-            tool_spec=RESCHEDULE_APPOINTMENT_TOOL,
+            tool_spec=tool_spec,
             system_instruction=(
                 "You are a hospital booking assistant. The caller's existing appointment has been "
                 "verified by phone number and they confirmed rescheduling to a new date. "
@@ -756,11 +847,13 @@ class LlamaCppLLMService:
             session_id=session_id,
             llm_tool_args=tool_args,
         )
-        return await execute_booking_post(
+        return await execute_persona_tool(
+            "reschedule_appointment",
             payload,
-            action="reschedule",
+            persona=active_persona,
             api_url=api_url_override,
             settings=self.settings,
+            registry=self.tools_registry,
             tool_call_source=tool_source,
             tool_arguments=tool_args,
         )
@@ -773,12 +866,24 @@ class LlamaCppLLMService:
         cancellation_reason: str = "Requested by caller",
         user_text: str = "",
         api_url_override: Optional[str] = None,
+        persona: Optional[str] = None,
     ) -> BookingToolResult:
-        """Invoke Gemma's `cancel_appointment` tool and POST to n8n CANCEL_APPOINTMENT_API_URL."""
+        """Invoke Gemma's persona-permitted `cancel_appointment` tool and POST to n8n."""
+        active_persona = self.tools_registry.get_active_persona(persona)
+        tool_spec = self.tools_registry.get_tool_spec("cancel_appointment", persona=active_persona)
+        if tool_spec is None:
+            return BookingToolResult(
+                ok=False,
+                status="unauthorized_tool",
+                action="cancel",
+                api_url="",
+                payload={},
+                error=f"Tool 'cancel_appointment' is not permitted for persona '{active_persona}'.",
+            )
         phone = mem_state.phone_number or ""
         tool_args, tool_source = await self._call_gemma_for_tool(
             expected_tool_name="cancel_appointment",
-            tool_spec=CANCEL_APPOINTMENT_TOOL,
+            tool_spec=tool_spec,
             system_instruction=(
                 "You are a hospital booking assistant. The caller's existing appointment has been "
                 "verified by phone number and they confirmed cancellation. "
@@ -797,11 +902,13 @@ class LlamaCppLLMService:
             session_id=session_id,
             llm_tool_args=tool_args,
         )
-        return await execute_booking_post(
+        return await execute_persona_tool(
+            "cancel_appointment",
             payload,
-            action="cancel",
+            persona=active_persona,
             api_url=api_url_override,
             settings=self.settings,
+            registry=self.tools_registry,
             tool_call_source=tool_source,
             tool_arguments=tool_args,
         )
@@ -813,12 +920,24 @@ class LlamaCppLLMService:
         session_id: str = "",
         user_text: str = "",
         api_url_override: Optional[str] = None,
+        persona: Optional[str] = None,
     ) -> BookingToolResult:
-        """Invoke Gemma's `revoke_cancellation` tool and POST to n8n REVOKE_CANCELLATION_API_URL."""
+        """Invoke Gemma's persona-permitted `revoke_cancellation` tool and POST to n8n."""
+        active_persona = self.tools_registry.get_active_persona(persona)
+        tool_spec = self.tools_registry.get_tool_spec("revoke_cancellation", persona=active_persona)
+        if tool_spec is None:
+            return BookingToolResult(
+                ok=False,
+                status="unauthorized_tool",
+                action="revoke",
+                api_url="",
+                payload={},
+                error=f"Tool 'revoke_cancellation' is not permitted for persona '{active_persona}'.",
+            )
         phone = mem_state.phone_number or ""
         tool_args, tool_source = await self._call_gemma_for_tool(
             expected_tool_name="revoke_cancellation",
-            tool_spec=REVOKE_CANCELLATION_TOOL,
+            tool_spec=tool_spec,
             system_instruction=(
                 "You are a hospital booking assistant. The caller wants to revoke a cancelled "
                 "appointment and restore it to active booked status. Immediately call `revoke_cancellation`."
@@ -835,14 +954,130 @@ class LlamaCppLLMService:
             session_id=session_id,
             llm_tool_args=tool_args,
         )
-        return await execute_booking_post(
+        return await execute_persona_tool(
+            "revoke_cancellation",
             payload,
-            action="revoke",
+            persona=active_persona,
             api_url=api_url_override,
             settings=self.settings,
+            registry=self.tools_registry,
             tool_call_source=tool_source,
             tool_arguments=tool_args,
         )
+
+    async def run_dynamic_persona_tool_turn(
+        self,
+        user_text: str,
+        *,
+        history: Optional[List[Dict[str, str]]] = None,
+        persona: Optional[str] = None,
+        session_id: str = "",
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+    ) -> Optional[Tuple[str, Optional[BookingToolResult]]]:
+        """Run a Gemma tool-enabled turn for ANY non-hospital persona with tools configured in `tools_config.json`.
+
+        Returns `None` when the active persona has no permitted tools (so callers can stream directly).
+        When tools ARE permitted:
+          1. Exposes ONLY `tools_registry.get_permitted_tools(persona)` to Gemma.
+          2. If Gemma emits a tool call, verifies authorization, POSTs to that tool's n8n endpoint,
+             and asks Gemma to frame a natural casual Tamil/Tanglish spoken answer from the result.
+        """
+        active_persona = self.tools_registry.get_active_persona(persona)
+        permitted_tools = self.tools_registry.get_permitted_tools(active_persona)
+        if not permitted_tools:
+            return None
+
+        messages = self.build_messages(user_text, history=history)
+        payload: Dict[str, Any] = {
+            "model": self.active_model_name,
+            "messages": messages,
+            "tools": permitted_tools,
+            "tool_choice": "auto",
+            "temperature": temperature if temperature is not None else self.settings.llm_temperature,
+            "max_tokens": max_tokens if max_tokens is not None else self.settings.llm_max_tokens,
+            "stream": False,
+            "cache_prompt": True,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        timeout = httpx.Timeout(self.settings.llama_cpp_timeout_seconds, connect=5.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
+            if resp.status_code != 200:
+                detail = resp.text[:400]
+                raise LLMServiceError(f"llama.cpp returned HTTP {resp.status_code}: {detail}")
+            resp_json = resp.json()
+
+        fn_name, parsed_args, src = parse_gemma_tool_call(resp_json)
+        if not fn_name:
+            msg_content = (((resp_json.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+            return self.clean_response_text(str(msg_content)), None
+
+        tool_payload = dict(parsed_args or {})
+        if session_id and "session_id" not in tool_payload:
+            tool_payload["session_id"] = session_id
+        tool_payload["persona"] = active_persona
+        tool_payload.setdefault("tool_name", fn_name)
+
+        tool_res = await execute_persona_tool(
+            fn_name,
+            tool_payload,
+            persona=active_persona,
+            settings=self.settings,
+            registry=self.tools_registry,
+            tool_call_source=src,
+            tool_arguments=parsed_args or {},
+        )
+
+        # Ask Gemma to turn the n8n JSON response into a crisp spoken casual Tamil/Tanglish reply
+        tool_summary = json.dumps(
+            {
+                "tool": fn_name,
+                "ok": tool_res.ok,
+                "status": tool_res.status,
+                "data": tool_res.response_data,
+                "error": tool_res.error,
+            },
+            ensure_ascii=False,
+        )
+        followup_messages = list(messages) + [
+            {
+                "role": "assistant",
+                "content": f"[TOOL_CALL: {fn_name}]",
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"[TOOL_RESULT]\n{tool_summary}\n"
+                    "Reply briefly to the user in natural casual Tamil/Tanglish (1 to 2 spoken sentences) "
+                    "based ONLY on this tool result."
+                ),
+            },
+        ]
+        followup_payload: Dict[str, Any] = {
+            "model": self.active_model_name,
+            "messages": followup_messages,
+            "temperature": temperature if temperature is not None else self.settings.llm_temperature,
+            "max_tokens": max_tokens if max_tokens is not None else self.settings.llm_max_tokens,
+            "stream": False,
+            "cache_prompt": True,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            f_resp = await client.post(f"{self.base_url}/v1/chat/completions", json=followup_payload)
+            if f_resp.status_code == 200:
+                f_json = f_resp.json()
+                f_txt = (((f_json.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+                cleaned = self.clean_response_text(str(f_txt))
+                if cleaned:
+                    return cleaned, tool_res
+
+        fallback = (
+            "சரிங்க, உங்க request complete ஆயிடுச்சு."
+            if tool_res.ok
+            else "Sorry-ங்க, இப்போ server connect ஆகல. கொஞ்ச நேரம் கழிச்சு try பண்ணுங்க."
+        )
+        return fallback, tool_res
 
     async def run_appointment_tool_action(
         self,
@@ -1222,7 +1457,7 @@ class LlamaCppLLMService:
         )
 
         payload: Dict[str, Any] = {
-            "model": self.settings.llama_cpp_model,
+            "model": self.active_model_name,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},

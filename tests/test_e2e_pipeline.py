@@ -29,9 +29,10 @@ def test_rest_health_and_models_status() -> None:
         m = client.get("/api/models/status")
         assert m.status_code == 200
         models = m.json()["models"]
-        assert set(models.keys()) == {"silero_vad", "parakeet_tamil_stt", "gemma_llm", "ninada_tts"}
+        assert set(models.keys()) == {"silero_vad", "parakeet_tamil_stt", "llm", "ninada_tts"}
         assert models["parakeet_tamil_stt"]["repo_id"] == "shrirajh/parakeet-tamil-kili"
         assert models["ninada_tts"]["repo_id"] == "gnumanth/ninada"
+        assert models["llm"]["repo_id"] in {"unsloth/Qwen3.5-2B-GGUF", "ggml-org/gemma-4-E2B-it-GGUF"}
 
 
 def test_full_voice_pipeline_websocket_e2e_and_low_memory() -> None:

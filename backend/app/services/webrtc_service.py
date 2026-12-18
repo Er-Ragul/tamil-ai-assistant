@@ -59,6 +59,7 @@ from app.services.conversation_logger import log_conversation_event
 from app.services.conversation_memory import (
     AppointmentMemoryState,
     build_hospital_memory_state,
+    is_explicit_goodbye,
     parse_state_templates,
     validate_reply_against_state,
 )
@@ -638,22 +639,36 @@ class WebRTCPeerSession:
 
         t0 = time.perf_counter()
         try:
-            prompt_text = llm.prompt_manager.get_system_prompt()
-            templates = parse_state_templates(prompt_text)
-            greeting_pool = templates.get("Greeting") or [
-                "வணக்கம்! ராகுல் மல்டி ஸ்பெஷாலிட்டி ஹாஸ்பிடல். உங்களுக்கு அப்பாயிண்ட்மென்ட் புக் பண்ணணுமா?"
-            ]
-            greeting_text = random.choice(greeting_pool)
+            active_persona = llm.tools_registry.get_active_persona()
+            is_hospital = llm.is_hospital_booking_prompt(persona=active_persona)
+            prompt_text = llm.prompt_manager.get_system_prompt(persona=active_persona)
+            templates = parse_state_templates(prompt_text, persona=active_persona)
+            ai_name = (settings.ai_title or "").strip()
+            if is_hospital:
+                fallback_greetings = [
+                    "வணக்கம்! Rahul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?"
+                ]
+            elif ai_name and "hospital" not in ai_name.lower() and "voice ai" not in ai_name.lower():
+                fallback_greetings = [
+                    f"வணக்கம்! நான் {ai_name}. சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
+                ]
+            else:
+                fallback_greetings = [
+                    "வணக்கம்! சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
+                ]
+            greeting_pool = templates.get("Greeting") or fallback_greetings
+            greeting_text = random.choice(greeting_pool).replace("{ai_title}", ai_name or "Assistant")
 
-            # Reset durable session store for a brand-new call & record hospital_introduced=True
-            session_store.load_session(self.peer_id, reset=True)
-            session_store.save_assistant_turn(
-                self.peer_id,
-                assistant_text=greeting_text,
-                action_code="BARE_GREETING",
-                hospital_introduced=True,
-                state_name="Greeting",
-            )
+            # Reset durable booking session store ONLY for hospital receptionist persona
+            if is_hospital:
+                session_store.load_session(self.peer_id, reset=True)
+                session_store.save_assistant_turn(
+                    self.peer_id,
+                    assistant_text=greeting_text,
+                    action_code="BARE_GREETING",
+                    hospital_introduced=True,
+                    state_name="Greeting",
+                )
 
             self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
             self.send_event({
@@ -732,6 +747,8 @@ class WebRTCPeerSession:
                 "event": "greeting_complete",
                 "peer_id": self.peer_id,
                 "turn_id": turn_id,
+                "persona": active_persona,
+                "llm_model": llm.active_model_name,
                 "assistant_text": greeting_text,
                 "metrics": metrics,
             })
@@ -779,36 +796,21 @@ class WebRTCPeerSession:
 
         t0 = time.perf_counter()
         try:
-            prompt_text = llm.prompt_manager.get_system_prompt()
-            templates = parse_state_templates(prompt_text)
+            active_persona = llm.tools_registry.get_active_persona()
+            prompt_text = llm.prompt_manager.get_system_prompt(persona=active_persona)
+            templates = parse_state_templates(prompt_text, persona=active_persona)
             should_end_session = silence_count >= 3
 
-            if llm.is_hospital_booking_prompt(prompt_text):
-                if silence_count == 1:
-                    state_name = "Silence Prompt"
-                elif silence_count == 2:
-                    state_name = "Silence Followup"
-                else:
-                    state_name = "Silence Hangup"
-                pool = templates.get(state_name) or [
-                    "ஹலோ, லைன்ல இருக்கீங்களா? சொல்லுங்க, நான் கேட்டுட்டு தான் இருக்கேன்."
-                ]
-                prompt_reply = random.choice(pool)
-            else:
+            if silence_count == 1:
                 state_name = "Silence Prompt"
-                prompt_reply = "ஹலோ, லைன்ல இருக்கீங்களா? சொல்லுங்க, நான் கேட்டுட்டு தான் இருக்கேன்."
-                try:
-                    async with queue.acquire("llm"):
-                        res = await llm.chat(
-                            f"(User has been silent for {int(round(wait_seconds))} seconds. "
-                            "Politely ask in 1 short Tamil-script Tanglish sentence if they are still there and ready to respond.)",
-                            history=msg.get("history") or [],
-                            max_tokens=48,
-                        )
-                        if res.text.strip():
-                            prompt_reply = res.text.strip()
-                except Exception as llm_exc:
-                    logger.warning("Silence prompt LLM fallback for %s: %s", self.peer_id, llm_exc)
+            elif silence_count == 2:
+                state_name = "Silence Followup"
+            else:
+                state_name = "Silence Hangup"
+            pool = templates.get(state_name) or [
+                "Hello, line-ல இருக்கீங்களா? சொல்லுங்க, நான் கேட்டுட்டு தான் இருக்கேன்."
+            ]
+            prompt_reply = random.choice(pool)
 
             if cancel_event.is_set():
                 return
@@ -1407,6 +1409,54 @@ class WebRTCPeerSession:
                         if tts_worker_task is not None:
                             await tts_worker_task
                             tts_worker_task = None
+                elif mem_state is None and llm.tools_registry.get_permitted_tools():
+                    # Non-hospital persona with custom n8n tools permitted in tools_config.json
+                    async with queue.acquire("llm"):
+                        if cancel_event.is_set():
+                            return
+                        dyn_res = await llm.run_dynamic_persona_tool_turn(
+                            user_text,
+                            history=history,
+                            session_id=self.peer_id,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                        )
+                    if cancel_event.is_set():
+                        return
+                    if dyn_res is not None:
+                        reply_text, dyn_tool = dyn_res
+                        if dyn_tool is not None:
+                            booking_tool_result_log = dyn_tool.to_log_dict()
+                            metrics["booking_api_ms"] = round(dyn_tool.duration_ms, 2)
+                            metrics["booking_api_status"] = dyn_tool.status
+                            metrics["booking_api_action"] = dyn_tool.action
+                            self.send_event({
+                                "type": "booking_tool_result",
+                                "turn_id": turn_id,
+                                "result": booking_tool_result_log,
+                            })
+                        t_dyn_ms = round((time.perf_counter() - t_e2e_start) * 1000.0, 1)
+                        metrics["llm_first_token_ms"] = t_dyn_ms
+                        metrics["llm_completion_ms"] = t_dyn_ms
+                        self.send_event({
+                            "type": "llm_delta",
+                            "turn_id": turn_id,
+                            "token": reply_text,
+                            "first_token_ms": t_dyn_ms,
+                        })
+                        self.send_event({
+                            "type": "llm_done",
+                            "turn_id": turn_id,
+                            "text": reply_text,
+                            "metrics": metrics,
+                        })
+                        if stream_backend_tts and reply_text:
+                            sentence_q.put_nowait(reply_text)
+                            sentences_enqueued += 1
+                            sentence_q.put_nowait(None)
+                            if tts_worker_task is not None:
+                                await tts_worker_task
+                                tts_worker_task = None
                 else:
                     async with queue.acquire("llm"):
                         async for ev in llm.stream_chat(
@@ -1520,37 +1570,43 @@ class WebRTCPeerSession:
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
                 if first_audio_offset_ms is not None:
                     metrics["time_to_first_audio_ms"] = first_audio_offset_ms
-                mem = mem_state if mem_state is not None else build_hospital_memory_state(history, user_text)
-                if mem.action_code == "GOODBYE":
+                active_persona = llm.tools_registry.get_active_persona()
+                if mem_state is not None:
+                    if mem_state.action_code == "GOODBYE":
+                        should_end_session = True
+                elif is_explicit_goodbye(user_text):
                     should_end_session = True
                 log_payload: Dict[str, Any] = {
                     "event": "turn_complete",
                     "peer_id": self.peer_id,
                     "turn_id": turn_id,
+                    "persona": active_persona,
+                    "llm_model": llm.active_model_name,
                     "input_mode": "voice" if msg_type in ("speech_end", "audio_utterance") else "text",
                     "history_len": len(history),
                     "phone_digit_style": self.phone_digit_style,
-                    "session_json": str(session_store.session_file_path(self.peer_id)),
                     "user_text": user_text,
                     "assistant_text": reply_text,
-                    "memory": {
-                        "turn": mem.turn_number,
-                        "state_name": mem.state_name,
-                        "action_code": mem.action_code,
-                        "booking_for": mem.booking_for,
-                        "booking_for_known": mem.booking_for_known,
-                        "name": mem.patient_name,
-                        "age": mem.patient_age,
-                        "reason": mem.consultation_reason,
-                        "appointment_date": mem.appointment_date,
-                        "phone": mem.phone_number,
-                        "verified": mem.already_verified or mem.action_code == "VERIFY",
-                        "confirmed": mem.already_confirmed or booking_confirmed_ok,
-                        "next_action": mem.next_action,
-                    },
                     "tts_slices": tts_slice_log,
                     "metrics": metrics,
                 }
+                if mem_state is not None:
+                    log_payload["session_json"] = str(session_store.session_file_path(self.peer_id))
+                    log_payload["memory"] = {
+                        "turn": mem_state.turn_number,
+                        "state_name": mem_state.state_name,
+                        "action_code": mem_state.action_code,
+                        "booking_for": mem_state.booking_for,
+                        "booking_for_known": mem_state.booking_for_known,
+                        "name": mem_state.patient_name,
+                        "age": mem_state.patient_age,
+                        "reason": mem_state.consultation_reason,
+                        "appointment_date": mem_state.appointment_date,
+                        "phone": mem_state.phone_number,
+                        "verified": mem_state.already_verified or mem_state.action_code == "VERIFY",
+                        "confirmed": mem_state.already_confirmed or booking_confirmed_ok,
+                        "next_action": mem_state.next_action,
+                    }
                 if booking_tool_result_log is not None:
                     log_payload["booking_tool_result"] = booking_tool_result_log
                 if llm_decision is not None:

@@ -385,6 +385,47 @@ async def conversation_ws(websocket: WebSocket) -> None:
                             "metrics": metrics,
                         })
                         return
+                elif mem_state is None and llm.tools_registry.get_permitted_tools():
+                    async with queue.acquire("llm"):
+                        if cancel_event.is_set():
+                            return
+                        dyn_res = await llm.run_dynamic_persona_tool_turn(
+                            user_text,
+                            history=history,
+                            session_id=ws_session_id,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                        )
+                    if cancel_event.is_set():
+                        return
+                    if dyn_res is not None:
+                        reply_text, dyn_tool = dyn_res
+                        if dyn_tool is not None:
+                            await safe_send({
+                                "type": "booking_tool_result",
+                                "turn_id": turn_id,
+                                "result": dyn_tool.to_log_dict(),
+                            })
+                        await safe_send({
+                            "type": "llm_done",
+                            "turn_id": turn_id,
+                            "text": reply_text,
+                            "metrics": metrics,
+                        })
+                        if tts_sentence_queue is not None and tts_worker_task is not None:
+                            if reply_text:
+                                await tts_sentence_queue.put(reply_text)
+                            await tts_sentence_queue.put(None)
+                            await tts_worker_task
+                            metrics["tts_generation_ms"] = round(tts_total_gen_ms, 2)
+                            metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
+                            await safe_send({
+                                "type": "turn_complete",
+                                "turn_id": turn_id,
+                                "tts_chunks_sent": tts_chunks_sent,
+                                "metrics": metrics,
+                            })
+                            return
                 else:
                     async with queue.acquire("llm"):
                         async for ev in llm.stream_chat(

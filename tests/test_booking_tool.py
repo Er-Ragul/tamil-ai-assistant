@@ -247,8 +247,8 @@ async def test_llm_invoke_booking_tool_e2e_with_mocked_gemma_and_n8n(monkeypatch
 
     try:
         webhook_url = f"http://127.0.0.1:{port}/webhook/book-appointment"
-        llm = LlamaCppLLMService()
-        prompt_text = llm.prompt_manager.get_system_prompt()
+        llm = LlamaCppLLMService(settings=Settings(persona="RECEPTIONIST"))
+        prompt_text = llm.prompt_manager.get_system_prompt(persona="RECEPTIONIST")
 
         from datetime import timedelta
         valid_book_iso = (date.today() + timedelta(days=2)).isoformat()
@@ -461,13 +461,14 @@ async def test_cancel_and_reschedule_phone_validation_flows_with_mock_n8n_mongod
 
     try:
         cfg = Settings(
+            persona="RECEPTIONIST",
             check_appointment_api_url=f"http://127.0.0.1:{port}/webhook/check-appointment",
             reschedule_appointment_api_url=f"http://127.0.0.1:{port}/webhook/reschedule-appointment",
             cancel_appointment_api_url=f"http://127.0.0.1:{port}/webhook/cancel-appointment",
             revoke_cancellation_api_url=f"http://127.0.0.1:{port}/webhook/revoke-cancellation",
         )
         llm = LlamaCppLLMService(settings=cfg)
-        prompt_text = llm.prompt_manager.get_system_prompt()
+        prompt_text = llm.prompt_manager.get_system_prompt(persona="RECEPTIONIST")
         store = SessionBookingStore(sessions_dir=tmp_path)
 
         # Mock llama-server tool calls while letting local mock n8n HTTP POST run live
@@ -847,6 +848,7 @@ async def test_reschedule_finds_cancelled_appointment_and_restores_on_reschedule
 
     try:
         cfg = Settings(
+            persona="RECEPTIONIST",
             check_appointment_api_url=f"http://127.0.0.1:{port}/webhook/check-appointment",
             reschedule_appointment_api_url=f"http://127.0.0.1:{port}/webhook/reschedule-appointment",
         )
@@ -954,15 +956,21 @@ def test_ai_title_env_health_and_goodbye_end_session_detection() -> None:
 
 
 @pytest.mark.asyncio
-async def test_webrtc_start_greeting_greets_and_marks_hospital_introduced() -> None:
+async def test_webrtc_start_greeting_greets_and_marks_hospital_introduced(monkeypatch) -> None:
     import asyncio
     from aiortc import RTCPeerConnection
+    import app.services.webrtc_service as webrtc_mod
     from app.services.session_store import get_session_store
     from app.services.webrtc_service import WebRTCPeerSession
 
+    rec_cfg = Settings(persona="RECEPTIONIST")
+    rec_llm = LlamaCppLLMService(settings=rec_cfg)
+    monkeypatch.setattr(webrtc_mod, "reload_env_settings", lambda: rec_cfg)
+    monkeypatch.setattr(webrtc_mod, "get_llm_service", lambda: rec_llm)
+
     events: List[Dict[str, Any]] = []
     pc = RTCPeerConnection()
-    sess = WebRTCPeerSession(peer_id="peer-greet-test", pc=pc, settings=Settings())
+    sess = WebRTCPeerSession(peer_id="peer-greet-test", pc=pc, settings=rec_cfg)
     sess.send_event = lambda payload: events.append(payload)  # type: ignore[method-assign]
 
     try:
@@ -1004,7 +1012,7 @@ def test_all_system_prompt_state_templates_are_casual_tanglish_with_english_word
     )
 
     prompt_text = Path("prompts/system_prompt.txt").read_text(encoding="utf-8")
-    templates = parse_state_templates(prompt_text)
+    templates = parse_state_templates(prompt_text, persona="RECEPTIONIST")
 
     required_states = [
         "Greeting",
@@ -1592,8 +1600,12 @@ async def test_gemma_semantic_intent_self_correction_negation_and_phone_correcti
 async def test_continuous_conversation_gemma_turn_routing_and_session_log_regressions(monkeypatch) -> None:
     """Reproduce exact bugs from peer-738bf33eeb2b.json and peer-53edb5cafec4.json + verify Gemma runs on every spoken turn."""
     from pathlib import Path
+    from app.config.prompt_loader import resolve_persona_prompt_text
 
-    prompt_text = Path("prompts/system_prompt.txt").read_text(encoding="utf-8")
+    prompt_text = resolve_persona_prompt_text(
+        Path("prompts/system_prompt.txt").read_text(encoding="utf-8"),
+        persona="RECEPTIONIST",
+    )
     ref = date(2026, 12, 14)
 
     # 1. peer-738bf33eeb2b Turn 1: STT heard "ஆமா," as "அம்மா," before "எனக்கு ... என்னுடைய பேரு ராகுல்." -> self, NOT mother!

@@ -14,7 +14,7 @@ APP_HOST="${APP_HOST:-127.0.0.1}"
 APP_PORT="${APP_PORT:-8000}"
 LLM_CONTEXT_LENGTH="${LLM_CONTEXT_LENGTH:-2048}"
 ORT_NUM_THREADS="${ORT_NUM_THREADS:-4}"
-LLAMA_CPP_MODEL="${LLAMA_CPP_MODEL:-gemma4:e2b}"
+ACTIVE_LLM_REQUESTED="${LLM_MODEL:-${LLAMA_CPP_MODEL:-qwen3.5:2b}}"
 MODE="${1:-dev}" # dev (Vite 5173 + FastAPI 8000), prod (single FastAPI 8000), or lan (HTTPS 0.0.0.0:8443 for LAN mic access)
 LAN_HTTPS_PORT="${LAN_HTTPS_PORT:-8443}"
 
@@ -26,7 +26,24 @@ elif command -v llama-server >/dev/null 2>&1; then
   LLAMA_BIN="$(command -v llama-server)"
 fi
 
-GGUF_FILE="$(ls "$ROOT_DIR"/models_cache/gemma-4-E2B-it-GGUF/*.gguf 2>/dev/null | head -n 1 || true)"
+RESOLVED_LLM_ALIAS="$ACTIVE_LLM_REQUESTED"
+RESOLVED_LLM_DISPLAY="$ACTIVE_LLM_REQUESTED"
+RESOLVED_LLM_GGUF=""
+
+# Resolve (and auto-download if missing) the active LLM configured via LLM_MODEL in .env
+if [ -x "$ROOT_DIR/backend/.venv/bin/python" ]; then
+  echo "Resolving local LLM model '${ACTIVE_LLM_REQUESTED}' from .env..."
+  if LLM_ENV_OUT="$(PYTHONPATH="$ROOT_DIR/backend" "$ROOT_DIR/backend/.venv/bin/python" -m app.models resolve-llm --download --format shell)"; then
+    eval "$LLM_ENV_OUT"
+  else
+    echo "WARNING: Could not resolve/download '${ACTIVE_LLM_REQUESTED}'. Falling back to cached GGUF scan."
+  fi
+fi
+
+GGUF_FILE="$RESOLVED_LLM_GGUF"
+if [ -z "$GGUF_FILE" ]; then
+  GGUF_FILE="$(ls "$ROOT_DIR"/models_cache/Qwen3.5-2B-GGUF/*.gguf "$ROOT_DIR"/models_cache/gemma-4-E2B-it-GGUF/*.gguf 2>/dev/null | grep -vi mmproj | head -n 1 || true)"
+fi
 
 PIDS=()
 cleanup() {
@@ -41,14 +58,20 @@ trap cleanup EXIT INT TERM
 # 1. Start local llama-server bound strictly to 127.0.0.1:8080 if not already running
 if ! curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1; then
   if [ -n "$LLAMA_BIN" ] && [ -n "$GGUF_FILE" ]; then
-    echo "Starting local llama-server (Gemma 4 E2B) on 127.0.0.1:8080..."
-    "$LLAMA_BIN" -m "$GGUF_FILE" --alias "$LLAMA_CPP_MODEL" \
+    echo "Starting local llama-server (${RESOLVED_LLM_DISPLAY}) on 127.0.0.1:8080..."
+    "$LLAMA_BIN" -m "$GGUF_FILE" --alias "$RESOLVED_LLM_ALIAS" \
       --host 127.0.0.1 --port 8080 -c "$LLM_CONTEXT_LENGTH" -np 1 --threads "$ORT_NUM_THREADS" \
       --jinja --reasoning off --reasoning-budget 0 &
     PIDS+=($!)
     sleep 3
   else
-    echo "WARNING: llama-server or Gemma 4 E2B GGUF not found. Start llama-server manually on 127.0.0.1:8080."
+    echo "WARNING: llama-server or GGUF for '${RESOLVED_LLM_ALIAS}' not found. Start llama-server manually on 127.0.0.1:8080."
+  fi
+else
+  RUNNING_MODELS="$(curl -sf http://127.0.0.1:8080/v1/models 2>/dev/null || true)"
+  if [ -n "$RUNNING_MODELS" ] && ! echo "$RUNNING_MODELS" | grep -qi "$RESOLVED_LLM_ALIAS"; then
+    echo "WARNING: llama-server is already running on 127.0.0.1:8080 with a different model than LLM_MODEL=${RESOLVED_LLM_ALIAS}."
+    echo "         Stop the existing llama-server process and re-run start_linux.sh to switch models."
   fi
 fi
 

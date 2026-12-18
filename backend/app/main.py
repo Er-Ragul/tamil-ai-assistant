@@ -19,9 +19,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import api_router, webrtc_router, ws_router
+from app.api import api_router, cellular_router, webrtc_router, ws_router
 from app.config import get_settings
 from app.models.manager import get_model_manager
+from app.services.cellular_service import get_cellular_manager
 from app.services.llm_service import get_llm_service
 from app.services.stt_service import get_stt_service
 from app.services.tts_service import get_tts_service
@@ -94,7 +95,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await warmup_task
         except (asyncio.CancelledError, Exception):
             pass
-    # Cleanly close all active WebRTC peers & release ONNX sessions on shutdown
+    # Cleanly close all active WebRTC peers, cellular calls, & release ONNX sessions on shutdown
+    await get_cellular_manager().close_all()
     await get_webrtc_manager().close_all()
     get_stt_service().unload()
     get_tts_service().unload()
@@ -133,6 +135,7 @@ def create_app() -> FastAPI:
 
     app.include_router(api_router)
     app.include_router(webrtc_router)
+    app.include_router(cellular_router)
     app.include_router(ws_router)
 
     # Serve cached ONNX models locally (Silero VAD & MMS-TTS Tamil ONNX) so browser never needs cloud CDNs

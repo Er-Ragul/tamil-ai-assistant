@@ -46,8 +46,12 @@ class Settings(BaseSettings):
 
     # Local model cache directory (relative to project root if relative)
     model_cache_dir: str = Field(default="./models_cache")
-    # Dedicated editable system prompt file (hot-reloaded automatically on every turn)
+    # Active dynamic persona (hot-reloaded from .env: RECEPTIONIST, GENERAL_ASSISTANT, TAMIL_TUTOR, ...)
+    persona: str = Field(default="RECEPTIONIST")
+    # Dedicated editable multi-persona system prompt file (hot-reloaded automatically on every turn)
     system_prompt_file: str = Field(default="./prompts/system_prompt.txt")
+    # Persona-specific tool & n8n webhook mapping file (hot-reloaded automatically)
+    tools_config_file: str = Field(default="./tools_config.json")
 
     # Hardware & memory optimization
     low_memory_mode: bool = Field(default=False)
@@ -55,9 +59,10 @@ class Settings(BaseSettings):
     stt_quantization: str = Field(default="int8")
     auto_load_models_on_startup: bool = Field(default=True)
 
-    # llama.cpp local server configuration (Gemma 4 E2B ONLY)
+    # llama.cpp local server configuration (supports Qwen 3.5 2B, Gemma 4 E2B, or custom HF GGUF)
+    llm_model: Optional[str] = Field(default=None)
     llama_cpp_base_url: str = Field(default="http://127.0.0.1:8080")
-    llama_cpp_model: str = Field(default="gemma4:e2b")
+    llama_cpp_model: str = Field(default="qwen3.5:2b")
     llama_cpp_timeout_seconds: float = Field(default=60.0, ge=5.0, le=300.0)
     llm_temperature: float = Field(default=0.15, ge=0.0, le=2.0)
     llm_top_p: float = Field(default=0.8, ge=0.1, le=1.0)
@@ -95,8 +100,28 @@ class Settings(BaseSettings):
     booking_api_timeout_seconds: float = Field(default=15.0, ge=2.0, le=120.0)
     booking_api_auth_header: str = Field(default="")
 
+    # Cellular SIM / Android SIP Trunk feature toggle (true = cellular + web, false = web only)
+    enable_cellular_calls: bool = Field(default=True)
+    cellular_audio_bridge: str = Field(default="bluetooth_hfp")
+    cellular_bluetooth_device: str = Field(default="")
+    cellular_sip_port: int = Field(default=5060, ge=1024, le=65535)
+    cellular_audio_sample_rate: int = Field(default=16000, ge=8000, le=48000)
+
     # Privacy
     log_conversation_text: bool = Field(default=False)
+
+    @field_validator("persona")
+    @classmethod
+    def validate_persona(cls, v: str) -> str:
+        aliases = {
+            "REPTIONIST": "RECEPTIONIST",
+            "HOSPITAL_RECEPTIONIST": "RECEPTIONIST",
+            "ASSISTANT": "GENERAL_ASSISTANT",
+            "DEFAULT_ASSISTANT": "GENERAL_ASSISTANT",
+            "TUTOR": "TAMIL_TUTOR",
+        }
+        cleaned = (v or "RECEPTIONIST").strip().upper()
+        return aliases.get(cleaned, cleaned or "RECEPTIONIST")
 
     @field_validator("stt_quantization")
     @classmethod
@@ -108,7 +133,17 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def sync_tts_voice_speed_and_length_scale(self) -> "Settings":
-        """Map intuitive TTS_VOICE_SPEED (e.g. 0.85 = slower, 1.15 = faster) to Ninada length_scale."""
+        """Sync LLM_MODEL / LLAMA_CPP_MODEL aliases and map TTS_VOICE_SPEED to Ninada length_scale."""
+        from app.models.registry import normalize_llm_model_name
+
+        # Prefer explicit LLM_MODEL when provided, otherwise normalize LLAMA_CPP_MODEL
+        if "llm_model" in self.model_fields_set and (self.llm_model or "").strip():
+            resolved_llm = normalize_llm_model_name(self.llm_model)
+        else:
+            resolved_llm = normalize_llm_model_name(self.llama_cpp_model)
+        self.llm_model = resolved_llm
+        self.llama_cpp_model = resolved_llm
+
         if "tts_length_scale" in self.model_fields_set and "tts_voice_speed" not in self.model_fields_set:
             self.tts_voice_speed = round(max(0.5, min(2.0, 1.0 / self.tts_length_scale)), 3)
         else:
@@ -155,6 +190,13 @@ class Settings(BaseSettings):
     @property
     def resolved_system_prompt_file(self) -> Path:
         p = Path(self.system_prompt_file)
+        if not p.is_absolute():
+            p = (self.project_root / p).resolve()
+        return p
+
+    @property
+    def resolved_tools_config_file(self) -> Path:
+        p = Path(self.tools_config_file)
         if not p.is_absolute():
             p = (self.project_root / p).resolve()
         return p
