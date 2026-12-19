@@ -32,8 +32,8 @@ flowchart LR
 
     subgraph Core["Local AI Voice Engine (100% On-Device CPU)"]
         STT["Parakeet Tamil Kili\nINT8 ONNX STT + Clarity Gate"]
-        BRAIN["Persona & Memory Engine\nsystem_prompt.txt + Session JSON"]
-        LLM["Local llama-server (127.0.0.1:8080)\nQwen 3.5 2B / Gemma 4 E2B"]
+        NLP["Local NLP State Processor (<2 ms)\nstates_config.json + Session JSON"]
+        LLM["Local llama-server (127.0.0.1:8080)\nQwen 3.5 2B / Gemma 4 E2B (Focused Context)"]
         TTS["Ninada v5.1.2 (24 kHz ONNX)\nTanglish Normalizer + Studio Voice"]
     end
 
@@ -41,9 +41,11 @@ flowchart LR
 
     WEB <-->|"16 kHz Mic / 24 kHz Voice"| STT
     CELL <-->|"Digital HFP / PCM Stream"| STT
-    STT --> BRAIN
-    BRAIN <--> LLM
-    LLM <-->|"RECEPTIONIST Tools Only"| TOOLS
+    STT --> NLP
+    NLP <-->|"Active State Context Only"| LLM
+    NLP -->|"Verified Tool Actions"| TOOLS
+    LLM <-->|"Dynamic Persona Tools"| TOOLS
+    NLP -->|"Instant Template Reply"| TTS
     LLM --> TTS
     TTS -->|"24 kHz Audio Reply"| WEB
     TTS -->|"24 kHz Audio Reply"| CELL
@@ -58,8 +60,11 @@ flowchart LR
   - **Cellular SIM & SIP Gateway (`androidsip/`):** Expo React Native app (100% vanilla JS UI + native Kotlin modules) that answers incoming SIM calls (controlled by an in-app permission switch and `.env` `ENABLE_CELLULAR_CALLS=true/false`), supports an embedded RFC 3261 SIP Trunk (`UDP 5060`), and streams clear two-way caller audio digitally over **Bluetooth HFP** (`CELLULAR_AUDIO_BRIDGE=bluetooth_hfp`) or LAN WebSocket (`app_ws`).
 - **Switchable Local LLMs (`LLM_MODEL` in `.env`):**
   - Switch between **`qwen3.5:2b`** (default, ~1.22 GB `Q4_K_M`), **`gemma4:e2b`** (~2.84 GB `Q4_0`), or any custom Hugging Face GGUF spec (`org/repo[:file_or_quant]`) — automatically downloaded into `models_cache/` on startup.
+- **Fast Local NLP State Processor (`states_config.json`):**
+  - Sits between STT and LLM (`STT → NLP State Processor → LLM → TTS`), classifying Tamil/Tanglish/English utterances, mid-sentence self-corrections, negations, and past-vs-present mentions in **< 2 ms on CPU** using Pydantic schemas + NumPy character n-gram TF-IDF scoring.
+  - Decouples persona state definitions out of `prompts/system_prompt.txt` into a dedicated hot-reloaded [`states_config.json`](states_config.json) file so each `PERSONA` can define custom states while sending **only the active state's focused context** to the LLM (eliminating multi-state LLM overload).
 - **Dynamic Multi-Persona & Tool Calling:**
-  - Switch personas in `.env` (`PERSONA=RECEPTIONIST`, `GENERAL_ASSISTANT`, or `TAMIL_TUTOR`) with hot-reloaded sections in [`prompts/system_prompt.txt`](prompts/system_prompt.txt) and persona-scoped n8n tool permissions in [`tools_config.json`](tools_config.json).
+  - Switch personas in `.env` (`PERSONA=RECEPTIONIST`, `GENERAL_ASSISTANT`, or `TAMIL_TUTOR`) with lean hot-reloaded roles in [`prompts/system_prompt.txt`](prompts/system_prompt.txt), persona-specific states in [`states_config.json`](states_config.json), and persona-scoped n8n tool permissions in [`tools_config.json`](tools_config.json).
   - `RECEPTIONIST` persona supports full hospital appointment lifecycle via n8n + MongoDB ([`n8n_api/ai-middleware.json`](n8n_api/ai-middleware.json)): **book**, **phone-validated lookup**, **reschedule** (validating dates from today up to +2 days), **cancel** (offering reschedule first), and **revoke cancellation**.
 - **Pure-ONNX Verbatim Tamil/Tanglish STT (`parakeet-tamil-kili`):**
   - Runs 0.6B FastConformer-TDT INT8 on CPU ONNX Runtime + NumPy (zero PyTorch/NeMo), recognizing natural Tamil, English, Tanglish, initialed names (`V. பானு`), and formal/colloquial Tamil & English phone numbers.
@@ -207,8 +212,11 @@ Copy [`.env.example`](.env.example) to `.env` and customize as needed:
 | `AI_TITLE` | `Rahul Multi Speciality Hospital — Voice AI` | Title displayed in the Web UI header and `{ai_title}` greetings |
 | `PERSONA` | `RECEPTIONIST` | Active persona (`RECEPTIONIST`, `GENERAL_ASSISTANT`, `TAMIL_TUTOR`) |
 | `LLM_MODEL` | `qwen3.5:2b` | Local LLM preset (`qwen3.5:2b`, `gemma4:e2b`) or HF GGUF (`org/repo[:file_or_quant]`) |
-| `SYSTEM_PROMPT_FILE` | `./prompts/system_prompt.txt` | Unified multi-persona prompt file (hot-reloaded) |
+| `SYSTEM_PROMPT_FILE` | `./prompts/system_prompt.txt` | Unified lean multi-persona prompt file (hot-reloaded) |
+| `STATES_CONFIG_FILE` | `./states_config.json` | Dedicated persona-specific state definitions for the local NLP State Processor (hot-reloaded) |
 | `TOOLS_CONFIG_FILE` | `./tools_config.json` | Persona-to-tool mapping & n8n endpoint config (hot-reloaded) |
+| `NLP_STATE_PROCESSOR_ENABLED` | `true` | Enable the <2 ms local NLP State Processor between STT and LLM |
+| `NLP_DIRECT_TOOL_EXECUTION` | `true` | Execute verified persona tools directly once NLP + session JSON validate all args |
 | `APP_HOST` / `APP_PORT` | `127.0.0.1` / `8000` | Backend bind host/port (`start_linux.sh lan` uses `0.0.0.0:8443` HTTPS) |
 | `LLAMA_CPP_BASE_URL` | `http://127.0.0.1:8080` | Local `llama-server` URL (loopback only) |
 | `LLM_TEMPERATURE` / `LLM_MAX_TOKENS` | `0.15` / `140` | Decoding temperature & max spoken reply tokens |
@@ -233,6 +241,7 @@ Copy [`.env.example`](.env.example) to `.env` and customize as needed:
 ```text
 tamil-voice-ai/
 ├── .env.example                    # Configuration template (copy to .env)
+├── states_config.json              # Persona-specific state definitions, NLP keywords & templates
 ├── tools_config.json               # Persona-specific tool schemas & n8n permissions
 ├── prompts/
 │   ├── system_prompt.txt           # Unified hot-reloaded multi-persona prompt
@@ -264,7 +273,8 @@ tamil-voice-ai/
 | Protocol | Endpoint | Description |
 | :--- | :--- | :--- |
 | `GET` | `/api/health` | Health status, active `persona`, `ai_title`, `llm_model`, `permitted_tools`, `llama-server` & RAM |
-| `GET` | `/api/personas` | List available personas and active tool permissions |
+| `GET` | `/api/personas` | List available personas, state counts, and active tool permissions |
+| `GET` | `/api/states` | Inspect active (or `?persona=...`) state definitions loaded from `states_config.json` |
 | `GET` / `PUT` | `/api/prompt` | Read or update `prompts/system_prompt.txt` (hot-reloaded) |
 | `GET` / `POST` | `/api/models/status`, `/api/models/{id}/load`, `/api/models/unload-all` | Inspect, load, or unload local AI models |
 | `POST` | `/api/stt/transcribe`, `/api/tts/generate`, `/api/chat` | Direct STT, 24 kHz TTS, and local LLM endpoints |

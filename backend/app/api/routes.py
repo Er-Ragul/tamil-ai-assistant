@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from app.audio.processing import AudioValidationError, validate_and_prepare_pcm16k
 from app.config import (
     Settings,
+    get_persona_states_registry,
     get_persona_tools_registry,
     get_prompt_manager,
     get_settings,
@@ -87,13 +88,22 @@ async def apply_prompt_preset(preset_id: str) -> Dict[str, Any]:
 async def list_personas() -> Dict[str, Any]:
     pm = get_prompt_manager()
     reg = get_persona_tools_registry()
+    states_reg = get_persona_states_registry()
     active = reg.get_active_persona()
     return {
         "active_persona": active,
         "permitted_tools": reg.get_permitted_tool_names(active),
+        "active_state_count": len(states_reg.get_persona_definition(active).states),
+        "states_personas": states_reg.list_all_personas(),
         "prompt_personas": pm.list_personas(),
         "tools_personas": reg.list_personas(),
     }
+
+
+@router.get("/states")
+async def list_persona_states(persona: Optional[str] = None) -> Dict[str, Any]:
+    """Inspect the active (or specified) persona's state definitions loaded from `states_config.json`."""
+    return get_persona_states_registry().list_persona_states(persona=persona)
 
 
 @router.get("/health")
@@ -120,7 +130,9 @@ async def health_check() -> Dict[str, Any]:
     llm = get_llm_service()
     queue = get_inference_queue()
     reg = get_persona_tools_registry()
+    states_reg = get_persona_states_registry()
     active_persona = reg.get_active_persona()
+    active_states_def = states_reg.get_persona_definition(active_persona)
     llm_health = await llm.check_health()
 
     return {
@@ -130,6 +142,9 @@ async def health_check() -> Dict[str, Any]:
         "persona": active_persona,
         "available_personas": get_prompt_manager().list_personas(),
         "permitted_tools": reg.get_permitted_tool_names(active_persona),
+        "nlp_state_processor_enabled": settings.nlp_state_processor_enabled,
+        "active_state_mode": active_states_def.mode,
+        "active_state_count": len(active_states_def.states),
         "llm_model": llm.active_model_name,
         "available_llm_presets": list(LLM_MODEL_PRESETS.keys()),
         "cellular_calls_enabled": enable_cellular_calls,

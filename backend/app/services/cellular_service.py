@@ -653,21 +653,18 @@ class CellularCallSession:
             if is_hospital:
                 is_new = self.turn_count == 0 and len(self.history) == 0
                 session_rec = session_store.load_session(self.call_id, reset=is_new)
-                llm_decision: Optional[Dict[str, Any]] = None
-                if llm.should_analyze_turn_with_gemma(
+                nlp_state_ctx, llm_decision = await llm.resolve_turn_state(
                     user_text,
                     prior_booking=session_rec["booking"],
                     prior_last_assistant=session_rec.get("last_assistant_text", ""),
-                ):
-                    async with queue.acquire("llm"):
-                        if cancel_event.is_set():
-                            return
-                        llm_decision = await llm.analyze_user_turn_intent(
-                            user_text,
-                            prior_booking=session_rec["booking"],
-                            prior_last_assistant=session_rec.get("last_assistant_text", ""),
-                            system_prompt_text=llm.prompt_manager.get_system_prompt(persona=active_persona),
-                        )
+                    persona=active_persona,
+                    system_prompt_text=llm.prompt_manager.get_system_prompt(persona=active_persona),
+                )
+                metrics["nlp_state_ms"] = nlp_state_ctx.latency_ms
+                metrics["nlp_detected_state"] = nlp_state_ctx.detected_state
+                metrics["nlp_processor"] = nlp_state_ctx.matched_via
+                if cancel_event.is_set():
+                    return
                 mem_state = build_hospital_memory_state(
                     self.history,
                     user_text,
@@ -748,10 +745,21 @@ class CellularCallSession:
                 should_end_session = is_explicit_goodbye(user_text)
 
             if not reply_text:
+                nlp_ctx_for_llm = None
+                if not is_hospital and settings.nlp_state_processor_enabled:
+                    nlp_ctx_for_llm, _ = await llm.resolve_turn_state(user_text, persona=active_persona)
+                    metrics["nlp_state_ms"] = nlp_ctx_for_llm.latency_ms
+                    metrics["nlp_detected_state"] = nlp_ctx_for_llm.detected_state
+                    metrics["nlp_processor"] = nlp_ctx_for_llm.matched_via
                 async with queue.acquire("llm"):
                     if cancel_event.is_set():
                         return
-                    gen = await llm.generate(user_text, history=self.history, memory_state=mem_state)
+                    gen = await llm.generate(
+                        user_text,
+                        history=self.history,
+                        memory_state=mem_state,
+                        state_context=nlp_ctx_for_llm,
+                    )
                 reply_text = gen.text
                 metrics["llm_first_token_ms"] = gen.first_token_ms
                 metrics["llm_completion_ms"] = gen.completion_ms

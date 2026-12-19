@@ -175,30 +175,23 @@ async def conversation_ws(websocket: WebSocket) -> None:
             if cancel_event.is_set():
                 return
 
-            # Step 2: Update durable per-session JSON booking store BEFORE invoking Gemma 4 E2B
+            # Step 2: Fast local NLP State Processor (<2 ms between STT & LLM) + Session JSON update
             await safe_send({"type": "state", "turn_id": turn_id, "state": "GENERATING_RESPONSE"})
             reply_text = ""
             mem_state: Optional[AppointmentMemoryState] = None
             llm_decision: Optional[Dict[str, Any]] = None
+            nlp_state_ctx = None
             if llm.is_hospital_booking_prompt():
                 is_new_session = len(history) == 0
                 session_rec = session_store.load_session(ws_session_id, reset=is_new_session)
-                if llm.should_analyze_turn_with_gemma(
+                nlp_state_ctx, llm_decision = await llm.resolve_turn_state(
                     user_text,
                     prior_booking=session_rec["booking"],
                     prior_last_assistant=session_rec.get("last_assistant_text", ""),
-                ):
-                    async with queue.acquire("llm"):
-                        if cancel_event.is_set():
-                            return
-                        llm_decision = await llm.analyze_user_turn_intent(
-                            user_text,
-                            prior_booking=session_rec["booking"],
-                            prior_last_assistant=session_rec.get("last_assistant_text", ""),
-                            system_prompt_text=llm.prompt_manager.get_system_prompt(),
-                        )
-                    if cancel_event.is_set():
-                        return
+                    system_prompt_text=llm.prompt_manager.get_system_prompt(),
+                )
+                if cancel_event.is_set():
+                    return
                 mem_state = build_hospital_memory_state(
                     history,
                     user_text,
@@ -216,6 +209,8 @@ async def conversation_ws(websocket: WebSocket) -> None:
                     phone_digit_style=phone_digit_style,
                     reset=is_new_session,
                 )
+            elif settings.nlp_state_processor_enabled:
+                nlp_state_ctx, _ = await llm.resolve_turn_state(user_text)
 
             stream_backend_tts = voice_playback and tts_mode == "backend-onnx" and not settings.low_memory_mode
             overlap_llm_tts = stream_backend_tts and mem_state is None
@@ -435,6 +430,7 @@ async def conversation_ws(websocket: WebSocket) -> None:
                             max_tokens=max_tokens,
                             cancel_event=cancel_event,
                             memory_state=mem_state,
+                            state_context=nlp_state_ctx,
                         ):
                             if cancel_event.is_set():
                                 return

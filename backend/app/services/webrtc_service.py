@@ -1111,12 +1111,13 @@ class WebRTCPeerSession:
             if cancel_event.is_set():
                 return
 
-            # Step 2: Update durable per-session JSON booking store BEFORE invoking Gemma 4 E2B
+            # Step 2: Fast local NLP State Processor (<2 ms between STT & LLM) + Session JSON update
             self.send_event({"type": "state", "turn_id": turn_id, "state": "GENERATING_RESPONSE"})
             reply_text = ""
             raw_llm_text = ""
             guardrail_reason: Optional[str] = None
             llm_decision: Optional[Dict[str, Any]] = None
+            nlp_state_ctx = None
             session_store = get_session_store()
             if llm.is_hospital_booking_prompt():
                 is_new_session = len(history) == 0
@@ -1143,27 +1144,19 @@ class WebRTCPeerSession:
                         )
                 self._cancelled_phone_prefix = ""
 
-                # Let Gemma 4 E2B semantically read conversational/negated/self-corrected utterances
-                # and select the exact final intent & decision before rendering the state template!
-                if llm.should_analyze_turn_with_gemma(
+                # Fast local NLP State Processor identifies state, self-corrections & negations in <2 ms
+                # without overloading the LLM on every turn (optional LLM fallback only when enabled).
+                nlp_state_ctx, llm_decision = await llm.resolve_turn_state(
                     user_text,
                     prior_booking=session_rec["booking"],
                     prior_last_assistant=session_rec.get("last_assistant_text", ""),
-                ):
-                    async with queue.acquire("llm"):
-                        if cancel_event.is_set():
-                            return
-                        llm_decision = await llm.analyze_user_turn_intent(
-                            user_text,
-                            prior_booking=session_rec["booking"],
-                            prior_last_assistant=session_rec.get("last_assistant_text", ""),
-                            system_prompt_text=llm.prompt_manager.get_system_prompt(),
-                        )
-                    if llm_decision is not None:
-                        metrics["llm_intent_ms"] = llm_decision.get("latency_ms", 0.0)
-                        metrics["gemma_selected_state"] = llm_decision.get("selected_state", "auto")
-                    if cancel_event.is_set():
-                        return
+                    system_prompt_text=llm.prompt_manager.get_system_prompt(),
+                )
+                metrics["nlp_state_ms"] = nlp_state_ctx.latency_ms
+                metrics["nlp_detected_state"] = nlp_state_ctx.detected_state
+                metrics["nlp_processor"] = nlp_state_ctx.matched_via
+                if cancel_event.is_set():
+                    return
 
                 mem_state = build_hospital_memory_state(
                     history,
@@ -1182,6 +1175,11 @@ class WebRTCPeerSession:
                     phone_digit_style=self.phone_digit_style,
                     reset=is_new_session,
                 )
+            elif settings.nlp_state_processor_enabled:
+                nlp_state_ctx, _ = await llm.resolve_turn_state(user_text)
+                metrics["nlp_state_ms"] = nlp_state_ctx.latency_ms
+                metrics["nlp_detected_state"] = nlp_state_ctx.detected_state
+                metrics["nlp_processor"] = nlp_state_ctx.matched_via
 
             stream_backend_tts = voice_playback and tts_mode == "backend-onnx" and not settings.low_memory_mode
             # When structured hospital JSON guardrail is active, validate Gemma's 1-sentence reply
@@ -1466,6 +1464,7 @@ class WebRTCPeerSession:
                             max_tokens=max_tokens,
                             cancel_event=cancel_event,
                             memory_state=mem_state,
+                            state_context=nlp_state_ctx,
                         ):
                             if cancel_event.is_set():
                                 return

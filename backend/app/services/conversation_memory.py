@@ -248,27 +248,39 @@ _ASKED_BOOKING_FOR_RE = re.compile(
 
 
 def parse_state_templates(prompt_text: Optional[str], *, persona: Optional[str] = None) -> Dict[str, List[str]]:
-    """Extract `State: <Name>` bullet templates from the active persona section of system_prompt.txt."""
+    """Load persona state templates from `states_config.json` and overlay any `State:` bullets in `prompt_text`."""
     from app.config.persona_tools import get_persona_tools_registry
     from app.config.prompt_loader import parse_persona_sections, resolve_persona_prompt_text
+    from app.config.state_config import get_persona_states_registry
 
     reg = get_persona_tools_registry()
+    states_reg = get_persona_states_registry()
+
+    is_plain_non_hospital = False
+    resolved_persona: Optional[str] = None
     if persona is not None:
-        use_hospital_defaults = reg.is_hospital_booking_persona(persona)
+        resolved_persona = reg.normalize_persona_name(persona)
+        use_hospital_defaults = reg.is_hospital_booking_persona(resolved_persona)
     elif prompt_text:
         _, sections = parse_persona_sections(prompt_text)
         if sections:
-            use_hospital_defaults = reg.is_hospital_booking_persona()
+            resolved_persona = reg.get_active_persona()
+            use_hospital_defaults = reg.is_hospital_booking_persona(resolved_persona)
         else:
-            # Already-resolved or plain single-persona prompt: ONLY inherit hospital defaults if
-            # the prompt itself is actually a Rahul Hospital booking prompt!
+            # Already-resolved or plain single-persona prompt: ONLY inherit hospital/persona states
+            # if the prompt itself is actually a Rahul Hospital booking prompt!
             low = prompt_text.lower()
             use_hospital_defaults = (
                 ("ராகுல்" in prompt_text or "rahul" in low)
                 and ("அப்பாயிண்ட்மென்ட்" in prompt_text or "appointment" in low)
             )
+            if use_hospital_defaults:
+                resolved_persona = "RECEPTIONIST"
+            else:
+                is_plain_non_hospital = True
     else:
-        use_hospital_defaults = reg.is_hospital_booking_persona()
+        resolved_persona = reg.get_active_persona()
+        use_hospital_defaults = reg.is_hospital_booking_persona(resolved_persona)
 
     if use_hospital_defaults:
         templates: Dict[str, List[str]] = {k: list(v) for k, v in _DEFAULT_STATE_TEMPLATES.items()}
@@ -280,13 +292,21 @@ def parse_state_templates(prompt_text: Optional[str], *, persona: Optional[str] 
             if k in _DEFAULT_STATE_TEMPLATES
         }
 
+    # Overlay persona-specific templates defined in dedicated `states_config.json` (hot-reloaded)
+    if not is_plain_non_hospital and resolved_persona:
+        cfg_templates = states_reg.get_state_templates(persona=resolved_persona)
+        for key, vals in cfg_templates.items():
+            if vals:
+                templates[key] = list(vals)
+
     if not prompt_text:
         return templates
 
     scoped_text = resolve_persona_prompt_text(prompt_text, persona=persona)
     parsed: Dict[str, List[str]] = {}
     current_state: Optional[str] = None
-    canonical_map = {k.lower(): k for k in _DEFAULT_STATE_TEMPLATES}
+    canonical_map = {k.lower(): k for k in templates}
+    canonical_map.update({k.lower(): k for k in _DEFAULT_STATE_TEMPLATES})
 
     for line in scoped_text.splitlines():
         m_state = _STATE_HEADER_RE.match(line)

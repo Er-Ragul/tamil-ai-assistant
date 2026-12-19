@@ -50,8 +50,14 @@ class Settings(BaseSettings):
     persona: str = Field(default="RECEPTIONIST")
     # Dedicated editable multi-persona system prompt file (hot-reloaded automatically on every turn)
     system_prompt_file: str = Field(default="./prompts/system_prompt.txt")
+    # Persona-specific state definitions & NLP routing config (hot-reloaded automatically)
+    states_config_file: str = Field(default="./states_config.json")
     # Persona-specific tool & n8n webhook mapping file (hot-reloaded automatically)
     tools_config_file: str = Field(default="./tools_config.json")
+    # Fast local NLP State Processor (sits between STT and LLM to eliminate LLM state-lookup overload)
+    nlp_state_processor_enabled: bool = Field(default=True)
+    nlp_llm_nlu_fallback: bool = Field(default=False)
+    nlp_direct_tool_execution: bool = Field(default=True)
 
     # Hardware & memory optimization
     low_memory_mode: bool = Field(default=False)
@@ -190,6 +196,13 @@ class Settings(BaseSettings):
     @property
     def resolved_system_prompt_file(self) -> Path:
         p = Path(self.system_prompt_file)
+        if not p.is_absolute():
+            p = (self.project_root / p).resolve()
+        return p
+
+    @property
+    def resolved_states_config_file(self) -> Path:
+        p = Path(self.states_config_file)
         if not p.is_absolute():
             p = (self.project_root / p).resolve()
         return p

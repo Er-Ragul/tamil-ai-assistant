@@ -43,25 +43,25 @@ def test_unified_system_prompt_adapts_dynamically_by_persona() -> None:
     gen_prompt = resolve_persona_prompt_text(raw, persona="GENERAL_ASSISTANT")
     tutor_prompt = resolve_persona_prompt_text(raw, persona="TAMIL_TUTOR")
 
-    # Receptionist keeps all fine-tuned Rahul Multi-Speciality Hospital templates
+    # Receptionist stays lean in system_prompt.txt while its 40+ state templates live in dedicated states_config.json
     assert "Rahul Multi Speciality Hospital" in rec_prompt
-    assert "State: Booking Appointment" in rec_prompt
-    assert "State: Date Accepted Today" in rec_prompt
-    assert "ROLE: Friendly, encouraging Tamil/Tanglish language tutor" not in rec_prompt
+    assert "book_appointment" in rec_prompt
+    assert "ROLE: Friendly, encouraging spoken Tamil & Tanglish language tutor" not in rec_prompt
 
-    # Non-hospital personas inherit [COMMON] Tamil standard but NOT hospital booking states
+    # Non-hospital personas inherit [COMMON] Tamil standard and NEVER hospital booking instructions
     assert "Tamil" in gen_prompt or "தமிழ்" in gen_prompt
-    assert "State: Booking Appointment" not in gen_prompt
-    assert "State: Greeting" in gen_prompt
+    assert "book_appointment" not in gen_prompt
 
     assert "Tamil" in tutor_prompt or "தமிழ்" in tutor_prompt
-    assert "State: Booking Appointment" not in tutor_prompt
+    assert "book_appointment" not in tutor_prompt
 
-    # Template parser strictly scopes to the active persona (no cross-persona template leakage)
+    # Template parser reads dedicated states_config.json scoped strictly to the active persona
     rec_templates = parse_state_templates(raw, persona="RECEPTIONIST")
     gen_templates = parse_state_templates(raw, persona="GENERAL_ASSISTANT")
     assert "Booking Appointment" in rec_templates
+    assert "Date Accepted Today" in rec_templates
     assert "Booking Appointment" not in gen_templates
+    assert "Greeting" in gen_templates
     assert any("Hospital" in g for g in rec_templates.get("Greeting", []))
     assert all("Hospital" not in g for g in gen_templates.get("Greeting", []))
 
