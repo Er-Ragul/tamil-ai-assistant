@@ -22,3 +22,8 @@ runtime/
 *.log
 logs/
 certs/
+
+# MinOS build outputs & temporary staging
+MinOS/.staging/
+MinOS/build/
+MinOS/out/

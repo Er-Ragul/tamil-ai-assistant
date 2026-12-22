@@ -141,7 +141,7 @@ def create_app() -> FastAPI:
     # Serve cached ONNX models locally (Silero VAD & MMS-TTS Tamil ONNX) so browser never needs cloud CDNs
     # and large model weights are never bundled inside frontend/dist
     model_cache = settings.resolved_model_cache_dir
-    app.mount("/models", StaticFiles(directory=str(model_cache)), name="local_models")
+    app.mount("/models", StaticFiles(directory=str(model_cache), follow_symlink=True), name="local_models")
 
     # Optional single-server production mode: serve built React frontend if frontend/dist exists
     frontend_dist = settings.project_root / "frontend" / "dist"

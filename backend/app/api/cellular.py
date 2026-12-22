@@ -7,6 +7,7 @@ When disabled, rejects cellular connections cleanly while web calls continue una
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from typing import Any, Dict, Optional
@@ -40,13 +41,13 @@ async def get_cellular_status() -> Dict[str, Any]:
 async def get_cellular_bluetooth_status() -> Dict[str, Any]:
     """Inspect host Bluetooth adapter (TP-Link UB500), paired Android phones, and PipeWire HFP nodes."""
     live = reload_env_settings()
-    return get_bluetooth_status(live.cellular_bluetooth_device)
+    return await asyncio.to_thread(get_bluetooth_status, live.cellular_bluetooth_device)
 
 
 @router.post("/api/cellular/bluetooth/discoverable")
 async def enable_cellular_bluetooth_discoverable() -> Dict[str, Any]:
     """Power on Bluetooth and enable discoverable/pairable mode as `TamilVoiceAI-BT`."""
-    return enable_bluetooth_pairing_mode("TamilVoiceAI-BT")
+    return await asyncio.to_thread(enable_bluetooth_pairing_mode, "TamilVoiceAI-BT")
 
 
 @router.post("/api/cellular/offer")

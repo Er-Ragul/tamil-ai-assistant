@@ -259,6 +259,7 @@ tamil-voice-ai/
 │       └── api/                    # REST (/api/*), WebRTC (/ws/webrtc/signal), Cellular (/ws/cellular)
 ├── frontend/                       # Minimal responsive React + TypeScript + Vite Web UI
 ├── androidsip/                     # Expo React Native (JS UI + Kotlin native) SIM/SIP Android app
+├── MinOS/                          # Ultra-slim Alpine Linux custom OS appliance for bare-metal & hypervisors
 ├── scripts/                        # setup_linux.sh, start_linux.sh, setup_windows.bat, start_windows.bat
 ├── tests/                          # Backend & frontend automated test suites
 ├── runtime/llama.cpp/              # Local llama-server binary (ignored by git)

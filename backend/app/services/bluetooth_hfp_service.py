@@ -238,6 +238,15 @@ def ensure_card_audio_gateway_profile(card_name: str) -> bool:
     return False
 
 
+def _has_bluetooth_hci() -> bool:
+    """Fast (<0.1 ms) sysfs check for any physical/USB Bluetooth HCI controller."""
+    bt_dir = "/sys/class/bluetooth"
+    try:
+        return os.path.isdir(bt_dir) and any(name.startswith("hci") for name in os.listdir(bt_dir))
+    except OSError:
+        return False
+
+
 def get_bluetooth_status(device_hint: str = "") -> Dict[str, Any]:
     """Return Bluetooth HCI adapter state, paired Android devices, and PipeWire HFP audio nodes."""
     adapter: Dict[str, Any] = {
@@ -249,6 +258,23 @@ def get_bluetooth_status(device_hint: str = "") -> Dict[str, Any]:
         "hfp_hf_supported": False,
     }
     paired_devices: List[Dict[str, Any]] = []
+
+    if not _has_bluetooth_hci():
+        return {
+            "adapter": adapter,
+            "devices": paired_devices,
+            "pipewire": {
+                "cards": [],
+                "sources": [],
+                "sinks": [],
+                "virtual_sinks_ready": False,
+                "selected_card": None,
+                "selected_source": None,
+                "selected_sink": None,
+                "hfp_audio_ready": False,
+            },
+            "ready_for_calls": False,
+        }
 
     if shutil.which("bluetoothctl"):
         rc, show_out = _run_cmd(["bluetoothctl", "show"])
@@ -267,25 +293,26 @@ def get_bluetooth_status(device_hint: str = "") -> Dict[str, Any]:
                 elif "0000111e-" in s.lower() or "handsfree (" in s.lower():
                     adapter["hfp_hf_supported"] = True
 
-        rc_d, dev_out = _run_cmd(["bluetoothctl", "devices"])
-        if rc_d == 0:
-            for line in dev_out.splitlines():
-                s = line.strip()
-                if not s.startswith("Device "):
-                    continue
-                parts = s.split(" ", 2)
-                if len(parts) < 3:
-                    continue
-                mac, name = parts[1].strip(), parts[2].strip()
-                rc_i, info_out = _run_cmd(["bluetoothctl", "info", mac])
-                connected = "Connected: yes" in info_out if rc_i == 0 else False
-                paired = "Paired: yes" in info_out if rc_i == 0 else False
-                paired_devices.append({
-                    "mac": mac,
-                    "name": name,
-                    "paired": paired,
-                    "connected": connected,
-                })
+        if adapter["present"]:
+            rc_d, dev_out = _run_cmd(["bluetoothctl", "devices"])
+            if rc_d == 0:
+                for line in dev_out.splitlines():
+                    s = line.strip()
+                    if not s.startswith("Device "):
+                        continue
+                    parts = s.split(" ", 2)
+                    if len(parts) < 3:
+                        continue
+                    mac, name = parts[1].strip(), parts[2].strip()
+                    rc_i, info_out = _run_cmd(["bluetoothctl", "info", mac])
+                    connected = "Connected: yes" in info_out if rc_i == 0 else False
+                    paired = "Paired: yes" in info_out if rc_i == 0 else False
+                    paired_devices.append({
+                        "mac": mac,
+                        "name": name,
+                        "paired": paired,
+                        "connected": connected,
+                    })
 
     pw_nodes = list_pipewire_bluetooth_nodes(device_hint=device_hint)
     return {
