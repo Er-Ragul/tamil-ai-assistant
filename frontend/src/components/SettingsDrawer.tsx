@@ -363,7 +363,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                   })
                 }
               >
-                <option value="backend-onnx">Local ONNX WebRTC Streaming (Default — Ninada v5.1.2 24 kHz)</option>
+                <option value="backend-onnx">Local ONNX Binary WebSocket Streaming (Default — Ninada v5.1.2 24 kHz)</option>
                 <option value="browser-onnx">Client Request Mode (Auto-delegates to Local Ninada TTS)</option>
               </select>
             </label>

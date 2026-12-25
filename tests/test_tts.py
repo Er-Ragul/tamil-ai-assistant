@@ -109,7 +109,7 @@ def test_realtime_2_to_3_word_streaming_phrase_extractor() -> None:
 
 
 def test_ninada_tts_compresses_long_internal_pauses_and_continuous_sentences() -> None:
-    from app.services.webrtc_service import _extract_continuous_sentences
+    from app.services.ws_voice_service import _extract_continuous_sentences
 
     sr = 24000
     t = np.arange(int(sr * 0.4), dtype=np.float32) / sr

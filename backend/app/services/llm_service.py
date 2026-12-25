@@ -278,10 +278,10 @@ class LlamaCppLLMService:
     ) -> bool:
         if system_prompt is not None:
             sp_low = system_prompt.lower()
-            return ("ராகுல்" in system_prompt or "rahul" in sp_low) and ("அப்பாயிண்ட்மென்ட்" in system_prompt or "appointment" in sp_low)
+            return ("ராகுல்" in system_prompt or "rahul" in sp_low or "ragul" in sp_low) and ("அப்பாயிண்ட்மென்ட்" in system_prompt or "appointment" in sp_low)
         sp = self.prompt_manager.get_system_prompt(persona=persona)
         sp_low = sp.lower()
-        has_hospital_prompt = ("ராகுல்" in sp or "rahul" in sp_low) and ("அப்பாயிண்ட்மென்ட்" in sp or "appointment" in sp_low)
+        has_hospital_prompt = ("ராகுல்" in sp or "rahul" in sp_low or "ragul" in sp_low) and ("அப்பாயிண்ட்மென்ட்" in sp or "appointment" in sp_low)
         return has_hospital_prompt and self.tools_registry.is_hospital_booking_persona(persona=persona)
 
     def _build_compact_system_prompt(self, system_prompt: str, *, active_state_name: Optional[str] = None) -> str:

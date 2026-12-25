@@ -956,22 +956,30 @@ def test_ai_title_env_health_and_goodbye_end_session_detection() -> None:
 
 
 @pytest.mark.asyncio
-async def test_webrtc_start_greeting_greets_and_marks_hospital_introduced(monkeypatch) -> None:
+async def test_ws_start_greeting_greets_and_marks_hospital_introduced(monkeypatch) -> None:
     import asyncio
-    from aiortc import RTCPeerConnection
-    import app.services.webrtc_service as webrtc_mod
+    import app.services.ws_voice_service as ws_mod
     from app.services.session_store import get_session_store
-    from app.services.webrtc_service import WebRTCPeerSession
+    from app.services.ws_voice_service import WsVoiceSession
+
+    class _FakeWs:
+        async def send_text(self, _data: str) -> None: ...
+        async def send_bytes(self, _data: bytes) -> None: ...
+        async def close(self) -> None: ...
 
     rec_cfg = Settings(persona="RECEPTIONIST")
     rec_llm = LlamaCppLLMService(settings=rec_cfg)
-    monkeypatch.setattr(webrtc_mod, "reload_env_settings", lambda: rec_cfg)
-    monkeypatch.setattr(webrtc_mod, "get_llm_service", lambda: rec_llm)
+    monkeypatch.setattr(ws_mod, "reload_env_settings", lambda: rec_cfg)
+    monkeypatch.setattr(ws_mod, "get_llm_service", lambda: rec_llm)
 
     events: List[Dict[str, Any]] = []
-    pc = RTCPeerConnection()
-    sess = WebRTCPeerSession(peer_id="peer-greet-test", pc=pc, settings=rec_cfg)
-    sess.send_event = lambda payload: events.append(payload)  # type: ignore[method-assign]
+    sess = WsVoiceSession(session_id="ws-greet-test", websocket=_FakeWs(), settings=rec_cfg)  # type: ignore[arg-type]
+
+    async def _capture(payload: Dict[str, Any]) -> bool:
+        events.append(payload)
+        return True
+
+    sess.send_event = _capture  # type: ignore[method-assign]
 
     try:
         await sess._run_greeting_turn(
@@ -988,16 +996,16 @@ async def test_webrtc_start_greeting_greets_and_marks_hospital_introduced(monkey
         assert len(tts_chunks) >= 1
         assert turn_done is not None
         assert turn_done.get("is_greeting") is True
-        assert turn_done.get("audio_via_webrtc") is True
+        assert turn_done.get("audio_via_ws") is True
         assert turn_done.get("end_session") is False
 
         store = get_session_store()
-        booking = store.get_booking_dict("peer-greet-test")
+        booking = store.get_booking_dict("ws-greet-test")
         assert booking is not None
         assert booking["hospital_introduced"] is True
-        store.session_file_path("peer-greet-test").unlink(missing_ok=True)
+        store.session_file_path("ws-greet-test").unlink(missing_ok=True)
     finally:
-        await pc.close()
+        await sess.close()
 
 
 def test_all_system_prompt_state_templates_are_casual_tanglish_with_english_words() -> None:
@@ -1239,13 +1247,17 @@ def test_date_validation_enforces_today_through_two_days_future_for_booking_and_
 
 
 @pytest.mark.asyncio
-async def test_user_response_wait_time_env_health_and_webrtc_silence_prompt() -> None:
+async def test_user_response_wait_time_env_health_and_ws_silence_prompt() -> None:
     import asyncio
-    from aiortc import RTCPeerConnection
     from fastapi.testclient import TestClient
     from app.main import create_app
     from app.services.session_store import get_session_store
-    from app.services.webrtc_service import WebRTCPeerSession
+    from app.services.ws_voice_service import WsVoiceSession
+
+    class _FakeWs:
+        async def send_text(self, _data: str) -> None: ...
+        async def send_bytes(self, _data: bytes) -> None: ...
+        async def close(self) -> None: ...
 
     # 1. Verify live .env USER_RESPONSE_WAIT_SECONDS, TTS_SPEAKER_ID, TTS_EMOTION_ID & TTS_VOICE_SPEED match /api/health
     from app.config import reload_env_settings
@@ -1266,18 +1278,22 @@ async def test_user_response_wait_time_env_health_and_webrtc_silence_prompt() ->
         assert health["tts_voice_speed"] == cfg.tts_voice_speed
         assert health["tts_length_scale"] == cfg.tts_length_scale
 
-    # 2. Verify WebRTC user_silence_timeout speaks Silence Prompt without clobbering active booking slot context,
+    # 2. Verify WS user_silence_timeout speaks Silence Prompt without clobbering active booking slot context,
     #    and gracefully ends session on 3rd unanswered silence check!
     events: List[Dict[str, Any]] = []
-    pc = RTCPeerConnection()
-    sess = WebRTCPeerSession(peer_id="peer-silence-test", pc=pc, settings=cfg)
-    sess.send_event = lambda payload: events.append(payload)  # type: ignore[method-assign]
+    sess = WsVoiceSession(session_id="ws-silence-test", websocket=_FakeWs(), settings=cfg)  # type: ignore[arg-type]
+
+    async def _capture(payload: Dict[str, Any]) -> bool:
+        events.append(payload)
+        return True
+
+    sess.send_event = _capture  # type: ignore[method-assign]
     store = get_session_store()
 
     try:
-        store.load_session("peer-silence-test", reset=True)
+        store.load_session("ws-silence-test", reset=True)
         store.save_assistant_turn(
-            "peer-silence-test",
+            "ws-silence-test",
             assistant_text="சரிங்க, உங்க பத்து இலக்க போன் நம்பர் சொல்ல முடியுமா?",
             action_code="ASK_PHONE",
             hospital_introduced=True,
@@ -1301,10 +1317,10 @@ async def test_user_response_wait_time_env_health_and_webrtc_silence_prompt() ->
         assert llm_done_1.get("is_silence_prompt") is True
         assert llm_done_1.get("clarification") is True
         assert turn_done_1 is not None
-        assert turn_done_1.get("audio_via_webrtc") is True
+        assert turn_done_1.get("audio_via_ws") is True
         assert turn_done_1.get("end_session") is False
         # Session memory must still remember it was asking for phone number!
-        rec = store.load_session("peer-silence-test")
+        rec = store.load_session("ws-silence-test")
         assert rec["last_action_code"] == "ASK_PHONE"
 
         # Nudge #3 -> polite hangup with end_session=True
@@ -1321,9 +1337,9 @@ async def test_user_response_wait_time_env_health_and_webrtc_silence_prompt() ->
         turn_done_3 = next((e for e in events if e.get("type") == "turn_complete" and e.get("turn_id") == "silence-3"), None)
         assert turn_done_3 is not None
         assert turn_done_3.get("end_session") is True
-        store.session_file_path("peer-silence-test").unlink(missing_ok=True)
+        store.session_file_path("ws-silence-test").unlink(missing_ok=True)
     finally:
-        await pc.close()
+        await sess.close()
 
 
 def test_reload_env_settings_hot_reads_env_file_over_stale_os_environ(tmp_path, monkeypatch) -> None:

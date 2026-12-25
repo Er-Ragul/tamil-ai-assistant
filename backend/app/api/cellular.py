@@ -1,7 +1,7 @@
 """Cellular SIM & Android SIP Trunk REST + WebSocket gateway endpoints.
 
 Controlled live via `ENABLE_CELLULAR_CALLS=true|false` in `.env`.
-When enabled, runs concurrently with the existing web-based WebRTC interface.
+When enabled, runs concurrently with the existing web-based Binary WebSocket interface.
 When disabled, rejects cellular connections cleanly while web calls continue unaffected.
 """
 
@@ -9,26 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
-from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.config import reload_env_settings
 from app.services.bluetooth_hfp_service import enable_bluetooth_pairing_mode, get_bluetooth_status
 from app.services.cellular_service import get_cellular_manager
-from app.services.webrtc_service import get_webrtc_manager
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["cellular"])
-
-
-class CellularOfferRequest(BaseModel):
-    sdp: str = Field(..., min_length=10)
-    type: str = Field(default="offer", pattern="^(offer)$")
-    caller_number: str = Field(default="Unknown", max_length=64)
-    call_id: Optional[str] = Field(default=None, max_length=64)
 
 
 @router.get("/api/cellular/status")
@@ -50,45 +40,11 @@ async def enable_cellular_bluetooth_discoverable() -> Dict[str, Any]:
     return await asyncio.to_thread(enable_bluetooth_pairing_mode, "TamilVoiceAI-BT")
 
 
-@router.post("/api/cellular/offer")
-async def post_cellular_webrtc_offer(body: CellularOfferRequest) -> Dict[str, Any]:
-    """WebRTC SDP Offer/Answer endpoint for Android Cellular-to-WebRTC SIP bridge clients."""
-    cel_mgr = get_cellular_manager()
-    if not cel_mgr.is_enabled():
-        raise HTTPException(
-            status_code=403,
-            detail="Cellular call support is disabled in .env (ENABLE_CELLULAR_CALLS=false).",
-        )
-
-    webrtc_mgr = get_webrtc_manager()
-    peer_id_req = body.call_id or f"cellular-{int(time.time() * 1000)}"
-    try:
-        peer_id, local_desc, session = await webrtc_mgr.handle_offer(
-            body.sdp,
-            body.type,
-            peer_id=peer_id_req,
-        )
-    except Exception as exc:
-        logger.exception("Cellular WebRTC offer failed")
-        raise HTTPException(status_code=400, detail=f"Cellular WebRTC SDP negotiation failed: {exc}") from exc
-
-    return {
-        "call_id": peer_id,
-        "peer_id": peer_id,
-        "caller_number": body.caller_number,
-        "sdp": local_desc.sdp,
-        "type": local_desc.type,
-        "ice_connection_state": session.pc.iceConnectionState,
-        "ice_gathering_state": session.pc.iceGatheringState,
-    }
-
-
 @router.post("/api/cellular/hangup/{call_id}")
 async def hangup_cellular_call(call_id: str) -> Dict[str, Any]:
-    """Terminate an active cellular call session (WebSocket or WebRTC)."""
+    """Terminate an active cellular WebSocket call session."""
     closed_ws = await get_cellular_manager().close_session(call_id)
-    closed_rtc = await get_webrtc_manager().close_peer(call_id)
-    return {"call_id": call_id, "closed": bool(closed_ws or closed_rtc)}
+    return {"call_id": call_id, "closed": bool(closed_ws)}
 
 
 @router.websocket("/ws/cellular")

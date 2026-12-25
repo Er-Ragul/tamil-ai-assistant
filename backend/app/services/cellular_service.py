@@ -1,6 +1,6 @@
 """Cellular SIM & Android SIP Trunk full-duplex voice gateway service.
 
-Runs concurrently alongside the existing WebRTC web-call pipeline using the same
+Runs concurrently alongside the full-duplex Binary WebSocket web-call pipeline using the same
 Parakeet STT, Qwen/Gemma LLM, Ninada v5.1.2 TTS, unified multi-persona prompt,
 and persona-scoped n8n tools. Controlled live via `ENABLE_CELLULAR_CALLS` in `.env`.
 """
@@ -453,7 +453,7 @@ class CellularCallSession:
             ai_name = (settings.ai_title or "").strip()
             if is_hospital:
                 fallback_greetings = [
-                    "வணக்கம்! Rahul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?"
+                    "வணக்கம்! Ragul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?"
                 ]
             elif ai_name and "hospital" not in ai_name.lower() and "voice ai" not in ai_name.lower():
                 fallback_greetings = [
@@ -900,8 +900,7 @@ class CellularCallManager:
             "llm_model": llm.active_model_name,
             "endpoints": {
                 "ws_cellular": "/ws/cellular",
-                "webrtc_offer": "/api/cellular/offer",
-                "webrtc_ice_config": "/api/webrtc/ice-config",
+                "ws_conversation": "/ws/conversation",
                 "status": "/api/cellular/status",
                 "bluetooth_status": "/api/cellular/bluetooth/status",
                 "bluetooth_discoverable": "/api/cellular/bluetooth/discoverable",

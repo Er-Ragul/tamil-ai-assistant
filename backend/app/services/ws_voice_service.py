@@ -1,13 +1,20 @@
-"""Real-time WebRTC voice streaming engine powered by aiortc.
+"""Real-time full-duplex Binary WebSocket voice streaming engine for Tamil Voice AI.
 
-Architecture:
-- Downstream (Assistant -> Client): AssistantAudioStreamTrack emits 48 kHz mono 20 ms
-  PCM frames over WebRTC RTP/Opus directly from the 2–3 word streaming Rasa-13 TTS pipeline.
-- Upstream (Client -> Assistant): IncomingAudioRingBuffer continuously consumes the client's
-  live WebRTC microphone audio track, resampling to 16 kHz mono float32 for instant zero-upload
-  IndicConformer STT triggered by Silero VAD speech_start / speech_end markers.
-- Control & Text Events: Ordered RTCDataChannel ("events") carries transcript, streaming
-  Gemma 4 E2B deltas, state updates, metrics, and instant barge-in cancellation.
+Zero WebRTC / aiortc / FFmpeg dependencies — runs natively over standard HTTP/HTTPS
+WebSocket (`/ws/conversation`):
+
+Protocol:
+- Upstream (Client -> Server):
+    * Binary frames: Raw 16 kHz mono little-endian int16 PCM mic frames streamed continuously
+      into `IncomingAudioRingBuffer` for zero-upload Parakeet-Tamil-Kili INT8 STT.
+    * Text (JSON) frames: Control & text events (`start_greeting`, `speech_start`, `speech_end`,
+      `audio_utterance`, `audio_chunk`, `text_message`, `user_silence_timeout`, `cancel`, `ping`).
+- Downstream (Server -> Client):
+    * Binary frames: 12-byte little-endian header `struct.pack("<III", seq, sample_rate, is_final)`
+      followed by raw 24 kHz mono little-endian int16 PCM Ninada v5.1.2 TTS audio.
+    * Text (JSON) frames: `ws_ready`, `state`, `transcript`, `llm_delta`, `llm_done`,
+      `tts_stream_chunk`, `booking_status`, `booking_tool_result`, `turn_complete`,
+      `cancelled`, `error`, `pong`.
 """
 
 from __future__ import annotations
@@ -22,36 +29,10 @@ import struct
 import time
 import uuid
 from collections import OrderedDict, deque
-from fractions import Fraction
-from typing import Any, Callable, Coroutine, Deque, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Tuple
 
-import av
-import aioice.ice as _aioice_ice
 import numpy as np
-from aiortc import (
-    MediaStreamTrack,
-    RTCConfiguration,
-    RTCDataChannel,
-    RTCIceServer,
-    RTCPeerConnection,
-    RTCSessionDescription,
-)
-from aiortc.sdp import candidate_from_sdp
-from scipy.signal import resample_poly
-
-# Ensure local-first loopback (127.0.0.1) is always gathered as an ICE host candidate alongside
-# LAN interfaces so WebRTC connects reliably even completely offline or in localhost-only setups.
-_ORIG_GET_HOST_ADDRESSES = _aioice_ice.get_host_addresses
-
-
-def _local_first_get_host_addresses(use_ipv4: bool, use_ipv6: bool) -> List[str]:
-    addresses = list(_ORIG_GET_HOST_ADDRESSES(use_ipv4, use_ipv6))
-    if use_ipv4 and "127.0.0.1" not in addresses:
-        addresses.append("127.0.0.1")
-    return addresses
-
-
-_aioice_ice.get_host_addresses = _local_first_get_host_addresses
+from fastapi import WebSocket
 
 from app.audio.processing import AudioValidationError, encode_wav_bytes, validate_and_prepare_pcm16k
 from app.config import Settings, get_settings, reload_env_settings
@@ -67,21 +48,12 @@ from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm
 from app.services.pipeline_queue import get_inference_queue
 from app.services.session_store import get_session_store
 from app.services.stt_service import STTServiceError, assess_speech_clarity, get_stt_service
-from app.services.tamil_normalizer import (
-    detect_spoken_phone_language,
-    extract_ready_streaming_phrases as _extract_ready_sentences,
-)
+from app.services.tamil_normalizer import detect_spoken_phone_language
 from app.services.tts_service import TTSServiceError, get_tts_service
 
 logger = logging.getLogger(__name__)
 
-WEBRTC_AUDIO_SAMPLE_RATE = 48000
-WEBRTC_FRAME_DURATION_MS = 20
-WEBRTC_SAMPLES_PER_FRAME = int(WEBRTC_AUDIO_SAMPLE_RATE * WEBRTC_FRAME_DURATION_MS / 1000)  # 960
-WEBRTC_TIME_BASE = Fraction(1, WEBRTC_AUDIO_SAMPLE_RATE)
-
 _CONTINUOUS_SENTENCE_END_RE = re.compile(r"([.!?।]+\s+|\n+)")
-_WORD_SPAN_RE = re.compile(r"\S+")
 
 
 def _extract_continuous_sentences(
@@ -93,12 +65,7 @@ def _extract_continuous_sentences(
     min_chars: int = 34,
     max_chars: int = 160,
 ) -> Tuple[List[str], str]:
-    """Flush complete natural sentences into frame-by-frame streaming Pocket TTS.
-
-    Because Pocket TTS streams audio frame-by-frame (first 640ms audio arrives in ~500ms and
-    continues real-time at RTF ~0.72), feeding complete sentences gives BOTH fast time-to-first-audio
-    AND 100% natural human prosody with ZERO mid-sentence stalls after word 3!
-    """
+    """Flush complete natural sentences into streaming Ninada ONNX TTS for crisp prosody."""
     _ = (is_first, first_chunk_words)
     ready: List[str] = []
     remaining = buffer
@@ -113,7 +80,6 @@ def _extract_continuous_sentences(
                 ready.append(candidate)
                 remaining = rest
                 continue
-            # Keep tiny opening fragment (e.g. "சரிங்க.") glued to the next sentence
             m2 = _CONTINUOUS_SENTENCE_END_RE.search(rest)
             if m2:
                 combined = remaining[: m.end() + m2.end()].strip()
@@ -135,168 +101,8 @@ def _extract_continuous_sentences(
     return ready, remaining
 
 
-def resample_to_48k_int16(waveform: np.ndarray, sample_rate: int) -> np.ndarray:
-    """Convert mono float32 waveform (e.g. 24 kHz Rasa-13 output) to 48 kHz int16 PCM."""
-    w = np.asarray(waveform, dtype=np.float32).reshape(-1)
-    if w.size == 0:
-        return np.zeros(0, dtype=np.int16)
-
-    if sample_rate == WEBRTC_AUDIO_SAMPLE_RATE:
-        out = w
-    elif sample_rate == 24000:
-        # Exact 2x polyphase upsampling (fast & crisp, <1 ms per chunk)
-        out = resample_poly(w, 2, 1).astype(np.float32)
-    elif sample_rate == 16000:
-        out = resample_poly(w, 3, 1).astype(np.float32)
-    else:
-        ratio = WEBRTC_AUDIO_SAMPLE_RATE / float(sample_rate)
-        target_len = max(1, int(round(w.size * ratio)))
-        x_old = np.linspace(0.0, 1.0, num=w.size, endpoint=False)
-        x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
-        out = np.interp(x_new, x_old, w).astype(np.float32)
-
-    out = np.clip(out, -1.0, 1.0)
-    return (out * 32767.0).astype(np.int16)
-
-
-class AssistantAudioStreamTrack(MediaStreamTrack):
-    """Live 48 kHz mono WebRTC outbound audio track fed by streaming Tamil TTS chunks."""
-
-    kind = "audio"
-
-    def __init__(
-        self,
-        on_turn_drained: Optional[Callable[[str], Coroutine[Any, Any, None]]] = None,
-    ) -> None:
-        super().__init__()
-        self._on_turn_drained = on_turn_drained
-        # Items are either ("audio", turn_id, np.ndarray[int16]) or ("end", turn_id, None)
-        self._queue: Deque[Tuple[str, str, Optional[np.ndarray]]] = deque()
-        self._current_buf: np.ndarray = np.zeros(0, dtype=np.int16)
-        self._current_turn_id: Optional[str] = None
-        self._start_time: Optional[float] = None
-        self._timestamp: int = 0
-        self._frames_sent: int = 0
-        self._speech_frames_sent: int = 0
-        # Stereo 48 kHz silence (2 channels x 960 samples) matches aiortc OpusEncoder natively with 0 dB pan loss
-        self._silence_bytes: bytes = np.zeros(WEBRTC_SAMPLES_PER_FRAME * 2, dtype=np.int16).tobytes()
-
-    @property
-    def stats(self) -> Dict[str, Any]:
-        return {
-            "sample_rate": WEBRTC_AUDIO_SAMPLE_RATE,
-            "frame_ms": WEBRTC_FRAME_DURATION_MS,
-            "frames_sent": self._frames_sent,
-            "speech_frames_sent": self._speech_frames_sent,
-            "queued_chunks": len(self._queue),
-            "buffered_samples": int(self._current_buf.size),
-        }
-
-    def push_waveform(self, turn_id: str, waveform: np.ndarray, sample_rate: int = 24000) -> int:
-        """Upsample and enqueue a synthesized TTS waveform chunk for immediate RTP streaming."""
-        pcm16 = resample_to_48k_int16(waveform, sample_rate)
-        if pcm16.size > 0:
-            self._queue.append(("audio", turn_id, pcm16))
-        return int(pcm16.size)
-
-    def mark_turn_end(self, turn_id: str) -> None:
-        """Signal that no more audio chunks will arrive for this turn."""
-        self._queue.append(("end", turn_id, None))
-
-    def clear(self) -> None:
-        """Immediately flush queued audio for instant (<20 ms) barge-in / cancellation."""
-        self._queue.clear()
-        self._current_buf = np.zeros(0, dtype=np.int16)
-        self._current_turn_id = None
-
-    def _pop_frame_pcm(self) -> Tuple[bytes, bool, List[str]]:
-        """Pull exactly 960 int16 samples (20 ms), collecting any completed turn IDs."""
-        drained_turns: List[str] = []
-        collected: List[np.ndarray] = []
-        needed = WEBRTC_SAMPLES_PER_FRAME
-        has_speech = False
-
-        while needed > 0:
-            if self._current_buf.size > 0:
-                take = min(needed, self._current_buf.size)
-                collected.append(self._current_buf[:take])
-                self._current_buf = self._current_buf[take:]
-                needed -= take
-                has_speech = True
-                continue
-
-            if not self._queue:
-                break
-
-            kind, turn_id, data = self._queue.popleft()
-            if kind == "end":
-                drained_turns.append(turn_id)
-                if self._current_turn_id == turn_id:
-                    self._current_turn_id = None
-                continue
-
-            if data is not None and data.size > 0:
-                self._current_turn_id = turn_id
-                self._current_buf = data
-
-        # Drain any immediately following end-of-turn sentinels once buffer is empty
-        while self._current_buf.size == 0 and self._queue and self._queue[0][0] == "end":
-            _, turn_id, _ = self._queue.popleft()
-            drained_turns.append(turn_id)
-            if self._current_turn_id == turn_id:
-                self._current_turn_id = None
-
-        if not has_speech:
-            return self._silence_bytes, False, drained_turns
-
-        if needed > 0:
-            collected.append(np.zeros(needed, dtype=np.int16))
-
-        pcm = collected[0] if len(collected) == 1 else np.concatenate(collected)
-        # Duplicate mono speech equally to L+R stereo so libswresample in aiortc OpusEncoder
-        # does not apply -3 dB mono-to-stereo pan attenuation.
-        stereo = np.empty(WEBRTC_SAMPLES_PER_FRAME * 2, dtype=np.int16)
-        stereo[0::2] = pcm
-        stereo[1::2] = pcm
-        return stereo.tobytes(), True, drained_turns
-
-    async def recv(self) -> av.AudioFrame:
-        if self.readyState != "live":
-            raise Exception("AssistantAudioStreamTrack is not live")
-
-        if self._start_time is None:
-            self._start_time = time.monotonic()
-            self._timestamp = 0
-        else:
-            self._timestamp += WEBRTC_SAMPLES_PER_FRAME
-            wait_s = (self._start_time + self._timestamp / float(WEBRTC_AUDIO_SAMPLE_RATE)) - time.monotonic()
-            if wait_s > 0:
-                await asyncio.sleep(wait_s)
-            elif wait_s < -0.5:
-                # Re-sync monotonic clock if event loop stalled briefly
-                self._start_time = time.monotonic() - (self._timestamp / float(WEBRTC_AUDIO_SAMPLE_RATE))
-
-        pcm_bytes, has_speech, drained_turns = self._pop_frame_pcm()
-
-        frame = av.AudioFrame(format="s16", layout="stereo", samples=WEBRTC_SAMPLES_PER_FRAME)
-        frame.sample_rate = WEBRTC_AUDIO_SAMPLE_RATE
-        frame.pts = self._timestamp
-        frame.time_base = WEBRTC_TIME_BASE
-        frame.planes[0].update(pcm_bytes)
-
-        self._frames_sent += 1
-        if has_speech:
-            self._speech_frames_sent += 1
-
-        if drained_turns and self._on_turn_drained is not None:
-            for tid in drained_turns:
-                asyncio.create_task(self._on_turn_drained(tid))
-
-        return frame
-
-
 class IncomingAudioRingBuffer:
-    """Rolling 16 kHz mono float32 ring buffer fed by the client's live WebRTC mic track."""
+    """Rolling 16 kHz mono float32 ring buffer fed by continuous binary WebSocket mic frames."""
 
     def __init__(self, sample_rate: int = 16000, max_seconds: float = 32.0) -> None:
         self.sample_rate = sample_rate
@@ -306,7 +112,6 @@ class IncomingAudioRingBuffer:
         self._total_samples: int = 0
         self._speech_start_sample: Optional[int] = None
         self._frames_received: int = 0
-        self._resampler = av.AudioResampler(format="flt", layout="mono", rate=sample_rate)
 
     @property
     def stats(self) -> Dict[str, Any]:
@@ -318,7 +123,7 @@ class IncomingAudioRingBuffer:
         }
 
     def push_pcm16_bytes(self, pcm_bytes: bytes) -> None:
-        """Ingest raw 16 kHz mono little-endian int16 PCM bytes from the WebRTC binary 'mic' DataChannel."""
+        """Ingest raw 16 kHz mono little-endian int16 PCM bytes from client binary WS frames."""
         if not pcm_bytes or len(pcm_bytes) < 2:
             return
         self._frames_received += 1
@@ -329,27 +134,6 @@ class IncomingAudioRingBuffer:
         self._chunks.append(pcm)
         self._stored_samples += pcm.size
         self._total_samples += pcm.size
-
-        while self._stored_samples > self.max_samples and self._chunks:
-            dropped = self._chunks.popleft()
-            self._stored_samples -= dropped.size
-
-    def push_av_frame(self, frame: av.AudioFrame) -> None:
-        """Resample incoming WebRTC Opus/PCM AudioFrame to 16 kHz mono float32 and append."""
-        self._frames_received += 1
-        resampled_frames = self._resampler.resample(frame)
-        if not resampled_frames:
-            return
-        for rf in resampled_frames:
-            arr = rf.to_ndarray()
-            if arr.ndim > 1:
-                arr = arr[0]
-            pcm = np.asarray(arr, dtype=np.float32).reshape(-1)
-            if pcm.size == 0:
-                continue
-            self._chunks.append(pcm)
-            self._stored_samples += pcm.size
-            self._total_samples += pcm.size
 
         while self._stored_samples > self.max_samples and self._chunks:
             dropped = self._chunks.popleft()
@@ -370,7 +154,6 @@ class IncomingAudioRingBuffer:
         if self._speech_start_sample is not None:
             rel_start = max(0, self._speech_start_sample - buffer_start_sample)
         else:
-            # Default to last 5 seconds if speech_start wasn't sent explicitly
             rel_start = max(0, full.size - int(5.0 * self.sample_rate))
 
         self._speech_start_sample = None
@@ -383,26 +166,22 @@ class IncomingAudioRingBuffer:
         return np.ascontiguousarray(segment, dtype=np.float32), duration_s
 
 
-class WebRTCPeerSession:
-    """Single client <-> assistant WebRTC session (RTP audio tracks + DataChannel pipeline)."""
+class WsVoiceSession:
+    """Single client <-> assistant full-duplex Binary WebSocket voice session."""
 
-    def __init__(self, peer_id: str, pc: RTCPeerConnection, settings: Settings) -> None:
-        self.peer_id = peer_id
-        self.pc = pc
+    def __init__(self, session_id: str, websocket: WebSocket, settings: Settings) -> None:
+        self.session_id = session_id
+        self.ws = websocket
         self.settings = settings
         self.created_at = time.time()
 
-        self.assistant_audio = AssistantAudioStreamTrack(on_turn_drained=self._handle_audio_drained)
         self.incoming_audio = IncomingAudioRingBuffer(sample_rate=settings.stt_sample_rate)
-        self.data_channel: Optional[RTCDataChannel] = None
-        self.audio_channel: Optional[RTCDataChannel] = None
-        self.mic_channel: Optional[RTCDataChannel] = None
-
+        self._send_lock = asyncio.Lock()
         self._active_task: Optional[asyncio.Task[None]] = None
         self._active_cancel: Optional[asyncio.Event] = None
-        self._incoming_track_task: Optional[asyncio.Task[None]] = None
         self._pending_audio_chunks: Dict[str, Dict[str, Any]] = {}
         self._replay_wavs: "OrderedDict[str, bytes]" = OrderedDict()
+        self._outbound_chunks_sent: int = 0
         self.phone_digit_style: str = "ta"
         self._cancelled_phone_prefix: str = ""
         self._cancelled_phone_ts: float = 0.0
@@ -410,15 +189,10 @@ class WebRTCPeerSession:
 
     def get_status(self) -> Dict[str, Any]:
         return {
-            "peer_id": self.peer_id,
-            "connection_state": self.pc.connectionState,
-            "ice_connection_state": self.pc.iceConnectionState,
-            "ice_gathering_state": self.pc.iceGatheringState,
-            "signaling_state": self.pc.signalingState,
-            "data_channel_state": self.data_channel.readyState if self.data_channel else "none",
-            "audio_channel_state": self.audio_channel.readyState if self.audio_channel else "none",
-            "mic_channel_state": self.mic_channel.readyState if self.mic_channel else "none",
-            "outbound_audio": self.assistant_audio.stats,
+            "session_id": self.session_id,
+            "transport": "websocket-binary",
+            "connected": not self._closed,
+            "outbound_chunks_sent": self._outbound_chunks_sent,
             "inbound_audio": self.incoming_audio.stats,
             "age_s": round(time.time() - self.created_at, 1),
         }
@@ -432,106 +206,51 @@ class WebRTCPeerSession:
         while len(self._replay_wavs) > 6:
             self._replay_wavs.popitem(last=False)
 
-    def send_event(self, payload: Dict[str, Any]) -> bool:
-        dc = self.data_channel
-        if dc is None or dc.readyState != "open":
+    async def send_event(self, payload: Dict[str, Any]) -> bool:
+        if self._closed:
             return False
         try:
-            dc.send(json.dumps(payload, ensure_ascii=False))
+            text = json.dumps(payload, ensure_ascii=False)
+            async with self._send_lock:
+                if self._closed:
+                    return False
+                await self.ws.send_text(text)
             return True
         except Exception as exc:
-            logger.debug("WebRTC DataChannel send failed (%s): %s", self.peer_id, exc)
+            logger.debug("WebSocket JSON send failed (%s): %s", self.session_id, exc)
             return False
 
-    async def _handle_audio_drained(self, turn_id: str) -> None:
-        self.send_event({"type": "audio_drain", "turn_id": turn_id})
-
-    def attach_mic_channel(self, channel: RTCDataChannel) -> None:
-        """Attach binary WebRTC DataChannel ('mic') streaming live 16 kHz mono PCM16 frames from client mic."""
-        self.mic_channel = channel
-        logger.info("WebRTC binary mic DataChannel '%s' attached for peer %s", channel.label, self.peer_id)
-
-        @channel.on("message")
-        def on_mic_bytes(data: Any) -> None:
-            if isinstance(data, (bytes, bytearray)):
-                self.incoming_audio.push_pcm16_bytes(bytes(data))
-
-    def attach_audio_channel(self, channel: RTCDataChannel) -> None:
-        """Attach dedicated binary WebRTC DataChannel ('audio') for full-volume lossless 24 kHz PCM streaming."""
-        self.audio_channel = channel
-        logger.info("WebRTC binary audio DataChannel '%s' attached for peer %s", channel.label, self.peer_id)
-
-    def send_audio_pcm_chunk(self, seq: int, waveform: np.ndarray, sample_rate: int = 24000) -> bool:
-        """Stream a 24 kHz PCM16 waveform chunk over the WebRTC binary 'audio' DataChannel."""
-        ch = self.audio_channel
-        if ch is None or ch.readyState != "open":
+    async def send_audio_pcm_chunk(
+        self,
+        seq: int,
+        waveform: np.ndarray,
+        sample_rate: int = 24000,
+    ) -> bool:
+        """Stream a lossless 24 kHz mono PCM16 chunk as a single atomic binary WebSocket frame."""
+        if self._closed:
             return False
         w = np.clip(np.asarray(waveform, dtype=np.float32).reshape(-1), -1.0, 1.0)
         pcm_bytes = (w * 32767.0).astype("<i2").tobytes()
         if not pcm_bytes:
             return False
-        slice_size = 12000  # Safe SCTP binary chunk size (well under 16 KB)
-        total = len(pcm_bytes)
+        header = struct.pack("<III", int(seq), int(sample_rate), 1)
         try:
-            for offset in range(0, total, slice_size):
-                piece = pcm_bytes[offset : offset + slice_size]
-                is_final = 1 if (offset + slice_size >= total) else 0
-                header = struct.pack("<III", int(seq), int(sample_rate), is_final)
-                ch.send(header + piece)
+            async with self._send_lock:
+                if self._closed:
+                    return False
+                await self.ws.send_bytes(header + pcm_bytes)
+            self._outbound_chunks_sent += 1
             return True
         except Exception as exc:
-            logger.warning("WebRTC binary audio send failed (%s): %s", self.peer_id, exc)
+            logger.warning("WebSocket binary audio send failed (%s): %s", self.session_id, exc)
             return False
 
-    def attach_data_channel(self, channel: RTCDataChannel) -> None:
-        self.data_channel = channel
-        logger.info("WebRTC DataChannel '%s' attached for peer %s", channel.label, self.peer_id)
-
-        @channel.on("open")
-        def on_open() -> None:
-            self.send_event({
-                "type": "webrtc_ready",
-                "peer_id": self.peer_id,
-                "audio_sample_rate": WEBRTC_AUDIO_SAMPLE_RATE,
-            })
-
-        @channel.on("message")
-        def on_message(raw: Any) -> None:
-            if isinstance(raw, bytes):
-                try:
-                    raw = raw.decode("utf-8")
-                except Exception:
-                    return
-            if not isinstance(raw, str):
-                return
-            try:
-                msg = json.loads(raw)
-            except json.JSONDecodeError:
-                self.send_event({"type": "error", "code": "BAD_JSON", "message": "Malformed DataChannel JSON."})
-                return
-            asyncio.create_task(self._handle_control_message(msg))
-
-    def attach_incoming_audio_track(self, track: MediaStreamTrack) -> None:
-        """Continuously consume client's live WebRTC microphone track into IncomingAudioRingBuffer."""
-        if self._incoming_track_task is not None and not self._incoming_track_task.done():
-            self._incoming_track_task.cancel()
-
-        async def _consume() -> None:
-            logger.info("Started ingesting live WebRTC client audio track for peer %s", self.peer_id)
-            try:
-                while not self._closed:
-                    frame = await track.recv()
-                    if isinstance(frame, av.AudioFrame):
-                        self.incoming_audio.push_av_frame(frame)
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                logger.info("WebRTC client audio track ended for peer %s (%s)", self.peer_id, exc)
-
-        self._incoming_track_task = asyncio.create_task(_consume())
+    def push_mic_pcm16_bytes(self, data: bytes) -> None:
+        """Ingest raw 16 kHz mono int16 PCM mic frame from client binary WebSocket message."""
+        if not self._closed:
+            self.incoming_audio.push_pcm16_bytes(data)
 
     async def cancel_active_turn(self) -> None:
-        self.assistant_audio.clear()
         if self._active_cancel is not None:
             self._active_cancel.set()
         if self._active_task is not None and not self._active_task.done():
@@ -543,31 +262,29 @@ class WebRTCPeerSession:
         self._active_task = None
         self._active_cancel = None
 
-    async def _handle_control_message(self, msg: Dict[str, Any]) -> None:
+    async def handle_control_message(self, msg: Dict[str, Any]) -> None:
         msg_type = msg.get("type")
 
         if msg_type == "ping":
-            self.send_event({"type": "pong", "ts": time.time(), "peer_id": self.peer_id})
+            await self.send_event({"type": "pong", "ts": time.time(), "session_id": self.session_id})
             return
 
         if msg_type == "cancel":
             await self.cancel_active_turn()
-            self.send_event({"type": "cancelled"})
-            self.send_event({"type": "state", "state": "IDLE"})
+            await self.send_event({"type": "cancelled"})
+            await self.send_event({"type": "state", "state": "IDLE"})
             return
 
         if msg_type == "speech_start":
-            # Natural barge-in: immediately silence assistant audio track when user begins speaking
+            # Natural barge-in: immediately cancel active synthesis when user starts speaking
             if self._active_task is not None and not self._active_task.done():
                 await self.cancel_active_turn()
-            else:
-                self.assistant_audio.clear()
             preroll_s = float(msg.get("preroll_ms", 350)) / 1000.0
             self.incoming_audio.mark_speech_start(preroll_s=max(0.1, min(1.5, preroll_s)))
             return
 
         if msg_type == "audio_chunk":
-            # Optional chunked DataChannel fallback for non-RTP audio payloads (>16 KB)
+            # Optional chunked base64 fallback for non-streaming audio payloads
             turn_id = str(msg.get("turn_id") or "")
             if not turn_id:
                 return
@@ -602,7 +319,6 @@ class WebRTCPeerSession:
             return
 
         if msg_type == "user_silence_timeout":
-            # Only nudge the caller if no active turn is currently processing/speaking
             if self._active_task is not None and not self._active_task.done():
                 return
             self._active_cancel = asyncio.Event()
@@ -615,10 +331,10 @@ class WebRTCPeerSession:
             self._active_task = asyncio.create_task(self._run_turn(msg, self._active_cancel))
             return
 
-        self.send_event({
+        await self.send_event({
             "type": "error",
             "code": "UNKNOWN_MESSAGE_TYPE",
-            "message": f"Unsupported WebRTC DataChannel message type: {msg_type}",
+            "message": f"Unsupported WebSocket message type: {msg_type}",
         })
 
     async def _run_greeting_turn(self, msg: Dict[str, Any], cancel_event: asyncio.Event) -> None:
@@ -631,7 +347,6 @@ class WebRTCPeerSession:
 
         turn_id = str(msg.get("turn_id") or f"greet-{int(time.time() * 1000)}")
         req_settings: Dict[str, Any] = msg.get("settings") or {}
-        # Always obey live .env values for TTS voice, quality tier, and speed
         speaker_id = settings.tts_speaker_id
         emotion_id = settings.tts_emotion_id
         length_scale = settings.tts_length_scale
@@ -646,7 +361,7 @@ class WebRTCPeerSession:
             ai_name = (settings.ai_title or "").strip()
             if is_hospital:
                 fallback_greetings = [
-                    "வணக்கம்! Rahul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?"
+                    "வணக்கம்! Ragul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?"
                 ]
             elif ai_name and "hospital" not in ai_name.lower() and "voice ai" not in ai_name.lower():
                 fallback_greetings = [
@@ -659,28 +374,27 @@ class WebRTCPeerSession:
             greeting_pool = templates.get("Greeting") or fallback_greetings
             greeting_text = random.choice(greeting_pool).replace("{ai_title}", ai_name or "Assistant")
 
-            # Reset durable booking session store ONLY for hospital receptionist persona
             if is_hospital:
-                session_store.load_session(self.peer_id, reset=True)
+                session_store.load_session(self.session_id, reset=True)
                 session_store.save_assistant_turn(
-                    self.peer_id,
+                    self.session_id,
                     assistant_text=greeting_text,
                     action_code="BARE_GREETING",
                     hospital_introduced=True,
                     state_name="Greeting",
                 )
 
-            self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
-            self.send_event({
+            await self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
+            await self.send_event({
                 "type": "llm_done",
                 "turn_id": turn_id,
                 "text": greeting_text,
                 "is_greeting": True,
-                "metrics": {"transport": "webrtc"},
+                "metrics": {"transport": "websocket"},
             })
 
             tts_chunks_sent = 0
-            used_binary_dc = False
+            used_binary_ws = False
             replay_url: Optional[str] = None
             tts_gen_ms = 0.0
 
@@ -708,34 +422,30 @@ class WebRTCPeerSession:
                     replay_waveforms.append(wav)
                     replay_sr = sr
                     tts_gen_ms += gen_ms
-                    sent_dc = self.send_audio_pcm_chunk(tts_chunks_sent, wav, sample_rate=sr)
-                    if sent_dc:
-                        used_binary_dc = True
-                    else:
-                        self.assistant_audio.push_waveform(turn_id, wav, sample_rate=sr)
-                    self.send_event({
+                    sent_bin = await self.send_audio_pcm_chunk(tts_chunks_sent, wav, sample_rate=sr)
+                    if sent_bin:
+                        used_binary_ws = True
+                    await self.send_event({
                         "type": "tts_stream_chunk",
                         "turn_id": turn_id,
                         "seq": tts_chunks_sent,
                         "sample_rate": sr,
                         "duration_s": round(dur_s, 3),
                         "tts_generation_ms": round(gen_ms, 2),
-                        "via_binary_dc": sent_dc,
+                        "via_binary_ws": sent_bin,
                     })
                     tts_chunks_sent += 1
 
-                if tts_chunks_sent > 0 and not used_binary_dc and not cancel_event.is_set():
-                    self.assistant_audio.mark_turn_end(turn_id)
                 if replay_waveforms:
                     merged_wav = np.concatenate(replay_waveforms).astype(np.float32)
                     self._store_replay_wav(turn_id, encode_wav_bytes(merged_wav, sample_rate=replay_sr))
-                    replay_url = f"/api/webrtc/replay/{self.peer_id}/{turn_id}"
+                    replay_url = f"/api/ws/replay/{self.session_id}/{turn_id}"
 
             if cancel_event.is_set():
                 return
 
             metrics = {
-                "transport": "webrtc",
+                "transport": "websocket",
                 "tts_speaker_id": speaker_id,
                 "tts_emotion_id": emotion_id,
                 "tts_voice_speed": settings.tts_voice_speed,
@@ -745,31 +455,30 @@ class WebRTCPeerSession:
             }
             log_conversation_event({
                 "event": "greeting_complete",
-                "peer_id": self.peer_id,
+                "session_id": self.session_id,
                 "turn_id": turn_id,
                 "persona": active_persona,
                 "llm_model": llm.active_model_name,
                 "assistant_text": greeting_text,
                 "metrics": metrics,
             })
-            self.send_event({
+            await self.send_event({
                 "type": "turn_complete",
                 "turn_id": turn_id,
                 "is_greeting": True,
                 "end_session": False,
                 "tts_chunks_sent": tts_chunks_sent,
-                "audio_via_webrtc": tts_chunks_sent > 0,
-                "audio_via_binary_dc": used_binary_dc,
+                "audio_via_ws": tts_chunks_sent > 0,
+                "audio_via_binary_ws": used_binary_ws,
                 "replay_url": replay_url,
                 "metrics": metrics,
             })
         except asyncio.CancelledError:
-            self.assistant_audio.clear()
-            self.send_event({"type": "cancelled", "turn_id": turn_id})
+            await self.send_event({"type": "cancelled", "turn_id": turn_id})
             raise
         except Exception as exc:
-            logger.exception("Error during proactive greeting in peer %s", self.peer_id)
-            self.send_event({"type": "error", "turn_id": turn_id, "code": "GREETING_ERROR", "message": str(exc)})
+            logger.exception("Error during proactive greeting in WS session %s", self.session_id)
+            await self.send_event({"type": "error", "turn_id": turn_id, "code": "GREETING_ERROR", "message": str(exc)})
 
     async def _run_silence_prompt_turn(self, msg: Dict[str, Any], cancel_event: asyncio.Event) -> None:
         """Politely check in when the caller stays silent beyond USER_RESPONSE_WAIT_SECONDS."""
@@ -780,7 +489,6 @@ class WebRTCPeerSession:
 
         turn_id = str(msg.get("turn_id") or f"silence-{int(time.time() * 1000)}")
         req_settings: Dict[str, Any] = msg.get("settings") or {}
-        # Always obey live .env values for TTS voice, quality tier, and speed
         speaker_id = settings.tts_speaker_id
         emotion_id = settings.tts_emotion_id
         length_scale = settings.tts_length_scale
@@ -815,19 +523,19 @@ class WebRTCPeerSession:
             if cancel_event.is_set():
                 return
 
-            self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
-            self.send_event({
+            await self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
+            await self.send_event({
                 "type": "llm_done",
                 "turn_id": turn_id,
                 "text": prompt_reply,
                 "clarification": True,
                 "is_silence_prompt": True,
                 "silence_count": silence_count,
-                "metrics": {"transport": "webrtc", "silence_wait_s": wait_seconds},
+                "metrics": {"transport": "websocket", "silence_wait_s": wait_seconds},
             })
 
             tts_chunks_sent = 0
-            used_binary_dc = False
+            used_binary_ws = False
             replay_url: Optional[str] = None
             tts_gen_ms = 0.0
 
@@ -856,34 +564,30 @@ class WebRTCPeerSession:
                     replay_waveforms.append(wav)
                     replay_sr = sr
                     tts_gen_ms += gen_ms
-                    sent_dc = self.send_audio_pcm_chunk(tts_chunks_sent, wav, sample_rate=sr)
-                    if sent_dc:
-                        used_binary_dc = True
-                    else:
-                        self.assistant_audio.push_waveform(turn_id, wav, sample_rate=sr)
-                    self.send_event({
+                    sent_bin = await self.send_audio_pcm_chunk(tts_chunks_sent, wav, sample_rate=sr)
+                    if sent_bin:
+                        used_binary_ws = True
+                    await self.send_event({
                         "type": "tts_stream_chunk",
                         "turn_id": turn_id,
                         "seq": tts_chunks_sent,
                         "sample_rate": sr,
                         "duration_s": round(dur_s, 3),
                         "tts_generation_ms": round(gen_ms, 2),
-                        "via_binary_dc": sent_dc,
+                        "via_binary_ws": sent_bin,
                     })
                     tts_chunks_sent += 1
 
-                if tts_chunks_sent > 0 and not used_binary_dc and not cancel_event.is_set():
-                    self.assistant_audio.mark_turn_end(turn_id)
                 if replay_waveforms:
                     merged_wav = np.concatenate(replay_waveforms).astype(np.float32)
                     self._store_replay_wav(turn_id, encode_wav_bytes(merged_wav, sample_rate=replay_sr))
-                    replay_url = f"/api/webrtc/replay/{self.peer_id}/{turn_id}"
+                    replay_url = f"/api/ws/replay/{self.session_id}/{turn_id}"
 
             if cancel_event.is_set():
                 return
 
             metrics = {
-                "transport": "webrtc",
+                "transport": "websocket",
                 "silence_wait_s": wait_seconds,
                 "silence_count": silence_count,
                 "template_state": state_name,
@@ -896,7 +600,7 @@ class WebRTCPeerSession:
             }
             log_conversation_event({
                 "event": "silence_prompt_complete",
-                "peer_id": self.peer_id,
+                "session_id": self.session_id,
                 "turn_id": turn_id,
                 "silence_count": silence_count,
                 "wait_seconds": wait_seconds,
@@ -904,25 +608,24 @@ class WebRTCPeerSession:
                 "end_session": should_end_session,
                 "metrics": metrics,
             })
-            self.send_event({
+            await self.send_event({
                 "type": "turn_complete",
                 "turn_id": turn_id,
                 "is_silence_prompt": True,
                 "silence_count": silence_count,
                 "end_session": should_end_session,
                 "tts_chunks_sent": tts_chunks_sent,
-                "audio_via_webrtc": tts_chunks_sent > 0,
-                "audio_via_binary_dc": used_binary_dc,
+                "audio_via_ws": tts_chunks_sent > 0,
+                "audio_via_binary_ws": used_binary_ws,
                 "replay_url": replay_url,
                 "metrics": metrics,
             })
         except asyncio.CancelledError:
-            self.assistant_audio.clear()
-            self.send_event({"type": "cancelled", "turn_id": turn_id})
+            await self.send_event({"type": "cancelled", "turn_id": turn_id})
             raise
         except Exception as exc:
-            logger.exception("Error during silence prompt in peer %s", self.peer_id)
-            self.send_event({"type": "error", "turn_id": turn_id, "code": "SILENCE_PROMPT_ERROR", "message": str(exc)})
+            logger.exception("Error during silence prompt in WS session %s", self.session_id)
+            await self.send_event({"type": "error", "turn_id": turn_id, "code": "SILENCE_PROMPT_ERROR", "message": str(exc)})
 
     async def _run_turn(self, msg: Dict[str, Any], cancel_event: asyncio.Event) -> None:
         settings = reload_env_settings()
@@ -941,7 +644,6 @@ class WebRTCPeerSession:
         if max_tokens is None:
             max_tokens = settings.llm_max_tokens
         tts_mode = req_settings.get("tts_mode", "backend-onnx")
-        # Always obey live .env values for TTS voice, quality tier, and speed
         speaker_id = settings.tts_speaker_id
         emotion_id = settings.tts_emotion_id
         length_scale = settings.tts_length_scale
@@ -953,7 +655,7 @@ class WebRTCPeerSession:
 
         t_e2e_start = time.perf_counter()
         metrics: Dict[str, Any] = {
-            "transport": "webrtc",
+            "transport": "websocket",
             "tts_speaker_id": speaker_id,
             "tts_emotion_id": emotion_id,
             "tts_voice_speed": settings.tts_voice_speed,
@@ -966,21 +668,20 @@ class WebRTCPeerSession:
         try:
             msg_type = msg.get("type")
 
-            # Step 1: STT from live WebRTC RTP mic stream (speech_end) or fallback audio_utterance
+            # Step 1: STT from continuous binary WebSocket mic stream (speech_end) or fallback audio_utterance
             if msg_type in ("speech_end", "audio_utterance"):
-                self.send_event({"type": "state", "turn_id": turn_id, "state": "PROCESSING_SPEECH"})
+                await self.send_event({"type": "state", "turn_id": turn_id, "state": "PROCESSING_SPEECH"})
                 waveform: Optional[np.ndarray] = None
                 duration_s = 0.0
 
                 if msg_type == "speech_end":
-                    # Wait briefly (80 ms) for any trailing 20 ms RTP Opus packets in flight
-                    await asyncio.sleep(0.08)
+                    # Brief settle (60 ms) for any trailing 32 ms PCM frames in flight
+                    await asyncio.sleep(0.06)
                     if cancel_event.is_set():
                         return
                     waveform, duration_s = self.incoming_audio.extract_utterance(
                         max_duration_s=settings.max_audio_duration_seconds
                     )
-                    # Optional fallback if client included audio_base64 and RTP track had no samples
                     if waveform.size < int(settings.stt_sample_rate * 0.15) and msg.get("audio_base64"):
                         raw_bytes = base64.b64decode(msg["audio_base64"])
                         waveform, duration_s = validate_and_prepare_pcm16k(
@@ -992,13 +693,13 @@ class WebRTCPeerSession:
                             raw_pcm_sample_rate=msg.get("sample_rate"),
                         )
                     elif waveform.size < int(settings.stt_sample_rate * 0.12):
-                        self.send_event({
+                        await self.send_event({
                             "type": "error",
                             "turn_id": turn_id,
                             "code": "EMPTY_SPEECH",
-                            "message": "No WebRTC microphone audio was received. Please check your mic and try speaking again.",
+                            "message": "No microphone audio was received over WebSocket. Please check your mic and try again.",
                         })
-                        self.send_event({"type": "state", "turn_id": turn_id, "state": "IDLE"})
+                        await self.send_event({"type": "state", "turn_id": turn_id, "state": "IDLE"})
                         return
                 else:
                     b64_audio = msg.get("audio_base64") or ""
@@ -1013,13 +714,13 @@ class WebRTCPeerSession:
                             raw_pcm_sample_rate=msg.get("sample_rate"),
                         )
                     except (ValueError, AudioValidationError) as exc:
-                        self.send_event({
+                        await self.send_event({
                             "type": "error",
                             "turn_id": turn_id,
                             "code": "INVALID_AUDIO",
                             "message": str(exc),
                         })
-                        self.send_event({"type": "state", "turn_id": turn_id, "state": "IDLE"})
+                        await self.send_event({"type": "state", "turn_id": turn_id, "state": "IDLE"})
                         return
 
                 assert waveform is not None
@@ -1053,7 +754,7 @@ class WebRTCPeerSession:
                     )
                     log_conversation_event({
                         "event": "unclear_speech",
-                        "peer_id": self.peer_id,
+                        "session_id": self.session_id,
                         "turn_id": turn_id,
                         "raw_stt_text": user_text,
                         "clarity": {
@@ -1078,7 +779,7 @@ class WebRTCPeerSession:
                     )
                     return
 
-                self.send_event({
+                await self.send_event({
                     "type": "transcript",
                     "turn_id": turn_id,
                     "text": user_text,
@@ -1088,7 +789,7 @@ class WebRTCPeerSession:
             else:
                 user_text = (msg.get("text") or "").strip()
                 if not user_text:
-                    self.send_event({
+                    await self.send_event({
                         "type": "error",
                         "turn_id": turn_id,
                         "code": "EMPTY_TEXT",
@@ -1099,8 +800,6 @@ class WebRTCPeerSession:
                     self.phone_digit_style = "ta"
                 typed_phone_lang = detect_spoken_phone_language(user_text)
                 if typed_phone_lang in ("ta", "en"):
-                    # If caller typed Tamil text + raw ASCII digits (e.g. "என் நம்பர் 9840112233"),
-                    # prefer Tamil digits unless explicit English digit words were written.
                     has_tamil_script = bool(re.search(r"[\u0B80-\u0BFF]", user_text))
                     has_en_digit_word = bool(re.search(r"\b(zero|one|two|three|four|five|six|seven|eight|nine|double|triple)\b", user_text, re.IGNORECASE))
                     if has_tamil_script and typed_phone_lang == "en" and not has_en_digit_word:
@@ -1112,7 +811,7 @@ class WebRTCPeerSession:
                 return
 
             # Step 2: Fast local NLP State Processor (<2 ms between STT & LLM) + Session JSON update
-            self.send_event({"type": "state", "turn_id": turn_id, "state": "GENERATING_RESPONSE"})
+            await self.send_event({"type": "state", "turn_id": turn_id, "state": "GENERATING_RESPONSE"})
             reply_text = ""
             raw_llm_text = ""
             guardrail_reason: Optional[str] = None
@@ -1121,9 +820,7 @@ class WebRTCPeerSession:
             session_store = get_session_store()
             if llm.is_hospital_booking_prompt():
                 is_new_session = len(history) == 0
-                session_rec = session_store.load_session(self.peer_id, reset=is_new_session)
-                # If caller paused mid-phone-number and kept speaking (cancelling the previous partial turn),
-                # stitch the buffered digit prefix onto this continuation chunk automatically!
+                session_rec = session_store.load_session(self.session_id, reset=is_new_session)
                 if (
                     not is_new_session
                     and self._cancelled_phone_prefix
@@ -1137,15 +834,13 @@ class WebRTCPeerSession:
                         user_text = combined_digits
                         logger.info(
                             "Stitched split phone continuation for %s: %s + %s -> %s",
-                            self.peer_id,
+                            self.session_id,
                             self._cancelled_phone_prefix,
                             new_digits,
                             combined_digits,
                         )
                 self._cancelled_phone_prefix = ""
 
-                # Fast local NLP State Processor identifies state, self-corrections & negations in <2 ms
-                # without overloading the LLM on every turn (optional LLM fallback only when enabled).
                 nlp_state_ctx, llm_decision = await llm.resolve_turn_state(
                     user_text,
                     prior_booking=session_rec["booking"],
@@ -1167,7 +862,7 @@ class WebRTCPeerSession:
                     llm_decision=llm_decision,
                 )
                 session_store.save_user_turn(
-                    self.peer_id,
+                    self.session_id,
                     user_text=user_text,
                     booking_updates=mem_state.to_booking_dict(),
                     extracted_fields=mem_state.extracted_fields,
@@ -1182,14 +877,12 @@ class WebRTCPeerSession:
                 metrics["nlp_processor"] = nlp_state_ctx.matched_via
 
             stream_backend_tts = voice_playback and tts_mode == "backend-onnx" and not settings.low_memory_mode
-            # When structured hospital JSON guardrail is active, validate Gemma's 1-sentence reply
-            # against the saved session JSON before speaking so repeated/hallucinated questions are impossible.
             overlap_llm_tts = stream_backend_tts and mem_state is None
             tts_total_gen_ms = 0.0
             tts_chunks_sent = 0
             tts_slice_log: List[Dict[str, Any]] = []
             first_audio_offset_ms: Optional[float] = None
-            used_binary_audio_dc = False
+            used_binary_audio_ws = False
             replay_waveforms: List[np.ndarray] = []
             replay_sr = settings.tts_sample_rate
 
@@ -1201,10 +894,10 @@ class WebRTCPeerSession:
                     try:
                         await asyncio.to_thread(tts.load, True)
                     except TTSServiceError as load_err:
-                        logger.warning("WebRTC TTS pre-warm failed: %s", load_err)
+                        logger.warning("WebSocket TTS pre-warm failed: %s", load_err)
 
                 async def _ninada_tts_worker() -> None:
-                    nonlocal tts_total_gen_ms, tts_chunks_sent, first_audio_offset_ms, used_binary_audio_dc, replay_sr
+                    nonlocal tts_total_gen_ms, tts_chunks_sent, first_audio_offset_ms, used_binary_audio_ws, replay_sr
                     seq = 0
                     loop = asyncio.get_running_loop()
                     while True:
@@ -1227,9 +920,9 @@ class WebRTCPeerSession:
                                         break
                                     loop.call_soon_threadsafe(slice_q.put_nowait, (pcm_slice, sr_val, g_ms))
                             except TTSServiceError as tts_err:
-                                logger.warning("Skipping non-synthesizable WebRTC TTS clause: %s", tts_err)
+                                logger.warning("Skipping non-synthesizable WS TTS clause: %s", tts_err)
                             except Exception as exc:
-                                logger.warning("WebRTC Ninada TTS slice error: %s", exc)
+                                logger.warning("WS Ninada TTS slice error: %s", exc)
                             finally:
                                 loop.call_soon_threadsafe(slice_q.put_nowait, None)
 
@@ -1247,13 +940,11 @@ class WebRTCPeerSession:
 
                                 if seq == 0:
                                     first_audio_offset_ms = round((time.perf_counter() - t_e2e_start) * 1000.0, 1)
-                                    self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
+                                    await self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
 
-                                sent_dc = self.send_audio_pcm_chunk(seq, wav, sample_rate=sr)
-                                if sent_dc:
-                                    used_binary_audio_dc = True
-                                else:
-                                    self.assistant_audio.push_waveform(turn_id, wav, sample_rate=sr)
+                                sent_bin = await self.send_audio_pcm_chunk(seq, wav, sample_rate=sr)
+                                if sent_bin:
+                                    used_binary_audio_ws = True
 
                                 slice_dur_s = round(float(wav.size) / float(sr), 3)
                                 tts_slice_log.append({
@@ -1263,14 +954,14 @@ class WebRTCPeerSession:
                                     "t_offset_ms": round((time.perf_counter() - t_e2e_start) * 1000.0, 1),
                                 })
 
-                                self.send_event({
+                                await self.send_event({
                                     "type": "tts_stream_chunk",
                                     "turn_id": turn_id,
                                     "seq": seq,
                                     "sample_rate": sr,
                                     "duration_s": slice_dur_s,
                                     "tts_generation_ms": gen_ms,
-                                    "via_binary_dc": sent_dc,
+                                    "via_binary_ws": sent_bin,
                                 })
                                 seq += 1
                         finally:
@@ -1285,21 +976,18 @@ class WebRTCPeerSession:
             should_end_session = False
             try:
                 if mem_state is not None and mem_state.action_code in TOOL_ACTION_CODES:
-                    # Tool-calling states (Booking / Checking / Rescheduling / Cancelling):
-                    # Speak the Tamil progress message immediately while Gemma invokes the matching tool
-                    # and POSTs to the configured n8n MongoDB webhook!
                     progress_msg = (
                         mem_state.booking_progress_reply
                         or "சரிங்க, ஒரு நிமிஷம் இருங்க, இப்போ உங்க ரெக்வெஸ்ட் பிராசஸ் பண்ணிட்டு இருக்கேன்."
                     )
-                    self.send_event({
+                    await self.send_event({
                         "type": "booking_status",
                         "turn_id": turn_id,
                         "state": mem_state.state_name,
                         "action": mem_state.action_code,
                         "message": progress_msg,
                     })
-                    self.send_event({
+                    await self.send_event({
                         "type": "llm_delta",
                         "turn_id": turn_id,
                         "token": progress_msg + " ",
@@ -1312,7 +1000,7 @@ class WebRTCPeerSession:
                     async with queue.acquire("llm"):
                         booking_res, final_msg, state_updates = await llm.run_appointment_tool_action(
                             mem_state,
-                            session_id=self.peer_id,
+                            session_id=self.session_id,
                             phone_digit_style=self.phone_digit_style,
                             history=history,
                             user_text=user_text,
@@ -1324,7 +1012,7 @@ class WebRTCPeerSession:
                     metrics["booking_api_ms"] = round(booking_res.duration_ms, 2)
                     metrics["booking_api_status"] = booking_res.status
                     metrics["booking_api_action"] = booking_res.action
-                    self.send_event({
+                    await self.send_event({
                         "type": "booking_tool_result",
                         "turn_id": turn_id,
                         "result": booking_tool_result_log,
@@ -1339,7 +1027,7 @@ class WebRTCPeerSession:
 
                     reply_text = f"{progress_msg} {final_msg}".strip()
                     session_store.save_assistant_turn(
-                        self.peer_id,
+                        self.session_id,
                         assistant_text=reply_text,
                         action_code=next_action_code,
                         hospital_introduced=True,
@@ -1350,7 +1038,7 @@ class WebRTCPeerSession:
                         booking_updates=state_updates,
                     )
 
-                    self.send_event({
+                    await self.send_event({
                         "type": "llm_done",
                         "turn_id": turn_id,
                         "text": reply_text,
@@ -1366,8 +1054,6 @@ class WebRTCPeerSession:
                             await tts_worker_task
                             tts_worker_task = None
                 elif mem_state is not None and mem_state.fallback_reply:
-                    # Direct state-machine template dispatch from prompts/system_prompt.txt
-                    # Guarantees 100% natural Tamil-script Tanglish pronunciation with zero LLM drift/latency.
                     t_tmpl_ms = round((time.perf_counter() - t_e2e_start) * 1000.0, 1)
                     reply_text = mem_state.fallback_reply.strip()
                     metrics["llm_first_token_ms"] = 0.0
@@ -1375,7 +1061,7 @@ class WebRTCPeerSession:
                     metrics["template_state"] = mem_state.state_name
 
                     session_store.save_assistant_turn(
-                        self.peer_id,
+                        self.session_id,
                         assistant_text=reply_text,
                         action_code=mem_state.action_code,
                         hospital_introduced=(
@@ -1387,13 +1073,13 @@ class WebRTCPeerSession:
                         state_name=mem_state.state_name,
                     )
 
-                    self.send_event({
+                    await self.send_event({
                         "type": "llm_delta",
                         "turn_id": turn_id,
                         "token": reply_text,
                         "first_token_ms": t_tmpl_ms,
                     })
-                    self.send_event({
+                    await self.send_event({
                         "type": "llm_done",
                         "turn_id": turn_id,
                         "text": reply_text,
@@ -1408,14 +1094,13 @@ class WebRTCPeerSession:
                             await tts_worker_task
                             tts_worker_task = None
                 elif mem_state is None and llm.tools_registry.get_permitted_tools():
-                    # Non-hospital persona with custom n8n tools permitted in tools_config.json
                     async with queue.acquire("llm"):
                         if cancel_event.is_set():
                             return
                         dyn_res = await llm.run_dynamic_persona_tool_turn(
                             user_text,
                             history=history,
-                            session_id=self.peer_id,
+                            session_id=self.session_id,
                             temperature=temperature,
                             max_tokens=max_tokens,
                         )
@@ -1428,7 +1113,7 @@ class WebRTCPeerSession:
                             metrics["booking_api_ms"] = round(dyn_tool.duration_ms, 2)
                             metrics["booking_api_status"] = dyn_tool.status
                             metrics["booking_api_action"] = dyn_tool.action
-                            self.send_event({
+                            await self.send_event({
                                 "type": "booking_tool_result",
                                 "turn_id": turn_id,
                                 "result": booking_tool_result_log,
@@ -1436,13 +1121,13 @@ class WebRTCPeerSession:
                         t_dyn_ms = round((time.perf_counter() - t_e2e_start) * 1000.0, 1)
                         metrics["llm_first_token_ms"] = t_dyn_ms
                         metrics["llm_completion_ms"] = t_dyn_ms
-                        self.send_event({
+                        await self.send_event({
                             "type": "llm_delta",
                             "turn_id": turn_id,
                             "token": reply_text,
                             "first_token_ms": t_dyn_ms,
                         })
-                        self.send_event({
+                        await self.send_event({
                             "type": "llm_done",
                             "turn_id": turn_id,
                             "text": reply_text,
@@ -1471,7 +1156,7 @@ class WebRTCPeerSession:
                             if ev["type"] == "delta":
                                 tok = ev["token"]
                                 if overlap_llm_tts or mem_state is None:
-                                    self.send_event({
+                                    await self.send_event({
                                         "type": "llm_delta",
                                         "turn_id": turn_id,
                                         "token": tok,
@@ -1501,14 +1186,14 @@ class WebRTCPeerSession:
                         reply_text, guardrail_reason = validate_reply_against_state(reply_text, mem_state)
                         if guardrail_reason:
                             logger.warning(
-                                "WebRTC guardrail (%s) corrected Gemma reply for %s: %r -> %r",
+                                "WebSocket guardrail (%s) corrected LLM reply for %s: %r -> %r",
                                 guardrail_reason,
-                                self.peer_id,
+                                self.session_id,
                                 raw_llm_text,
                                 reply_text,
                             )
                         session_store.save_assistant_turn(
-                            self.peer_id,
+                            self.session_id,
                             assistant_text=reply_text,
                             action_code=mem_state.action_code,
                             hospital_introduced=(
@@ -1520,7 +1205,7 @@ class WebRTCPeerSession:
                             state_name=mem_state.state_name,
                         )
 
-                    self.send_event({
+                    await self.send_event({
                         "type": "llm_done",
                         "turn_id": turn_id,
                         "text": reply_text,
@@ -1552,9 +1237,6 @@ class WebRTCPeerSession:
                         pass
 
             if stream_backend_tts and reply_text:
-                if tts_chunks_sent > 0 and not used_binary_audio_dc and not cancel_event.is_set():
-                    self.assistant_audio.mark_turn_end(turn_id)
-
                 if cancel_event.is_set():
                     return
 
@@ -1563,7 +1245,7 @@ class WebRTCPeerSession:
                     merged_wav = np.concatenate(replay_waveforms).astype(np.float32)
                     wav_bytes = encode_wav_bytes(merged_wav, sample_rate=replay_sr)
                     self._store_replay_wav(turn_id, wav_bytes)
-                    replay_url = f"/api/webrtc/replay/{self.peer_id}/{turn_id}"
+                    replay_url = f"/api/ws/replay/{self.session_id}/{turn_id}"
 
                 metrics["tts_generation_ms"] = round(tts_total_gen_ms, 2)
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
@@ -1577,7 +1259,7 @@ class WebRTCPeerSession:
                     should_end_session = True
                 log_payload: Dict[str, Any] = {
                     "event": "turn_complete",
-                    "peer_id": self.peer_id,
+                    "session_id": self.session_id,
                     "turn_id": turn_id,
                     "persona": active_persona,
                     "llm_model": llm.active_model_name,
@@ -1590,7 +1272,7 @@ class WebRTCPeerSession:
                     "metrics": metrics,
                 }
                 if mem_state is not None:
-                    log_payload["session_json"] = str(session_store.session_file_path(self.peer_id))
+                    log_payload["session_json"] = str(session_store.session_file_path(self.session_id))
                     log_payload["memory"] = {
                         "turn": mem_state.turn_number,
                         "state_name": mem_state.state_name,
@@ -1616,21 +1298,21 @@ class WebRTCPeerSession:
                     log_payload["guardrail_triggered"] = guardrail_reason
                     log_payload["raw_llm_text"] = raw_llm_text
                 log_conversation_event(log_payload)
-                self.send_event({
+                await self.send_event({
                     "type": "turn_complete",
                     "turn_id": turn_id,
                     "end_session": should_end_session,
                     "tts_chunks_sent": tts_chunks_sent,
-                    "audio_via_webrtc": tts_chunks_sent > 0,
-                    "audio_via_binary_dc": used_binary_audio_dc,
+                    "audio_via_ws": tts_chunks_sent > 0,
+                    "audio_via_binary_ws": used_binary_audio_ws,
                     "replay_url": replay_url,
                     "metrics": metrics,
                 })
                 return
 
-            # Sequential Low-Memory Mode path (still streams synthesized audio over WebRTC RTP track!)
+            # Sequential Low-Memory Mode path (still streams binary PCM over WebSocket)
             if voice_playback and tts_mode == "backend-onnx" and reply_text:
-                self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
+                await self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
                 async with queue.acquire("tts"):
                     if cancel_event.is_set():
                         return
@@ -1645,26 +1327,22 @@ class WebRTCPeerSession:
                 if cancel_event.is_set():
                     return
 
-                sent_dc = self.send_audio_pcm_chunk(0, wav, sample_rate=sr)
-                if not sent_dc:
-                    self.assistant_audio.push_waveform(turn_id, wav, sample_rate=sr)
-                    self.assistant_audio.mark_turn_end(turn_id)
-
+                sent_bin = await self.send_audio_pcm_chunk(0, wav, sample_rate=sr)
                 wav_bytes = encode_wav_bytes(wav, sample_rate=sr)
                 self._store_replay_wav(turn_id, wav_bytes)
-                replay_url = f"/api/webrtc/replay/{self.peer_id}/{turn_id}"
+                replay_url = f"/api/ws/replay/{self.session_id}/{turn_id}"
 
                 metrics["tts_generation_ms"] = gen_ms
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
                 if mem_state is not None and mem_state.action_code == "GOODBYE":
                     should_end_session = True
-                self.send_event({
+                await self.send_event({
                     "type": "turn_complete",
                     "turn_id": turn_id,
                     "end_session": should_end_session,
                     "tts_chunks_sent": 1,
-                    "audio_via_webrtc": True,
-                    "audio_via_binary_dc": sent_dc,
+                    "audio_via_ws": sent_bin,
+                    "audio_via_binary_ws": sent_bin,
                     "replay_url": replay_url,
                     "metrics": metrics,
                 })
@@ -1672,16 +1350,15 @@ class WebRTCPeerSession:
                 if mem_state is not None and mem_state.action_code == "GOODBYE":
                     should_end_session = True
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
-                self.send_event({
+                await self.send_event({
                     "type": "turn_complete",
                     "turn_id": turn_id,
                     "end_session": should_end_session,
-                    "audio_via_webrtc": False,
+                    "audio_via_ws": False,
                     "metrics": metrics,
                 })
 
         except asyncio.CancelledError:
-            self.assistant_audio.clear()
             if mem_state is not None and mem_state.action_code == "UNCLEAR_PHONE" and not mem_state.phone_number:
                 partial_digits = "".join(re.findall(r"\d", user_text))
                 if 1 <= len(partial_digits) <= 9:
@@ -1689,29 +1366,29 @@ class WebRTCPeerSession:
                     self._cancelled_phone_ts = time.monotonic()
             log_conversation_event({
                 "event": "turn_cancelled",
-                "peer_id": self.peer_id,
+                "session_id": self.session_id,
                 "turn_id": turn_id,
                 "elapsed_ms": round((time.perf_counter() - t_e2e_start) * 1000.0, 1),
             })
-            self.send_event({"type": "cancelled", "turn_id": turn_id})
+            await self.send_event({"type": "cancelled", "turn_id": turn_id})
             raise
         except (STTServiceError, LLMServiceError, TTSServiceError) as exc:
-            self.send_event({
+            await self.send_event({
                 "type": "error",
                 "turn_id": turn_id,
                 "code": "MODEL_ERROR",
                 "message": str(exc),
             })
-            self.send_event({"type": "state", "turn_id": turn_id, "state": "ERROR"})
+            await self.send_event({"type": "state", "turn_id": turn_id, "state": "ERROR"})
         except Exception as exc:
-            logger.exception("Unexpected pipeline error in WebRTC session %s", self.peer_id)
-            self.send_event({
+            logger.exception("Unexpected pipeline error in WS session %s", self.session_id)
+            await self.send_event({
                 "type": "error",
                 "turn_id": turn_id,
                 "code": "INTERNAL_ERROR",
-                "message": f"WebRTC pipeline error: {exc}",
+                "message": f"WebSocket pipeline error: {exc}",
             })
-            self.send_event({"type": "state", "turn_id": turn_id, "state": "ERROR"})
+            await self.send_event({"type": "state", "turn_id": turn_id, "state": "ERROR"})
 
     async def _respond_unclear_speech(
         self,
@@ -1739,7 +1416,7 @@ class WebRTCPeerSession:
                 "இன்னொரு தடவை கொஞ்சம் தெளிவா சொல்றீங்களா?"
             )
 
-        self.send_event({
+        await self.send_event({
             "type": "llm_done",
             "turn_id": turn_id,
             "text": reply_text,
@@ -1753,7 +1430,7 @@ class WebRTCPeerSession:
         if voice_playback and tts_mode == "backend-onnx":
             tts = get_tts_service()
             queue = get_inference_queue()
-            self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
+            await self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
             async with queue.acquire("tts"):
                 if cancel_event.is_set():
                     return
@@ -1768,33 +1445,29 @@ class WebRTCPeerSession:
             if cancel_event.is_set():
                 return
 
-            sent_dc = self.send_audio_pcm_chunk(0, wav, sample_rate=sr)
-            if not sent_dc:
-                self.assistant_audio.push_waveform(turn_id, wav, sample_rate=sr)
-                self.assistant_audio.mark_turn_end(turn_id)
-
+            sent_bin = await self.send_audio_pcm_chunk(0, wav, sample_rate=sr)
             wav_bytes = encode_wav_bytes(wav, sample_rate=sr)
             self._store_replay_wav(turn_id, wav_bytes)
-            replay_url = f"/api/webrtc/replay/{self.peer_id}/{turn_id}"
+            replay_url = f"/api/ws/replay/{self.session_id}/{turn_id}"
 
             metrics["tts_generation_ms"] = gen_ms
             metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
-            self.send_event({
+            await self.send_event({
                 "type": "turn_complete",
                 "turn_id": turn_id,
                 "tts_chunks_sent": 1,
-                "audio_via_webrtc": True,
-                "audio_via_binary_dc": sent_dc,
+                "audio_via_ws": sent_bin,
+                "audio_via_binary_ws": sent_bin,
                 "replay_url": replay_url,
                 "clarification": True,
                 "metrics": metrics,
             })
         else:
             metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
-            self.send_event({
+            await self.send_event({
                 "type": "turn_complete",
                 "turn_id": turn_id,
-                "audio_via_webrtc": False,
+                "audio_via_ws": False,
                 "clarification": True,
                 "metrics": metrics,
             })
@@ -1804,192 +1477,68 @@ class WebRTCPeerSession:
             return
         self._closed = True
         await self.cancel_active_turn()
-        if self._incoming_track_task is not None and not self._incoming_track_task.done():
-            self._incoming_track_task.cancel()
-            try:
-                await self._incoming_track_task
-            except (asyncio.CancelledError, Exception):
-                pass
-        self.assistant_audio.stop()
         try:
-            await self.pc.close()
+            await self.ws.close()
         except Exception:
             pass
         self._replay_wavs.clear()
 
 
-class WebRTCPeerManager:
-    """Manages WebRTC signaling, ICE negotiation, and active peer sessions."""
+class WsVoiceManager:
+    """Manages active full-duplex Binary WebSocket voice sessions & replay WAV cache."""
 
     def __init__(self, settings: Optional[Settings] = None) -> None:
         self.settings = settings or get_settings()
-        self._peers: Dict[str, WebRTCPeerSession] = {}
+        self._sessions: Dict[str, WsVoiceSession] = {}
         self._lock = asyncio.Lock()
 
-    def build_rtc_configuration(self) -> RTCConfiguration:
-        ice_servers: List[RTCIceServer] = []
-        for entry in self.settings.webrtc_ice_servers:
-            ice_servers.append(
-                RTCIceServer(
-                    urls=entry["urls"],
-                    username=entry.get("username"),
-                    credential=entry.get("credential"),
-                )
-            )
-        return RTCConfiguration(iceServers=ice_servers)
-
-    def get_ice_config_payload(self) -> Dict[str, Any]:
-        return {
-            "iceServers": self.settings.webrtc_ice_servers,
-            "signaling": {
-                "ws": "/ws/webrtc/signal",
-                "http_offer": "/api/webrtc/offer",
-                "http_ice": "/api/webrtc/ice-candidate",
-            },
-            "audio": {
-                "sample_rate": WEBRTC_AUDIO_SAMPLE_RATE,
-                "frame_ms": WEBRTC_FRAME_DURATION_MS,
-                "codec_preferred": "opus",
-            },
-        }
-
-    def get_peer(self, peer_id: str) -> Optional[WebRTCPeerSession]:
-        return self._peers.get(peer_id)
+    def get_session(self, session_id: str) -> Optional[WsVoiceSession]:
+        return self._sessions.get(session_id)
 
     def get_status(self) -> Dict[str, Any]:
         return {
-            "active_peers": len(self._peers),
-            "ice_servers": self.settings.webrtc_ice_servers,
-            "peers": [p.get_status() for p in self._peers.values()],
+            "transport": "websocket-binary",
+            "active_sessions": len(self._sessions),
+            "sessions": [s.get_status() for s in self._sessions.values()],
         }
 
-    async def handle_offer(
+    async def create_session(
         self,
-        sdp: str,
-        sdp_type: str = "offer",
+        websocket: WebSocket,
         *,
-        peer_id: Optional[str] = None,
-    ) -> Tuple[str, RTCSessionDescription, WebRTCPeerSession]:
-        """Process a client SDP offer, attach bidirectional audio + DataChannel, return SDP answer."""
-        if peer_id and peer_id in self._peers:
-            await self.close_peer(peer_id)
-
-        assigned_id = peer_id or f"peer-{uuid.uuid4().hex[:12]}"
-        pc = RTCPeerConnection(configuration=self.build_rtc_configuration())
-        session = WebRTCPeerSession(assigned_id, pc, self.settings)
-
+        session_id: Optional[str] = None,
+    ) -> WsVoiceSession:
+        assigned_id = session_id or f"ws-{uuid.uuid4().hex[:12]}"
+        if assigned_id in self._sessions:
+            await self.close_session(assigned_id)
+        session = WsVoiceSession(assigned_id, websocket, self.settings)
         async with self._lock:
-            self._peers[assigned_id] = session
+            self._sessions[assigned_id] = session
+        return session
 
-        @pc.on("datachannel")
-        def on_datachannel(channel: RTCDataChannel) -> None:
-            if channel.label == "audio":
-                session.attach_audio_channel(channel)
-            elif channel.label == "mic":
-                session.attach_mic_channel(channel)
-            else:
-                session.attach_data_channel(channel)
-
-        @pc.on("track")
-        def on_track(track: MediaStreamTrack) -> None:
-            if track.kind == "audio":
-                session.attach_incoming_audio_track(track)
-
-        @pc.on("connectionstatechange")
-        async def on_connectionstatechange() -> None:
-            state = pc.connectionState
-            logger.info("WebRTC peer %s connection state -> %s", assigned_id, state)
-            if state in ("failed", "closed"):
-                await self.close_peer(assigned_id)
-
-        offer = RTCSessionDescription(sdp=sdp, type=sdp_type)
-        await pc.setRemoteDescription(offer)
-
-        # Only bind AssistantAudioStreamTrack when the client SDP actually negotiated an m=audio
-        # media line; DataChannel-only browser peers avoid triggering OS WebRTC call-mode ducking!
-        audio_transceiver = next(
-            (t for t in pc.getTransceivers() if t.kind == "audio"),
-            None,
-        )
-        if audio_transceiver is not None:
-            audio_transceiver.sender.replaceTrack(session.assistant_audio)
-            audio_transceiver.direction = "sendrecv"
-
-        answer = await pc.createAnswer()
-        await pc.setLocalDescription(answer)
-
-        # Wait briefly for ICE gathering if not already complete
-        if pc.iceGatheringState != "complete":
-            gather_done = asyncio.Event()
-
-            @pc.on("icegatheringstatechange")
-            def on_ice_gathering() -> None:
-                if pc.iceGatheringState == "complete":
-                    gather_done.set()
-
-            try:
-                await asyncio.wait_for(
-                    gather_done.wait(),
-                    timeout=self.settings.webrtc_ice_gather_timeout_seconds,
-                )
-            except asyncio.TimeoutError:
-                logger.warning("ICE gathering timed out for peer %s; returning gathered candidates.", assigned_id)
-
-        assert pc.localDescription is not None
-        return assigned_id, pc.localDescription, session
-
-    async def add_ice_candidate(
-        self,
-        peer_id: str,
-        candidate: str,
-        sdp_mid: Optional[str] = None,
-        sdp_mline_index: Optional[int] = None,
-    ) -> bool:
-        """Apply a trickle ICE candidate from the client to its RTCPeerConnection."""
-        session = self._peers.get(peer_id)
-        if session is None:
-            return False
-        if not candidate:
-            # Empty candidate marks end-of-candidates
-            await session.pc.addIceCandidate(None)
-            return True
-
-        cand_str = candidate.strip()
-        if cand_str.startswith("candidate:"):
-            cand_str = cand_str[len("candidate:") :]
-        try:
-            ice_cand = candidate_from_sdp(cand_str)
-            ice_cand.sdpMid = sdp_mid
-            ice_cand.sdpMLineIndex = sdp_mline_index
-            await session.pc.addIceCandidate(ice_cand)
-            return True
-        except Exception as exc:
-            logger.debug("Ignoring unparseable ICE candidate for %s (%s): %s", peer_id, candidate, exc)
-            return False
-
-    async def close_peer(self, peer_id: str) -> bool:
+    async def close_session(self, session_id: str) -> bool:
         async with self._lock:
-            session = self._peers.pop(peer_id, None)
+            session = self._sessions.pop(session_id, None)
         if session is None:
             return False
         await session.close()
-        logger.info("Closed WebRTC peer %s", peer_id)
+        logger.info("Closed Binary WebSocket session %s", session_id)
         return True
 
     async def close_all(self) -> None:
         async with self._lock:
-            sessions = list(self._peers.values())
-            self._peers.clear()
+            sessions = list(self._sessions.values())
+            self._sessions.clear()
         if sessions:
             await asyncio.gather(*(s.close() for s in sessions), return_exceptions=True)
-            logger.info("Closed all %d WebRTC peer sessions.", len(sessions))
+            logger.info("Closed all %d Binary WebSocket voice sessions.", len(sessions))
 
 
-_webrtc_manager: Optional[WebRTCPeerManager] = None
+_ws_voice_manager: Optional[WsVoiceManager] = None
 
 
-def get_webrtc_manager() -> WebRTCPeerManager:
-    global _webrtc_manager
-    if _webrtc_manager is None:
-        _webrtc_manager = WebRTCPeerManager()
-    return _webrtc_manager
+def get_ws_voice_manager() -> WsVoiceManager:
+    global _ws_voice_manager
+    if _ws_voice_manager is None:
+        _ws_voice_manager = WsVoiceManager()
+    return _ws_voice_manager

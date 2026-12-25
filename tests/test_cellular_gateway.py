@@ -35,7 +35,7 @@ def test_cellular_env_toggle_and_status_endpoint() -> None:
         data = status.json()
         assert data["enabled"] is True
         assert data["endpoints"]["ws_cellular"] == "/ws/cellular"
-        assert data["endpoints"]["webrtc_offer"] == "/api/cellular/offer"
+        assert data["endpoints"]["ws_conversation"] == "/ws/conversation"
         assert data["sip_port"] == 5060
 
 
@@ -50,27 +50,16 @@ def test_cellular_disabled_blocks_cellular_while_web_calls_keep_working(monkeypa
         assert st.status_code == 200
         assert st.json()["enabled"] is False
 
-        # Cellular WebRTC offer is rejected with 403
-        off = client.post(
-            "/api/cellular/offer",
-            json={"sdp": "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n", "type": "offer", "caller_number": "+919999999999"},
-        )
-        assert off.status_code == 403
-        assert "ENABLE_CELLULAR_CALLS" in off.json()["detail"]
-
         # Cellular WebSocket rejects cleanly with CELLULAR_DISABLED
         with client.websocket_connect("/ws/cellular") as ws:
             err = ws.receive_json()
             assert err["type"] == "error"
             assert err["code"] == "CELLULAR_DISABLED"
 
-        # Existing web-based WebRTC endpoints continue working normally!
-        web_ice = client.get("/api/webrtc/ice-config")
-        assert web_ice.status_code == 200
-        assert "signaling" in web_ice.json()
-
-        web_st = client.get("/api/webrtc/status")
+        # Existing web-based Binary WebSocket endpoints continue working normally!
+        web_st = client.get("/api/ws/status")
         assert web_st.status_code == 200
+        assert web_st.json()["transport"] == "websocket-binary"
 
 
 def test_cellular_ws_full_duplex_greeting_pcm2_audio_and_silero_vad() -> None:

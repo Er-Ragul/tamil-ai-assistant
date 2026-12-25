@@ -11,7 +11,7 @@
   "personas": {
     "RECEPTIONIST": {
       "display_name": "Hospital Receptionist (Tamil / Tanglish)",
-      "description": "Rahul Multi Speciality Hospital appointment booking, lookup, reschedule, cancellation, and revocation agent.",
+      "description": "Ragul Multi Speciality Hospital appointment booking, lookup, reschedule, cancellation, and revocation agent.",
       "hospital_booking_mode": true,
       "enabled_tools": [
         "book_appointment",

@@ -1,10 +1,9 @@
 /**
- * Core React hook orchestrating the local Tamil Voice AI pipeline over WebRTC:
- * Mic -> WebRTC live Opus RTP audio track + Silero VAD (ONNX Runtime Web)
- * -> WebRTC DataChannel ("events") + Signaling (/ws/webrtc/signal & /api/webrtc/*)
- * -> AI4Bharat IndicConformer INT8 -> llama.cpp Gemma 4 E2B (streaming)
- * -> 2–3 word streaming Rasa-13 TTS -> live 48 kHz WebRTC RTP/Opus voice playback
- *    (or optional in-browser ONNX Runtime Web Worker playback).
+ * Core React hook orchestrating the local Tamil Voice AI pipeline over full-duplex Binary WebSocket:
+ * Mic -> continuous 16 kHz binary PCM WebSocket frames + Silero VAD (ONNX Runtime Web)
+ * -> Binary WebSocket (/ws/conversation)
+ * -> Parakeet-Tamil-Kili INT8 STT -> Local NLP State Processor + llama.cpp LLM
+ * -> Streaming Ninada v5.1.2 24 kHz ONNX TTS -> gapless Web Audio binary PCM playback.
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -21,10 +20,10 @@ import {
   updateLowMemoryMode,
 } from "../services/apiClient";
 import {
-  WebRTCVoiceClient,
-  type WebRtcIncomingEvent,
-  type WebRtcStatusSnapshot,
-} from "../services/webrtcClient";
+  VoiceWebSocketClient,
+  type WsIncomingEvent,
+  type WsStatusSnapshot,
+} from "../services/wsClient";
 import {
   DEFAULT_APP_SETTINGS,
   type AppSettings,
@@ -124,12 +123,10 @@ async function blobToBase64(blob: Blob): Promise<string> {
   return btoa(binary);
 }
 
-const INITIAL_WEBRTC_STATUS: WebRtcStatusSnapshot = {
+const INITIAL_WS_STATUS: WsStatusSnapshot = {
   connected: false,
   phase: "disconnected",
-  peerId: null,
-  iceState: "new",
-  dataChannelState: "closed",
+  sessionId: null,
   hasRemoteAudio: false,
   hasMicTrack: false,
 };
@@ -141,7 +138,7 @@ export function useVoiceAssistant() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [settings, setSettings] = useState<AppSettings>(loadSavedSettings);
   const [modelsStatus, setModelsStatus] = useState<ModelsStatusResponse | null>(null);
-  const [webrtcStatus, setWebrtcStatus] = useState<WebRtcStatusSnapshot>(INITIAL_WEBRTC_STATUS);
+  const [wsStatus, setWsStatus] = useState<WsStatusSnapshot>(INITIAL_WS_STATUS);
   const [isMicActive, setIsMicActive] = useState(false);
   const [vadProb, setVadProb] = useState(0);
   const [vadSpeaking, setVadSpeaking] = useState(false);
@@ -157,7 +154,7 @@ export function useVoiceAssistant() {
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const webrtcRef = useRef<WebRTCVoiceClient | null>(null);
+  const wsClientRef = useRef<VoiceWebSocketClient | null>(null);
   const micRef = useRef<MicrophoneCapture | null>(null);
   const vadRef = useRef<SileroVadEngine | null>(null);
   const ttsRef = useRef<MmsTamilBrowserTts | null>(null);
@@ -172,7 +169,6 @@ export function useVoiceAssistant() {
   const userResponseWaitSecondsRef = useRef<number>(5);
   const silenceWaitTimerRef = useRef<number | null>(null);
   const silencePromptCountRef = useRef<number>(0);
-  const drainedTurnsRef = useRef<Set<string>>(new Set());
   const drainFallbackTimerRef = useRef<number | null>(null);
   const turnChunkBuffersRef = useRef<ArrayBuffer[]>([]);
   const turnChunkTempUrlsRef = useRef<string[]>([]);
@@ -205,13 +201,13 @@ export function useVoiceAssistant() {
     clearSilenceTimer();
     const waitSec = userResponseWaitSecondsRef.current;
     if (!Number.isFinite(waitSec) || waitSec <= 0) return;
-    if (!micRef.current || !webrtcRef.current?.isConnected) return;
+    if (!micRef.current || !wsClientRef.current?.isConnected) return;
     if (pendingEndSessionTurnRef.current) return;
     if (stateRef.current !== "LISTENING" || activeTurnIdRef.current !== null) return;
 
     silenceWaitTimerRef.current = window.setTimeout(() => {
       silenceWaitTimerRef.current = null;
-      if (!micRef.current || !webrtcRef.current?.isConnected) return;
+      if (!micRef.current || !wsClientRef.current?.isConnected) return;
       if (pendingEndSessionTurnRef.current) return;
       if (stateRef.current !== "LISTENING" || activeTurnIdRef.current !== null) return;
       if (vadRef.current?.isInSpeech) return;
@@ -234,13 +230,13 @@ export function useVoiceAssistant() {
         voice_playback: settingsRef.current.voicePlaybackEnabled,
         low_memory_mode: settingsRef.current.lowMemoryMode,
       };
-      webrtcRef.current.sendSilenceTimeout(turnId, nextCount, waitSec, history, turnSettings);
+      wsClientRef.current.sendSilenceTimeout(turnId, nextCount, waitSec, history, turnSettings);
     }, Math.round(waitSec * 1000));
   }, [clearSilenceTimer]);
 
   const muteMicrophoneOnly = useCallback(() => {
     clearSilenceTimer();
-    webrtcRef.current?.setMicStreamingActive(false);
+    wsClientRef.current?.setMicStreamingActive(false);
     if (micRef.current) {
       micRef.current.stop();
       micRef.current = null;
@@ -260,7 +256,7 @@ export function useVoiceAssistant() {
       }
       vadRef.current?.setBargeInMode(false);
       // If backend signaled end_session (booking/reschedule/cancel/revoke completed or goodbye),
-      // close the WebRTC session cleanly after final audio finishes and prepare for a fresh call!
+      // close the WebSocket session cleanly after final audio finishes and prepare for a fresh call!
       if (pendingEndSessionTurnRef.current === turnId) {
         pendingEndSessionTurnRef.current = null;
         activeTurnIdRef.current = null;
@@ -270,7 +266,7 @@ export function useVoiceAssistant() {
         }
         endSessionTimerRef.current = window.setTimeout(() => {
           endSessionTimerRef.current = null;
-          webrtcRef.current?.disconnect();
+          wsClientRef.current?.disconnect();
           setCallEnded(true);
           stateRef.current = "IDLE";
           setState("IDLE");
@@ -360,12 +356,7 @@ export function useVoiceAssistant() {
             setBrowserTtsStatus("idle");
           }
         }
-        if (patch.voicePlaybackEnabled !== undefined || patch.ttsExecutionMode !== undefined) {
-          const muteRemote = !next.voicePlaybackEnabled || next.ttsExecutionMode !== "backend-onnx";
-          webrtcRef.current?.setRemoteAudioMuted(muteRemote);
-        }
         if (patch.ttsVolumeBoost !== undefined) {
-          webrtcRef.current?.setPlaybackGain(next.ttsVolumeBoost);
           ttsRef.current?.setPlaybackGain(next.ttsVolumeBoost);
         }
         if (patch.ttsLengthScale !== undefined || patch.ttsExecutionMode !== undefined) {
@@ -542,7 +533,7 @@ export function useVoiceAssistant() {
     clearSilenceTimer();
     resetBrowserStreamState();
     ttsRef.current?.stopPlayback();
-    webrtcRef.current?.sendCancel();
+    wsClientRef.current?.sendCancel();
     vadResumeAfterRef.current = Date.now() + 250;
     vadRef.current?.resetState();
     setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
@@ -653,16 +644,12 @@ export function useVoiceAssistant() {
     [finishSpeakingTurn]
   );
 
-  // Initialize WebRTC peer connection & periodic model status
+  // Initialize full-duplex Binary WebSocket connection & periodic model status
   useEffect(() => {
-    const client = new WebRTCVoiceClient();
-    webrtcRef.current = client;
+    const client = new VoiceWebSocketClient();
+    wsClientRef.current = client;
     ttsRef.current = new MmsTamilBrowserTts("/models/pocket-tts-tamil-onnx-int4");
 
-    const muteRemote =
-      !settingsRef.current.voicePlaybackEnabled || settingsRef.current.ttsExecutionMode !== "backend-onnx";
-    client.setRemoteAudioMuted(muteRemote);
-    client.setPlaybackGain(settingsRef.current.ttsVolumeBoost);
     ttsRef.current.setPlaybackGain(settingsRef.current.ttsVolumeBoost);
     // Keep Web Audio playbackRate at 1.0 in backend-onnx mode so Ninada ONNX length_scale controls speed cleanly
     ttsRef.current.setPlaybackRate(
@@ -672,14 +659,14 @@ export function useVoiceAssistant() {
     );
 
     const unsubStatus = client.onStatus((snap) => {
-      setWebrtcStatus(snap);
+      setWsStatus(snap);
       if (snap.connected) {
         setErrorBanner((prev) =>
-          prev?.includes("WebRTC") ? null : prev
+          prev?.includes("WebSocket") ? null : prev
         );
       } else if (snap.phase === "failed") {
         setErrorBanner(
-          (prev) => prev || "WebRTC connection lost with local assistant backend. Reconnecting..."
+          (prev) => prev || "WebSocket connection lost with local assistant backend. Reconnecting..."
         );
       }
     });
@@ -691,12 +678,11 @@ export function useVoiceAssistant() {
       stateRef.current = "SPEAKING";
       setState("SPEAKING");
       vadRef.current?.setBargeInMode(true);
-      // Sample-exact 0.000ms gapless Web Audio scheduling for real-time streamed 24 kHz Mimi frames
-      // (WebRTC is DataChannel-only with zero m=audio transceiver, so OS Media volume stays at 100%!)
+      // Sample-exact 0.000ms gapless Web Audio scheduling for real-time streamed 24 kHz Ninada frames
       ttsRef.current?.enqueueWaveform(chunk.pcm, chunk.sampleRate);
     });
 
-    const unsubEvent = client.onEvent((ev: WebRtcIncomingEvent) => {
+    const unsubEvent = client.onEvent((ev: WsIncomingEvent) => {
       if (ev.type === "state") {
         if (ev.turn_id && ev.turn_id !== activeTurnIdRef.current) return;
         const st = ev.state as ConversationState;
@@ -831,18 +817,6 @@ export function useVoiceAssistant() {
         return;
       }
 
-      if (ev.type === "audio_drain") {
-        drainedTurnsRef.current.add(ev.turn_id);
-        if (drainedTurnsRef.current.size > 20) {
-          const first = drainedTurnsRef.current.values().next().value;
-          if (first) drainedTurnsRef.current.delete(first);
-        }
-        if (waitingDrainTurnRef.current === ev.turn_id) {
-          finishSpeakingTurn(ev.turn_id);
-        }
-        return;
-      }
-
       if (ev.type === "turn_complete") {
         if (ev.turn_id !== activeTurnIdRef.current) return;
 
@@ -853,7 +827,7 @@ export function useVoiceAssistant() {
           muteMicrophoneOnly();
         }
 
-        if (ev.audio_via_webrtc) {
+        if (ev.audio_via_ws) {
           const totalMs = Number((performance.now() - turnStartPerfRef.current).toFixed(2));
           const finalMetrics: TimingMetrics = {
             vadDetectionMs: turnVadMsRef.current,
@@ -878,22 +852,10 @@ export function useVoiceAssistant() {
             )
           );
 
-          if (ev.audio_via_binary_dc) {
-            // Exact client-side playback completion for lossless WebRTC binary audio channel
-            void ttsRef.current?.waitForQueueIdle().finally(() => {
-              finishSpeakingTurn(ev.turn_id);
-            });
-          } else if (drainedTurnsRef.current.has(ev.turn_id)) {
+          // Exact client-side playback completion for lossless binary WebSocket audio frames
+          void ttsRef.current?.waitForQueueIdle().finally(() => {
             finishSpeakingTurn(ev.turn_id);
-          } else {
-            waitingDrainTurnRef.current = ev.turn_id;
-            clearDrainTimer();
-            drainFallbackTimerRef.current = window.setTimeout(() => {
-              if (waitingDrainTurnRef.current === ev.turn_id) {
-                finishSpeakingTurn(ev.turn_id);
-              }
-            }, 20000);
-          }
+          });
           return;
         }
 
@@ -959,11 +921,11 @@ export function useVoiceAssistant() {
     async (segment: VadSegmentEvent) => {
       if (stateRef.current === "SPEAKING" || stateRef.current === "GENERATING_RESPONSE") {
         ttsRef.current?.stopPlayback();
-        webrtcRef.current?.sendCancel();
+        wsClientRef.current?.sendCancel();
       }
 
-      if (!webrtcRef.current?.isConnected) {
-        setErrorBanner("WebRTC connection is not active yet. Please wait a moment and try again.");
+      if (!wsClientRef.current?.isConnected) {
+        setErrorBanner("WebSocket connection is not active yet. Please wait a moment and try again.");
         return;
       }
 
@@ -986,16 +948,16 @@ export function useVoiceAssistant() {
       const history = buildHistoryPayload();
       const turnSettings = buildTurnSettingsPayload();
 
-      // Primary path: microphone audio already streamed live over the WebRTC RTP Opus track!
-      if (webrtcRef.current.hasMicTrack) {
-        webrtcRef.current.sendSpeechEnd(turnId, history, turnSettings);
+      // Primary path: microphone audio already streamed live as raw int16 binary WebSocket frames!
+      if (wsClientRef.current.hasMicTrack) {
+        wsClientRef.current.sendSpeechEnd(turnId, history, turnSettings);
         return;
       }
 
-      // Fallback path: send chunked WAV over WebRTC DataChannel if RTP mic track wasn't attached
+      // Fallback path: send WAV payload over WebSocket if binary mic streaming wasn't active
       const wavBlob = encodeWavFromFloat32(segment.audio16k, 16000);
       const audioBase64 = await blobToBase64(wavBlob);
-      webrtcRef.current.sendAudioUtteranceChunked(turnId, audioBase64, history, turnSettings);
+      wsClientRef.current.sendAudioUtteranceChunked(turnId, audioBase64, history, turnSettings);
     },
     [clearDrainTimer, resetBrowserStreamState]
   );
@@ -1011,13 +973,12 @@ export function useVoiceAssistant() {
     }
     pendingEndSessionTurnRef.current = null;
 
-    // Unlock both live WebRTC remote <audio> and Web Audio synchronously inside user tap/click gesture
-    webrtcRef.current?.unlockRemoteAudio();
+    // Unlock Web Audio synchronously inside user tap/click gesture
     ttsRef.current?.unlockAudio();
 
     if (stateRef.current === "SPEAKING" || stateRef.current === "GENERATING_RESPONSE") {
       ttsRef.current?.stopPlayback();
-      webrtcRef.current?.sendCancel();
+      wsClientRef.current?.sendCancel();
       activeTurnIdRef.current = null;
       waitingDrainTurnRef.current = null;
       clearDrainTimer();
@@ -1038,8 +999,8 @@ export function useVoiceAssistant() {
         highPassFilterEnabled: settingsRef.current.highPassFilterEnabled,
         noiseGateEnabled: settingsRef.current.noiseGateEnabled,
         onFrame: (frame) => {
-          // Stream live 16 kHz mic PCM continuously over WebRTC binary "mic" DataChannel
-          webrtcRef.current?.sendMicPcmFrame(frame);
+          // Stream live 16 kHz mic PCM continuously as binary WebSocket frames
+          wsClientRef.current?.sendMicPcmFrame(frame);
           // Keep Silero VAD active during SPEAKING & GENERATING_RESPONSE for natural mid-speech barge-in!
           const cur = stateRef.current;
           if (cur !== "LISTENING" && cur !== "SPEAKING" && cur !== "GENERATING_RESPONSE") return;
@@ -1056,14 +1017,14 @@ export function useVoiceAssistant() {
 
       await mic.start();
       micRef.current = mic;
-      webrtcRef.current?.setMicStreamingActive(true);
+      wsClientRef.current?.setMicStreamingActive(true);
       setIsMicActive(true);
       stateRef.current = "LISTENING";
       setState("LISTENING");
 
-      // 2. Ensure a fresh live WebRTC DataChannel session is connected AND latest .env config is loaded
+      // 2. Ensure a fresh full-duplex Binary WebSocket session is connected AND latest .env config is loaded
       const [connected] = await Promise.all([
-        webrtcRef.current ? webrtcRef.current.waitUntilConnected(8000) : Promise.resolve(false),
+        wsClientRef.current ? wsClientRef.current.waitUntilConnected(5000) : Promise.resolve(false),
         healthPromise,
       ]);
       if (!micRef.current) return;
@@ -1090,15 +1051,15 @@ export function useVoiceAssistant() {
                 clearDrainTimer();
                 resetBrowserStreamState();
                 ttsRef.current?.stopPlayback();
-                webrtcRef.current?.sendCancel();
+                wsClientRef.current?.sendCancel();
                 setMessages((prev) => prev.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
                 vadRef.current?.setBargeInMode(false);
                 stateRef.current = "LISTENING";
                 setState("LISTENING");
                 // Include extra pre-roll (~550ms) so the opening syllables of the interruption are captured
-                webrtcRef.current?.sendSpeechStart(550);
+                wsClientRef.current?.sendSpeechStart(550);
               } else {
-                webrtcRef.current?.sendSpeechStart(350);
+                wsClientRef.current?.sendSpeechStart(350);
               }
             },
             onSpeechEnd: (seg) => {
@@ -1124,18 +1085,18 @@ export function useVoiceAssistant() {
       }
 
       // 4. Proactively greet the caller as soon as the mic turns on (phone-call style!)
-      if (connected && micRef.current && webrtcRef.current?.isConnected) {
+      if (connected && micRef.current && wsClientRef.current?.isConnected) {
         const greetTurnId = `greet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         activeTurnIdRef.current = greetTurnId;
         turnStartPerfRef.current = performance.now();
         turnVadMsRef.current = undefined;
         stateRef.current = "SPEAKING";
         setState("SPEAKING");
-        webrtcRef.current.sendStartGreeting(greetTurnId, buildTurnSettingsPayload());
+        wsClientRef.current.sendStartGreeting(greetTurnId, buildTurnSettingsPayload());
       }
     } catch (err) {
       if (mic) {
-        webrtcRef.current?.setMicStreamingActive(false);
+        wsClientRef.current?.setMicStreamingActive(false);
         mic.stop();
         if (micRef.current === mic) micRef.current = null;
       }
@@ -1157,10 +1118,10 @@ export function useVoiceAssistant() {
     waitingDrainTurnRef.current = null;
     clearDrainTimer();
     ttsRef.current?.stopPlayback();
-    webrtcRef.current?.sendCancel();
+    wsClientRef.current?.sendCancel();
     muteMicrophoneOnly();
-    // Hang up current WebRTC session cleanly so the next mic tap opens a brand-new phone call session
-    webrtcRef.current?.disconnect();
+    // Hang up current WebSocket session cleanly so the next mic tap opens a brand-new phone call session
+    wsClientRef.current?.disconnect();
     setCallEnded(true);
     stateRef.current = "IDLE";
     setState("IDLE");
@@ -1170,11 +1131,10 @@ export function useVoiceAssistant() {
     (text: string) => {
       const trimmed = text.trim();
       if (!trimmed) return;
-      // Unlock live WebRTC remote <audio> & Web Audio inside the user's click/Enter gesture
-      webrtcRef.current?.unlockRemoteAudio();
+      // Unlock Web Audio inside the user's click/Enter gesture
       ttsRef.current?.unlockAudio();
-      if (!webrtcRef.current?.isConnected) {
-        setErrorBanner("Not connected to local assistant over WebRTC.");
+      if (!wsClientRef.current?.isConnected) {
+        setErrorBanner("Not connected to local assistant over WebSocket.");
         return;
       }
 
@@ -1185,7 +1145,7 @@ export function useVoiceAssistant() {
       waitingDrainTurnRef.current = null;
       resetBrowserStreamState();
       ttsRef.current?.stopPlayback();
-      webrtcRef.current.sendCancel();
+      wsClientRef.current.sendCancel();
       turnChunkBuffersRef.current = [];
       turnChunkTempUrlsRef.current.splice(0).forEach((u) => URL.revokeObjectURL(u));
 
@@ -1206,7 +1166,7 @@ export function useVoiceAssistant() {
       stateRef.current = "GENERATING_RESPONSE";
       setState("GENERATING_RESPONSE");
 
-      webrtcRef.current.send({
+      wsClientRef.current.send({
         type: "text_message",
         turn_id: turnId,
         text: trimmed,
@@ -1259,8 +1219,8 @@ export function useVoiceAssistant() {
     messages,
     settings,
     modelsStatus,
-    wsConnected: webrtcStatus.connected,
-    webrtcStatus,
+    wsConnected: wsStatus.connected,
+    wsStatus,
     isMicActive,
     vadProb,
     vadSpeaking,

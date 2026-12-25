@@ -76,7 +76,7 @@ def test_system_prompt_playbook_role_alternation_and_tamil_punctuation() -> None
     llm = LlamaCppLLMService(settings=Settings(persona="RECEPTIONIST"))
     assert llm.prompt_manager.prompt_path.name == "system_prompt.txt"
     prompt_text = llm.prompt_manager.get_system_prompt(persona="RECEPTIONIST")
-    assert "Rahul Multi Speciality Hospital" in prompt_text
+    assert "hospital booking receptionist" in prompt_text.lower() or "Rahul Multi Speciality Hospital" in prompt_text
     assert "BOOKING_JSON" in prompt_text
     assert "appointment" in prompt_text.lower()
 

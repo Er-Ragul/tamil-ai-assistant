@@ -25,7 +25,7 @@ from app.services.tamil_normalizer import convert_spoken_tamil_numbers_to_digits
 
 _DEFAULT_STATE_TEMPLATES: Dict[str, List[str]] = {
     "Greeting": [
-        "வணக்கம்! Rahul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?",
+        "வணக்கம்! Ragul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?",
         "Hello, Hospital booking. சொல்லுங்க, எப்படி help பண்ணலாம்?",
     ],
     "Booking Query": [
@@ -271,7 +271,7 @@ def parse_state_templates(prompt_text: Optional[str], *, persona: Optional[str] 
             # if the prompt itself is actually a Rahul Hospital booking prompt!
             low = prompt_text.lower()
             use_hospital_defaults = (
-                ("ராகுல்" in prompt_text or "rahul" in low)
+                ("ராகுல்" in prompt_text or "rahul" in low or "ragul" in low)
                 and ("அப்பாயிண்ட்மென்ட்" in prompt_text or "appointment" in low)
             )
             if use_hospital_defaults:
@@ -2483,7 +2483,7 @@ _ASKING_REASON_RE = re.compile(r"(?:health\s*issue|ஹெல்த்\s*இஷ�
 _ASKING_DATE_RE = re.compile(r"(?:தேதி|டேட்|டேட்டுக்கு|என்னைக்கு|\bdate\b|எந்த\s*நாள்|எப்போ\s*(?:appointment|book|வரணும்))", re.IGNORECASE)
 _ASKING_PHONE_RE = re.compile(r"(?:phone\s*number|contact\s*(?:phone\s*)?number|போன்\s*நம்பர்)\s*(?:சொல்றீங்களா|சொல்ல\s*முடியுமா|சொல்லுங்க)", re.IGNORECASE)
 _ASKING_BOOKING_FOR_RE = re.compile(r"உங்களுக்கா|வேற\s*யாருக்கா|யாருக்கு", re.IGNORECASE)
-_HOSPITAL_NAME_RE = re.compile(r"rahul\s*multi\s*speciality|ராகுல்\s*மல்டி", re.IGNORECASE)
+_HOSPITAL_NAME_RE = re.compile(r"(?:rahul|ragul)\s*multi\s*speciality|ராகுல்\s*மல்டி", re.IGNORECASE)
 # Reject accidental foreign-script leaks (e.g. Hindi/Devanagari 'बुखार', Telugu, Kannada, Malayalam, Arabic, CJK)
 _FOREIGN_SCRIPT_RE = re.compile(r"[\u0400-\u06FF\u0900-\u0B7F\u0C00-\u0DFF\u3040-\u9FFF]")
 _FALSE_PROGRESS_CLAIM_RE = re.compile(

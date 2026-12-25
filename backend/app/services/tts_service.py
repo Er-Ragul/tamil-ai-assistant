@@ -150,6 +150,7 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     **_LOANWORD_DICT,
     # Core hospital, booking & conversation terms (tuned for Ninada `ta` acoustic clarity)
     "rahul": "ராகுல்",
+    "ragul": "ராகுல்",
     "gemma": "ஜெம்மா",
     "multispeciality": "மல்டி ஸ்பெஷாலிட்டி",
     "multispecialty": "மல்டி ஸ்பெஷாலிட்டி",

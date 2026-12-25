@@ -44,7 +44,7 @@ def test_unified_system_prompt_adapts_dynamically_by_persona() -> None:
     tutor_prompt = resolve_persona_prompt_text(raw, persona="TAMIL_TUTOR")
 
     # Receptionist stays lean in system_prompt.txt while its 40+ state templates live in dedicated states_config.json
-    assert "Rahul Multi Speciality Hospital" in rec_prompt
+    assert "hospital booking receptionist" in rec_prompt.lower() or "Rahul Multi Speciality Hospital" in rec_prompt
     assert "book_appointment" in rec_prompt
     assert "ROLE: Friendly, encouraging spoken Tamil & Tanglish language tutor" not in rec_prompt
 
@@ -390,12 +390,16 @@ def test_rest_api_personas_health_and_prompt_metadata() -> None:
     assert prdata["permitted_tools"] == expected_tools
 
 
-def test_webrtc_greeting_and_silence_obey_general_assistant_and_plain_prompt(tmp_path, monkeypatch) -> None:
+def test_ws_greeting_and_silence_obey_general_assistant_and_plain_prompt(tmp_path, monkeypatch) -> None:
     """Regression test: PERSONA=GENERAL_ASSISTANT (with unified OR plain prompt) MUST NEVER greet as Rahul Hospital."""
-    from aiortc import RTCPeerConnection
-    import app.services.webrtc_service as webrtc_mod
+    import app.services.ws_voice_service as ws_mod
     from app.services.session_store import SessionBookingStore
-    from app.services.webrtc_service import WebRTCPeerSession
+    from app.services.ws_voice_service import WsVoiceSession
+
+    class _FakeWs:
+        async def send_text(self, _data: str) -> None: ...
+        async def send_bytes(self, _data: bytes) -> None: ...
+        async def close(self) -> None: ...
 
     async def _run() -> None:
         # 1. Unified system_prompt.txt with PERSONA=GENERAL_ASSISTANT and AI_TITLE="TONY"
@@ -407,14 +411,18 @@ def test_webrtc_greeting_and_silence_obey_general_assistant_and_plain_prompt(tmp
         )
         store = SessionBookingStore(sessions_dir=tmp_path)
 
-        monkeypatch.setattr(webrtc_mod, "reload_env_settings", lambda: gen_cfg)
-        monkeypatch.setattr(webrtc_mod, "get_llm_service", lambda: gen_llm)
-        monkeypatch.setattr(webrtc_mod, "get_session_store", lambda: store)
+        monkeypatch.setattr(ws_mod, "reload_env_settings", lambda: gen_cfg)
+        monkeypatch.setattr(ws_mod, "get_llm_service", lambda: gen_llm)
+        monkeypatch.setattr(ws_mod, "get_session_store", lambda: store)
 
         events: List[Dict[str, Any]] = []
-        pc = RTCPeerConnection()
-        sess = WebRTCPeerSession(peer_id="peer-gen-greet", pc=pc, settings=gen_cfg)
-        sess.send_event = lambda payload: events.append(payload)  # type: ignore[method-assign]
+        sess = WsVoiceSession(session_id="ws-gen-greet", websocket=_FakeWs(), settings=gen_cfg)  # type: ignore[arg-type]
+
+        async def _capture(payload: Dict[str, Any]) -> bool:
+            events.append(payload)
+            return True
+
+        sess.send_event = _capture  # type: ignore[method-assign]
         try:
             await sess._run_greeting_turn(
                 {"type": "start_greeting", "turn_id": "g-gen-1", "settings": {"voice_playback": False}},
@@ -426,7 +434,7 @@ def test_webrtc_greeting_and_silence_obey_general_assistant_and_plain_prompt(tmp
             assert "Hospital" not in llm_done["text"]
             assert "appointment" not in llm_done["text"].lower()
             # Must NOT create a hospital booking session file for GENERAL_ASSISTANT
-            assert not store.session_file_path("peer-gen-greet").exists()
+            assert not store.session_file_path("ws-gen-greet").exists()
 
             # Silence prompt also stays cleanly within GENERAL_ASSISTANT (no hospital templates)
             events.clear()
@@ -438,7 +446,7 @@ def test_webrtc_greeting_and_silence_obey_general_assistant_and_plain_prompt(tmp
             assert "Hospital" not in sil_done["text"]
             assert "appointment" not in sil_done["text"].lower()
         finally:
-            await pc.close()
+            await sess.close()
 
         # 2. Plain single-persona prompt (like default_assistant.txt with NO State: Greeting)
         plain_file = tmp_path / "plain_general.txt"
@@ -455,13 +463,17 @@ def test_webrtc_greeting_and_silence_obey_general_assistant_and_plain_prompt(tmp
         # parse_state_templates MUST NOT inherit hospital Greeting defaults for plain non-hospital prompts!
         assert "Greeting" not in parse_state_templates(plain_file.read_text(encoding="utf-8"))
 
-        monkeypatch.setattr(webrtc_mod, "reload_env_settings", lambda: plain_cfg)
-        monkeypatch.setattr(webrtc_mod, "get_llm_service", lambda: plain_llm)
+        monkeypatch.setattr(ws_mod, "reload_env_settings", lambda: plain_cfg)
+        monkeypatch.setattr(ws_mod, "get_llm_service", lambda: plain_llm)
 
         events2: List[Dict[str, Any]] = []
-        pc2 = RTCPeerConnection()
-        sess2 = WebRTCPeerSession(peer_id="peer-plain-greet", pc=pc2, settings=plain_cfg)
-        sess2.send_event = lambda payload: events2.append(payload)  # type: ignore[method-assign]
+        sess2 = WsVoiceSession(session_id="ws-plain-greet", websocket=_FakeWs(), settings=plain_cfg)  # type: ignore[arg-type]
+
+        async def _capture2(payload: Dict[str, Any]) -> bool:
+            events2.append(payload)
+            return True
+
+        sess2.send_event = _capture2  # type: ignore[method-assign]
         try:
             await sess2._run_greeting_turn(
                 {"type": "start_greeting", "turn_id": "g-plain-1", "settings": {"voice_playback": False}},
@@ -474,6 +486,6 @@ def test_webrtc_greeting_and_silence_obey_general_assistant_and_plain_prompt(tmp
             assert "ராகுல்" not in llm_done2["text"]
             assert "அப்பாயிண்ட்மென்ட்" not in llm_done2["text"]
         finally:
-            await pc2.close()
+            await sess2.close()
 
     asyncio.run(_run())

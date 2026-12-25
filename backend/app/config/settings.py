@@ -90,13 +90,6 @@ class Settings(BaseSettings):
     tts_length_scale: float = Field(default=1.176, ge=0.5, le=2.0)  # Derived from 1.0 / tts_voice_speed (>1.0 = slower)
     user_response_wait_seconds: float = Field(default=5.0, ge=0.0, le=120.0)  # Seconds of silence before AI prompts caller to respond (0 disables)
 
-    # WebRTC signaling & ICE (local-first: empty STUN/TURN uses direct LAN/localhost host candidates)
-    webrtc_stun_urls: str = Field(default="")
-    webrtc_turn_url: str = Field(default="")
-    webrtc_turn_username: str = Field(default="")
-    webrtc_turn_credential: str = Field(default="")
-    webrtc_ice_gather_timeout_seconds: float = Field(default=3.0, ge=0.5, le=15.0)
-
     # Appointment Booking / Lookup / Reschedule / Cancel Webhook APIs (n8n POST endpoints invoked by Gemma tool calling)
     booking_api_url: str = Field(default="")
     check_appointment_api_url: str = Field(default="")
@@ -155,22 +148,6 @@ class Settings(BaseSettings):
         else:
             self.tts_length_scale = round(max(0.5, min(2.0, 1.0 / self.tts_voice_speed)), 3)
         return self
-
-    @property
-    def webrtc_ice_servers(self) -> List[dict]:
-        """Build RTCConfiguration iceServers list (empty by default for strictly local/LAN host candidates)."""
-        servers: List[dict] = []
-        stun_urls = [u.strip() for u in self.webrtc_stun_urls.split(",") if u.strip()]
-        if stun_urls:
-            servers.append({"urls": stun_urls})
-        if self.webrtc_turn_url.strip():
-            turn_entry: dict = {"urls": [self.webrtc_turn_url.strip()]}
-            if self.webrtc_turn_username:
-                turn_entry["username"] = self.webrtc_turn_username
-            if self.webrtc_turn_credential:
-                turn_entry["credential"] = self.webrtc_turn_credential
-            servers.append(turn_entry)
-        return servers
 
     @property
     def cors_origins(self) -> List[str]:

@@ -32,10 +32,10 @@ export const ModelStatusBar: React.FC<ModelStatusBarProps> = ({
       type="button"
       className="model-status-bar"
       onClick={onOpenSettings}
-      title={wsConnected ? "WebRTC real-time voice connected — click to inspect models" : "WebRTC connecting..."}
+      title={wsConnected ? "Binary WebSocket real-time voice connected — click to inspect models" : "WebSocket connecting..."}
     >
       <span className={`dot ${wsConnected ? "dot-ok" : "dot-err"}`} />
-      <span className="bar-label">WebRTC</span>
+      <span className="bar-label">WebSocket</span>
       {items.map((it) => (
         <span key={it.label} className={`mini-chip chip-${it.status}`}>
           {it.label}

@@ -1,14 +1,14 @@
 import React from "react";
 import { Activity } from "lucide-react";
 import type { MemorySnapshot, TimingMetrics } from "../types/conversation";
-import type { WebRtcStatusSnapshot } from "../services/webrtcClient";
+import type { WsStatusSnapshot } from "../services/wsClient";
 
 interface DiagnosticsPanelProps {
   metrics: TimingMetrics | null;
   memory?: MemorySnapshot;
   vadProvider: "wasm" | "webgpu";
   wsConnected: boolean;
-  webrtcStatus?: WebRtcStatusSnapshot;
+  wsStatus?: WsStatusSnapshot;
 }
 
 export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
@@ -16,7 +16,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
   memory,
   vadProvider,
   wsConnected,
-  webrtcStatus,
+  wsStatus,
 }) => {
   return (
     <div className="diagnostics-panel">
@@ -56,8 +56,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
         <div className="diag-item">
           <span className="diag-k">Transport</span>
           <span className="diag-v">
-            {vadProvider.toUpperCase()} · WebRTC {wsConnected ? "ON" : webrtcStatus?.phase?.toUpperCase() || "OFF"}
-            {webrtcStatus?.iceState ? ` (${webrtcStatus.iceState})` : ""}
+            {vadProvider.toUpperCase()} · WS {wsConnected ? "ON" : wsStatus?.phase?.toUpperCase() || "OFF"}
           </span>
         </div>
       </div>
