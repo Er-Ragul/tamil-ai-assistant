@@ -60,7 +60,15 @@ from app.services.conversation_memory import (
 )
 
 TOOL_ACTION_CODES = frozenset(
-    {"CONFIRM", "CHECK_APPOINTMENT", "EXECUTE_RESCHEDULE", "EXECUTE_CANCEL", "EXECUTE_REVOKE"}
+    {
+        "CONFIRM",
+        "CHECK_APPOINTMENT",
+        "EXECUTE_RESCHEDULE",
+        "EXECUTE_CANCEL",
+        "EXECUTE_REVOKE",
+        "EXECUTE_UPDATE_BOOKING",
+        "EXECUTE_ADDITIONAL_BOOKING",
+    }
 )
 
 logger = logging.getLogger(__name__)
@@ -776,6 +784,14 @@ class LlamaCppLLMService:
             phone_number=mem_state.phone_number or "",
             reason_for_consultation=mem_state.consultation_reason or "",
             appointment_date=mem_state.appointment_date or "",
+            doctor_name=mem_state.doctor_name,
+            department=mem_state.department,
+            booking_mode=mem_state.booking_mode,
+            existing_appointment_id=(
+                str((mem_state.duplicate_appointment or {}).get("appointment_id") or "").strip() or None
+                if mem_state.booking_mode == "update"
+                else None
+            ),
             booking_for=mem_state.booking_for,
             is_third_party=mem_state.is_third_party,
             phone_digit_style=phone_digit_style,
@@ -850,6 +866,7 @@ class LlamaCppLLMService:
         self,
         phone_number: str,
         *,
+        appointment_date: Optional[str] = None,
         session_id: str = "",
         user_text: str = "",
         api_url_override: Optional[str] = None,
@@ -885,6 +902,7 @@ class LlamaCppLLMService:
             tool_args, tool_source = {"phone_number": phone_number}, "nlp_direct_verified"
         payload = build_check_appointment_payload(
             phone_number=phone_number,
+            appointment_date=appointment_date,
             session_id=session_id,
             llm_tool_args=tool_args,
         )
@@ -1464,7 +1482,112 @@ class LlamaCppLLMService:
             final_msg = render_state_template(templates, "Server Error")
             return res, final_msg, {"action_code_next": "EXECUTE_REVOKE"}
 
-        # Default: CONFIRM -> book_appointment
+        if code == "EXECUTE_UPDATE_BOOKING":
+            mem_state.booking_mode = "update"
+            res = await self.invoke_booking_tool(
+                mem_state,
+                session_id=session_id,
+                phone_digit_style=phone_digit_style,
+                history=history,
+                user_text=user_text,
+                api_url_override=api_url_override,
+                use_llm_tool_call=use_llm_tool,
+            )
+            if res.ok or res.status == "not_configured":
+                final_msg = render_state_template(templates, "Appointment Updated")
+                return res, final_msg, {
+                    "state_name": "Appointment Updated",
+                    "verified": True,
+                    "confirmed": True,
+                    "action_completed": True,
+                    "duplicate_appointment": None,
+                    "booking_mode": "update",
+                    "action_code_next": "EXECUTE_UPDATE_BOOKING",
+                }
+            final_msg = render_state_template(templates, "Server Error")
+            return res, final_msg, {
+                "state_name": "Duplicate Appointment Found",
+                "verified": True,
+                "confirmed": False,
+                "action_completed": False,
+                "action_code_next": "RESOLVE_DUPLICATE_BOOKING",
+            }
+
+        if code == "EXECUTE_ADDITIONAL_BOOKING":
+            mem_state.booking_mode = "additional"
+            res = await self.invoke_booking_tool(
+                mem_state,
+                session_id=session_id,
+                phone_digit_style=phone_digit_style,
+                history=history,
+                user_text=user_text,
+                api_url_override=api_url_override,
+                use_llm_tool_call=use_llm_tool,
+            )
+            if res.ok or res.status == "not_configured":
+                return res, mem_state.fallback_reply, {
+                    "state_name": "Confirmation",
+                    "verified": True,
+                    "confirmed": True,
+                    "action_completed": True,
+                    "duplicate_appointment": None,
+                    "booking_mode": "additional",
+                    "action_code_next": "CONFIRM",
+                }
+            final_msg = render_state_template(templates, "Server Error")
+            return res, final_msg, {
+                "state_name": "Duplicate Appointment Found",
+                "verified": True,
+                "confirmed": False,
+                "action_completed": False,
+                "action_code_next": "RESOLVE_DUPLICATE_BOOKING",
+            }
+
+        # Default: CONFIRM -> check for existing same-phone + same-date appointment before booking
+        if (
+            mem_state.booking_mode is None
+            and mem_state.phone_number
+            and mem_state.appointment_date
+            and api_url_override is None
+        ):
+            try:
+                dup_check = await self.invoke_check_appointment_tool(
+                    mem_state.phone_number,
+                    appointment_date=mem_state.appointment_date,
+                    session_id=session_id,
+                    user_text=user_text,
+                    use_llm_tool_call=False,
+                )
+                if dup_check.ok and dup_check.found is True:
+                    existing_appt = dup_check.appointment or {}
+                    is_cancelled = bool(
+                        str(existing_appt.get("status") or "").lower() == "cancelled"
+                        or (isinstance(dup_check.response_data, dict) and dup_check.response_data.get("is_cancelled"))
+                    )
+                    existing_date = str(existing_appt.get("appointment_date") or "").strip()
+                    if not is_cancelled and existing_date == mem_state.appointment_date:
+                        existing_name = str(existing_appt.get("patient_name") or "").strip()
+                        who_lbl = f"patient {existing_name}-க்கு" if existing_name else "ஒரு"
+                        spoken_dt = format_date_phrase_for_speech(mem_state.appointment_date, suffix="date-ல")
+                        final_msg = render_state_template(
+                            templates,
+                            "Duplicate Appointment Found",
+                            phone=mem_state.phone_number,
+                            date=spoken_dt,
+                            who=who_lbl,
+                        )
+                        return dup_check, final_msg, {
+                            "duplicate_appointment": existing_appt,
+                            "booking_mode": None,
+                            "state_name": "Duplicate Appointment Found",
+                            "verified": True,
+                            "confirmed": False,
+                            "action_completed": False,
+                            "action_code_next": "RESOLVE_DUPLICATE_BOOKING",
+                        }
+            except Exception as dup_exc:
+                logger.warning("Pre-booking duplicate check skipped due to error: %s", dup_exc)
+
         res = await self.invoke_booking_tool(
             mem_state,
             session_id=session_id,
@@ -1480,6 +1603,7 @@ class LlamaCppLLMService:
                 "verified": True,
                 "confirmed": True,
                 "action_completed": True,
+                "duplicate_appointment": None,
                 "action_code_next": "CONFIRM",
             }
         final_msg = render_state_template(templates, "Server Error")

@@ -754,6 +754,9 @@ class CellularCallSession:
                             history=self.history,
                             user_text=user_text,
                         )
+                    # Wait for progress audio + a calm ~0.55 s natural pause before speaking confirmation
+                    if voice_playback and not cancel_event.is_set():
+                        await self.wait_for_playback_drain(tail_pad_s=0.55)
                     tool_result_log = booking_res.to_log_dict()
                     next_action = str(state_updates.pop("action_code_next", mem_state.action_code))
                     next_state = str(state_updates.get("state_name") or mem_state.state_name)

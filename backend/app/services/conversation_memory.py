@@ -231,6 +231,36 @@ _DEFAULT_STATE_TEMPLATES: Dict[str, List[str]] = {
     "Server Error": [
         "Sorry-ங்க, இப்போ server connect ஆகல. கொஞ்ச நேரம் கழிச்சு இன்னொரு தடவை try பண்ணுங்க.",
     ],
+    "Doctor Directory": [
+        "நம்ம hospital-ல General Medicine, Cardiology, Gynaecology, Orthopedics, Neurology, ENT, Dermatology, Pulmonology, Urology, Nephrology, Oncology, மற்றும் Psychiatry specialists இருக்காங்க. உங்களுக்கு எந்த department doctor-அ பாக்கணும்னு சொல்றீங்களா?",
+    ],
+    "Doctor Inquiry": [
+        "{department}-க்கு {doctors} இருக்காங்க. இவங்களுக்கு appointment book பண்ணிடலாமா?",
+    ],
+    "Multiple Doctors": [
+        "சரிங்க, {doctor_summary} இருக்காங்க. எல்லா doctor-க்கும் சேர்த்து book பண்ணலாமா, இல்ல முதல்ல எந்த doctor-க்கு book பண்ணலாம்னு சொல்றீங்களா?",
+    ],
+    "Doctor Selected": [
+        "சரிங்க, {doctor} ({department}) doctor-க்கு note பண்ணிட்டேன்.",
+    ],
+    "Duplicate Appointment Found": [
+        "இந்த {phone} phone number-ல {date} ஏற்கனவே {who} appointment book ஆயிருக்குங்க. அந்த existing appointment-அ update பண்ணலாமா, இல்ல additional-ஆ இன்னொரு appointment add பண்ணலாமா?",
+    ],
+    "Updating Appointment": [
+        "சரிங்க, ஒரு நிமிஷம் இருங்க, உங்க existing appointment-அ இப்போ update பண்ணிட்டு இருக்கேன்.",
+        "OK-ங்க, கொஞ்சம் wait பண்ணுங்க, உங்க existing appointment details update பண்றேன்.",
+    ],
+    "Appointment Updated": [
+        "சரிங்க, உங்க existing appointment details update ஆயிடுச்சு. Time-க்கு வந்துடுங்க, take care!",
+        "Confirm ஆயிடுச்சுங்க, உங்க existing appointment-அ update பண்ணியாச்சு. Time-க்கு வாங்க!",
+    ],
+    "Adding Additional Appointment": [
+        "சரிங்க, ஒரு நிமிஷம் இருங்க, additional appointment-ஆ இப்போ book பண்ணிட்டு இருக்கேன்.",
+        "OK-ங்க, கொஞ்சம் wait பண்ணுங்க, இன்னொரு additional appointment book பண்றேன்.",
+    ],
+    "Duplicate Booking Aborted": [
+        "சரிங்க, புதுசா எதுவும் மாத்தல, உங்க existing appointment அப்படியே இருக்கும். வேற ஏதாவது help வேணுமா?",
+    ],
 }
 
 _STATE_HEADER_RE = re.compile(r"^\s*State\s*:\s*(.+?)\s*$", re.IGNORECASE)
@@ -359,11 +389,15 @@ class AppointmentMemoryState:
     patient_name: Optional[str] = None
     patient_age: Optional[str] = None
     consultation_reason: Optional[str] = None
+    doctor_name: Optional[str] = None
+    department: Optional[str] = None
     appointment_date: Optional[str] = None
     new_appointment_date: Optional[str] = None
     phone_number: Optional[str] = None
     lookup_status: Optional[str] = None  # None | "found" | "not_found"
     matched_appointment: Optional[Dict[str, Any]] = None
+    duplicate_appointment: Optional[Dict[str, Any]] = None
+    booking_mode: Optional[str] = None  # None | "update" | "additional"
     already_verified: bool = False
     already_confirmed: bool = False
     action_completed: bool = False
@@ -392,11 +426,15 @@ class AppointmentMemoryState:
             "patient_name": self.patient_name,
             "patient_age": self.patient_age,
             "health_issue": self.consultation_reason,
+            "doctor_name": self.doctor_name,
+            "department": self.department,
             "appointment_date": self.appointment_date,
             "new_appointment_date": self.new_appointment_date,
             "phone_number": self.phone_number,
             "lookup_status": self.lookup_status,
             "matched_appointment": self.matched_appointment,
+            "duplicate_appointment": self.duplicate_appointment,
+            "booking_mode": self.booking_mode,
             "hospital_introduced": self.hospital_introduced,
             "verified": self.already_verified,
             "confirmed": self.already_confirmed or self.user_confirmed,
@@ -418,6 +456,7 @@ class AppointmentMemoryState:
             "name": self.patient_name or "MISSING",
             "age": self.patient_age or "MISSING",
             "issue": self.consultation_reason or "MISSING",
+            "doctor": self.doctor_name or "AUTO",
             "date": self.appointment_date or "MISSING",
             "phone": self.phone_number or "MISSING",
             "intro_done": self.hospital_introduced,
@@ -520,11 +559,15 @@ _BARE_AGE_RE = re.compile(r"^\s*(\d{1,3})\s*[.,!?]*\s*$")
 _NAME_EXPLICIT_PATTERNS = [
     re.compile(
         r"(?:(?:என்|என்னோட|என்னுடைய|அவங்க|அவங்களோட|அவரோட|பேஷண்ட்(?:-?ஓட)?|patient(?:'s|-?ஓட)?)\s*(?:பேரு|பேறு|பேரி|பேர|பேர்|பெயர்|name)|"
-        r"எம்பேரு|எம்பேறு|எம்பேரி|எம்பேர|எம்பேர்|பேரு|பேறு|பேரி|பேர|பேர்|பெயர்)\s*[:\-]?\s*(?:வந்து\s+)?([^\d,.;?!\n]{2,36})",
+        r"எம்பேரு|எம்பேறு|எம்பேரி|எம்பேர|எம்பேர்|பேரு|பேறு|பேரி|பேர|பேர்|பெயர்)\s*[:\-]?\s*"
+        r"(?:(?:வந்துட்டு|வந்துட்ட|வந்துது|வந்து|பாத்தீங்கன்னா|பார்த்தீங்கன்னா|அதாவது|என்னன்னா|சொல்லப்போனா|ஆக்சுவலா|ஆக்சுவலி|actually|is)\s+)*"
+        r"((?:[A-Za-z]\.\s*){0,2}[^\d,.;?!\n]{2,36})",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(?:my\s+name\s+is|her\s+name\s+is|his\s+name\s+is|patient(?:'s)?\s+name\s+is|name\s+is|i\s+am|i'm)\s+([A-Za-z\u0B80-\u0BFF]+(?:\s+[A-Za-z\u0B80-\u0BFF]+)?)",
+        r"(?:my\s+name\s+is|her\s+name\s+is|his\s+name\s+is|patient(?:'s)?\s+name\s+is|name\s+is|i\s+am|i'm)\s+"
+        r"(?:(?:actually|uh|um|like)\s+)*"
+        r"((?:[A-Za-z]\.\s*){0,2}[A-Za-z\u0B80-\u0BFF]+(?:\s+[A-Za-z\u0B80-\u0BFF]+)?)",
         re.IGNORECASE,
     ),
 ]
@@ -658,6 +701,75 @@ _TIMINGS_RE = re.compile(
     re.IGNORECASE,
 )
 
+_DOCTOR_DIRECTORY_RE = re.compile(
+    r"என்ன\s*(?:doctor|டாக்டர்)|எந்த\s*(?:doctor|டாக்டர்)|"
+    r"(?:doctor|டாக்டர்)[\-\s]*(?:லாம்|எல்லாம்|பேரு|பெயர்|list|names?|available)|"
+    r"\b(?:available\s+doctors?|doctors?\s+available|doctors?\s+list|which\s+doctor|what\s+doctors?|specialists?\s+available)\b|"
+    r"யார்\s*யார்\s*இருக்காங்க",
+    re.IGNORECASE,
+)
+
+_DOCTOR_QUESTION_RE = re.compile(
+    r"யாராச்சு|யாராவது|இருக்காங்களா|இருக்காங்க|வாய்ப்பு|எந்த\s*(?:doctor|டாக்டர்)|என்ன\s*(?:doctor|டாக்டர்)|"
+    r"பேரு\s*என்ன|பெயர்\s*என்ன|available|\?",
+    re.IGNORECASE,
+)
+
+_DOCTOR_SPECIALTY_EXPLICIT_RE = re.compile(
+    r"\b(?:cardiolog\w*|gynaecolog\w*|gynecolog\w*|gynacol\w*|gynocol\w*|gynae|obgyn|ob-gyn|"
+    r"neurolog\w*|neurosurg\w*|orthop[ae]*dic\w*|ortho|urolog\w*|oncolog\w*|psychiatr\w*|"
+    r"pulmonolog\w*|nephrolog\w*|dermatolog\w*|otorhinolaryngolog\w*|ent|"
+    r"internal\s+medicine|general\s+medicine|general\s+physician|general\s+surg\w*|spine|"
+    r"heart\s*(?:care|specialist|doctor)|skin\s*doctor|lady\s*doctor|gna\s*college)\b|"
+    r"கைனோலஜிஸ்|கைனகாலஜி|கைன\s*college|மகப்பேறு|கார்டியாலஜி|நியூராலஜி|ஆர்த்தோ|"
+    r"யூராலஜி|ஆன்காலஜி|சைக்கியாட்ரி|பல்மனாலஜி|நெஃப்ராலஜி|நெப்ராலஜி|டெர்மட்டாலஜி|"
+    r"சம்மந்தமான\s*(?:doctor|டாக்டர்)|(?:doctor|டாக்டர்)[\-\s]*(?:அ|க்கு)\s*(?:நான்\s*)?(?:பாக்கணும்|பார்க்கணும்|யாராச்சு)",
+    re.IGNORECASE,
+)
+
+_MULTI_DOCTOR_ALL_RE = re.compile(
+    r"ரெண்டு(?:மே|\s*(?:doctor|டாக்டர்|பேரு|பேருக்கும்))?|இரண்டு|எல்லா(?:த்துக்கும்|\s*(?:doctor|டாக்டர்))|"
+    r"சேர்த்து|ஒண்ணா|ஒன்னா|\b(?:both|all\s+of\s+them|all\s+doctors?|together)\b",
+    re.IGNORECASE,
+)
+
+_PRIVATE_SYMPTOM_DECLINE_RE = re.compile(
+    r"(?:problem|பிரச்சனை|issue)[\-\s]*(?:லாம்\s*)?(?:சொல்ல\s*முடியாது|சொல்ல\s*வேண்டாம்|சொல்ல\s*மாட்டேன்)|"
+    r"\b(?:can'?t\s+say|cannot\s+tell|private|personal)\b",
+    re.IGNORECASE,
+)
+
+_DUPLICATE_UPDATE_RE = re.compile(
+    r"\b(?:update|modify|replace|overwrite|edit|change|existing)\b|"
+    r"அப்டேட்|மாத்து|மாத்த|மாத்திட|மாற்றி|ஏற்கனவே\s*இருக்க|பழைய(?:\s*அப்பாயி|\s*appointment)?\s*(?:அப்டேட்|மாத்த)",
+    re.IGNORECASE,
+)
+_DUPLICATE_ADDITIONAL_RE = re.compile(
+    r"\b(?:additional|another|new|add|second|extra|separate|both)\b|"
+    r"அடிஷனல்|இன்னொரு|புது(?:சா)?|புதிய|ஆட்\s*பண்|சேர்த்து|வேற\s*ஒன்னு|ரெண்டாவது",
+    re.IGNORECASE,
+)
+
+
+def _canonical_specialty_group(dept: str) -> str:
+    """Group overlapping specialist department names into one clinical family."""
+    dl = (dept or "").strip().lower()
+    if "cardio" in dl or "heart" in dl:
+        return "Cardiology / Heart Care"
+    if "neuro" in dl or "spine" in dl:
+        return "Neurology & Neurosurgery"
+    return (dept or "").strip() or "General Consultation"
+
+
+def _dept_consultation_reason(dept: str) -> str:
+    """Build a clean consultation reason from a department name without duplicating 'consultation'."""
+    d = (dept or "").strip()
+    if not d:
+        return "general consultation"
+    if "consultation" in d.lower():
+        return d
+    return f"{d} consultation"
+
 _AFFIRM_RE = re.compile(
     r"^(?:ஆ|ஆஹ்|உம்|ம்|ஆமா|ஆமாம்|ஆமாங்க|ஆம்|சரி|சரிங்க|கரெக்ட்|கரெக்டு|correct[\-]?ஆ|ஓகே|ஓகேங்க|"
     r"எல்லாம்\s*சரி|எல்லாமே\s*சரி|கன்பார்ம்|கன்பார்ம்\s*பண்ணுங்க|yes|yeah|yep|ok|okay|correct|all\s*correct|confirm|sure|right|fine)[\s,!.?]*$",
@@ -683,15 +795,24 @@ _NON_NAME_WORDS = frozenset({
     "ஆமா", "ஆமாம்", "ஆமாங்க", "ஆமாஹ்", "ஆமாஹ", "ஆம", "ஆ", "ஆ்", "ஆனா", "உம்", "ம்", "இல்ல", "இல்லை", "இல்லங்க",
     "தப்பு", "தப்பா", "தவறு", "மாத்து", "மாத்த", "மாத்தும்", "மாத்தணும்", "மாற்றணும்", "அதை", "கொஞ்சம்",
     "அப்பாயிண்ட்மென்ட்", "அப்பாயின்ட்மென்ட்", "அப்பாயிண்ட்மெண்ட்", "டாக்டர்", "வேணும்", "புக்", "பண்ணோஹ்", "பண்ணோ", "பண்ணணும்", "பண்ணனும்",
-    "ஒரு", "appointment", "doctor", "book", "actually", "actual", "அக்டுஅல்ா", "wrong", "change", "update",
-    "of", "the", "a", "an", "is", "my", "her", "his", "patient", "patient-ஓட", "name", "where", "for", "to", "i", "am",
-    "that", "that's", "it", "again", "all", "bro", "with", "device", "active", "super", "cool", "thanks", "fine",
+    "ஒரு", "appointment", "doctor", "book", "actually", "actual", "அக்டுஅல்ா", "ஆக்சுவலா", "ஆக்சுவலி", "அக்சுவலா",
+    "wrong", "change", "update", "basically", "like", "just", "well", "so", "um", "uh", "umm", "uhh", "hmm",
+    "of", "the", "a", "an", "is", "was", "are", "my", "her", "his", "patient", "patient-ஓட", "patient's", "patients",
+    "name", "name's", "named", "called", "where", "for", "to", "i", "am",
+    "that", "that's", "it", "it's", "again", "all", "bro", "boss", "with", "device", "active", "super", "cool", "thanks", "fine",
     "பேஷண்ட்", "பேஷண்ட்-ஓட", "படின்ட்", "படட்", "பேரு", "பேறு", "பேர்", "பேர", "பெயர்", "எம்பேறு", "எம்பேரு",
-    "வந்து", "யாருன்னா", "என்", "என்னுடைய", "என்னோடைய", "என்னோட", "அவங்களோட", "அவங்க", "அவர்", "அவரோட", "உங்க",
+    "வந்து", "வந்துட்டு", "வந்துட்ட", "வந்துது", "வந்த", "வந்திருக்கு",
+    "பாத்தீங்கன்னா", "பார்த்தீங்கன்னா", "அதாவது", "சொல்லப்போனா", "சொல்லணும்னா", "என்னன்னா", "யாருன்னா", "யாருன்னு",
+    "என்", "என்னுடைய", "என்னோடைய", "என்னோட", "அவங்களோட", "அவங்க", "அவர்", "அவரோட", "உங்க", "எங்க", "நம்ம", "நான்",
+    "இப்போ", "இப்ப", "அப்போ", "அப்ப", "அதான்", "அதனால", "அப்புறம்", "அது", "இது", "அந்த", "இந்த",
+    "ரொம்ப", "மட்டும்", "தான்", "தானே", "மாதிரி", "வேண்டும்", "வேண்டாம்", "வேணாம்", "சொன்னேன்", "சொல்றேன்", "சொல்ல",
+    "இருக்காங்க", "இருக்கேன்", "பேச", "பாருங்க",
+    "என்ன", "எந்த", "என்னன்னு", "என்னங்க", "யார்", "யாரு", "சொல்லுங்க", "பாக்கலாம்", "பார்க்கலாம்",
+    "health", "issue", "issues", "problem", "problems", "பிரச்சனை", "ஹெல்த்", "இஷ்யூ",
     "அம்மா", "அப்பா", "அண்ணன்", "தம்பி", "அக்கா", "தங்கை", "பையன்", "மகன்", "மகள்", "பொண்ணு",
     "அண்ணனுக்கு", "அம்மாவுக்கு", "அம்மாக்கு", "அப்பாவுக்கு", "அக்காவுக்கு", "தம்பிக்கு",
     "பேசல", "பேசுறேன்", "பேசறேன்", "வேண்டாம்னு", "புரியிலையே", "புரியல", "already", "சொல்லிட்டேன்",
-    "ஆஹ்", "ஆஹ", "ஆஹா", "ஹ", "சார்", "மேடம்",
+    "ஆஹ்", "ஆஹ", "ஆஹா", "ஹ", "ஹம்", "ஹ்ம்", "அஹ்", "ஏய்", "ஓ", "சார்", "மேடம்", "sir", "madam",
 })
 
 _CLEAN_SYMPTOM_MAP = [
@@ -699,28 +820,38 @@ _CLEAN_SYMPTOM_MAP = [
     (re.compile(r"தலைவலி|தலை\s*வ(?:லி|ளி|ழி)|தல\s*வ(?:லி|ளி|ழி)|தள\s*வ(?:லி|ளி|ழி)|தளவளி|தலவலி|செலவலி|\bheadache\b", re.IGNORECASE), "headache"),
     (re.compile(r"தொண்டை\s*வலி|த்ரோட்\s*பெயின்|\bthroat\s*pain\b|\bthroat\b", re.IGNORECASE), "throat pain"),
     (re.compile(r"குமட்ட|கொமட்ட|கொோமட்ட|\bnausea\b", re.IGNORECASE), "nausea"),
-    (re.compile(r"சளி|\bcold\b", re.IGNORECASE), "cold"),
+    (re.compile(r"சளி|மூக்கடைப்பு|\bcold\b", re.IGNORECASE), "cold"),
     (re.compile(r"இருமல்|இரும்பல்|இரும்பல|எரும்பல்|எரும்பல|\bcough\b", re.IGNORECASE), "cough"),
     (re.compile(r"rum[ao]t[a-z]*|rom[ao]t[a-z]*|rheumat[a-z]*|arthritis|romeட்டாய்ட|ருமட்டாய்ட|ரொமோட்டை|ரொமட்டாய்ட|ரோமட்டாய்ட", re.IGNORECASE), "rheumatoid problem"),
     (re.compile(r"எலும்பு\s*வ(?:லி|ளி|ழி)|\bbone\s*pain\b", re.IGNORECASE), "bone pain"),
     (re.compile(r"மூட்டு\s*வலி|\bknee\s*pain\b|\bjoint\s*pain\b", re.IGNORECASE), "joint pain"),
     (re.compile(r"கை\s*வலி|கைவலி|கைவளி|கை\s*வளி|\b(?:hand|arm)\s*pain\b", re.IGNORECASE), "hand pain"),
     (re.compile(r"கால்\s*வலி|கால்வலி|கால்வளி|கால்\s*வளி|\bleg\s*pain\b", re.IGNORECASE), "leg pain"),
-    (re.compile(r"வ(?:யி|ைி|ை)(?:று|த்து|ற|ரு)?\s*வலி|\bstomach\s*pain\b|\babdominal\s*pain\b", re.IGNORECASE), "stomach pain"),
-    (re.compile(r"முதுகு\s*வலி|\bback\s*pain\b", re.IGNORECASE), "back pain"),
+    (re.compile(r"\bstomach\s*upset\b|வயிறு\s*(?:சரி\s*இல்ல|கலக்கு|கோளாறு|அப்செட்)|வயித்து\s*(?:கோளாறு|பிரச்சனை)|\bindigestion\b|அஜீரணம்", re.IGNORECASE), "stomach upset"),
+    (re.compile(r"வ(?:யி|ைி|ை)(?:று|த்து|ற|ரு)?\s*வலி|\bstomach\s*(?:pain|ache|problem|issue)\b|\babdominal\s*pain\b", re.IGNORECASE), "stomach pain"),
+    (re.compile(r"பேதி|வயித்தால|\bloose\s*motion\b|\bdiarrh[oe]*a\b", re.IGNORECASE), "loose motion"),
+    (re.compile(r"முதுகு\s*வலி|\bback\s*(?:pain|ache)\b", re.IGNORECASE), "back pain"),
+    (re.compile(r"கழுத்து\s*வலி|\bneck\s*pain\b", re.IGNORECASE), "neck pain"),
+    (re.compile(r"தோள்பட்டை\s*வலி|\bshoulder\s*pain\b", re.IGNORECASE), "shoulder pain"),
+    (re.compile(r"இடுப்பு\s*வலி|\b(?:hip|waist|lower\s*back)\s*pain\b", re.IGNORECASE), "hip pain"),
     (re.compile(r"உடம்பு\s*வ(?:லி|ளி|ழி)|\bbody\s*pain\b", re.IGNORECASE), "body pain"),
     (re.compile(r"பல்(?:லு)?\s*(?:வ(?:லி|ளி|ழி)|வெடிக்கு)|\btooth\s*(?:pain|ache)\b|\btoothache\b|\bdental\b|\bdentist\b", re.IGNORECASE), "tooth pain"),
-    (re.compile(r"\bthyroid\b", re.IGNORECASE), "thyroid issue"),
-    (re.compile(r"\bmigraine\b", re.IGNORECASE), "migraine"),
-    (re.compile(r"\bsinus\b", re.IGNORECASE), "sinus issue"),
-    (re.compile(r"\b(?:gastric|acidity|gas\s*trouble)\b", re.IGNORECASE), "gastric issue"),
-    (re.compile(r"\b(?:asthma|wheezing)\b", re.IGNORECASE), "breathing issue"),
+    (re.compile(r"காது\s*(?:வலி|வழி|பிரச்சனை|அடைப்பு)|\bear\s*(?:pain|ache|issue|problem|infection)\b", re.IGNORECASE), "ear pain"),
+    (re.compile(r"மாதவிடாய்|\b(?:menstruation|periods?|pcos|pcod)\b", re.IGNORECASE), "menstruation issue"),
+    (re.compile(r"கர்ப்பம்|\bpregnan(?:t|cy)\b", re.IGNORECASE), "pregnancy checkup"),
+    (re.compile(r"\bthyroid\b|தைராய்டு", re.IGNORECASE), "thyroid issue"),
+    (re.compile(r"\bmigraine\b|ஒற்றைத்?\s*தலைவலி", re.IGNORECASE), "migraine"),
+    (re.compile(r"\bsinus\b|சைனஸ்", re.IGNORECASE), "sinus issue"),
+    (re.compile(r"\b(?:gastric|acidity|gas\s*trouble)\b|நெஞ்செரிச்சல்|வாய்வு", re.IGNORECASE), "gastric issue"),
+    (re.compile(r"\b(?:asthma|wheezing)\b|ஆஸ்துமா", re.IGNORECASE), "breathing issue"),
     (re.compile(r"\binfection\b", re.IGNORECASE), "infection"),
     (re.compile(r"(?:^|[\s,])கண்(?:ணு|ல|ணில்|வலி|\s*(?:வலி|வழி|எரிச்சல்|பிரச்சனை|செக்கப்|டாக்டர்))|\beye\s*(?:pain|issue|problem|infection|checkup|doctor)\b", re.IGNORECASE), "eye issue"),
     (re.compile(r"வாந்தி|\bvomit", re.IGNORECASE), "vomiting"),
-    (re.compile(r"தோல்|அலர்ஜி|\bskin\b|\ballergy\b|\brash\b", re.IGNORECASE), "skin allergy"),
-    (re.compile(r"சுகர்|\bsugar\b|\bdiabetes\b", re.IGNORECASE), "sugar checkup"),
-    (re.compile(r"பிபி|\bbp\b|\bblood\s*pressure\b", re.IGNORECASE), "BP checkup"),
+    (re.compile(r"தலைசுற்றல்|தலை\s*சுத்து|\bdizz(?:y|iness)\b|\bvertigo\b", re.IGNORECASE), "dizziness"),
+    (re.compile(r"சோர்வு|அசதி|\b(?:weakness|fatigue|tiredness)\b", re.IGNORECASE), "weakness"),
+    (re.compile(r"தோல்|அரிப்பு|அலர்ஜி|\bskin\b|\ballergy\b|\brash(?:es)?\b|\bitching\b", re.IGNORECASE), "skin allergy"),
+    (re.compile(r"சுகர்|சர்க்கரை|\bsugar\b|\bdiabetes\b", re.IGNORECASE), "sugar checkup"),
+    (re.compile(r"பிபி|ரத்த\s*அழுத்தம்|\bbp\b|\bblood\s*pressure\b", re.IGNORECASE), "BP checkup"),
     (re.compile(r"செக்கப்|\bcheck[\-\s]?up|regular\s*(?:health\s*)?(?:check[\-\s]?up|setup)", re.IGNORECASE), "general checkup"),
 ]
 
@@ -731,8 +862,9 @@ _FRUSTRATION_RE = re.compile(
 
 # Leading discourse fillers & pronouns to strip when cleaning free-form medical reason phrases
 _REASON_FILLER_LEAD_RE = re.compile(
-    r"^(?:(?:ஆஹ்|ஆஹ|ஆ|உம்|ம்|சரி|ஓகே|actual[\-]?ஆ|actually|வந்து|எனக்கு|எனக்கே|அவங்களுக்கு|அவங்களுக்கே|உங்களுக்கு|"
-    r"என்னோட\s+\S+|என்னுடைய\s+\S+|age\s*\d+|வயசு\s*\d+|பேரு\s*\S+|கொஞ்சம்|ரொம்ப|இப்போ|ஒரு|just|well|so|um+|uh+)\s*)+",
+    r"^(?:(?:ஆஹ்|ஆஹ|ஆ|ஹம்|ஹ்ம்|அஹ்|உம்|ம்|சரி|ஓகே|actual[\-]?ஆ|actually|ஆக்சுவலா|ஆக்சுவலி|வந்துட்டு|வந்துட்ட|வந்துது|வந்து|"
+    r"எனக்கு|எனக்கே|அவங்களுக்கு|அவங்களுக்கே|அவருக்கு|உங்களுக்கு|"
+    r"என்னோட\s+\S+|என்னுடைய\s+\S+|age\s*\d+|வயசு\s*\d+|பேரு\s*\S+|கொஞ்சம்|ரொம்ப|இப்போ|இப்ப|ஒரு|just|well|so|um+|uh+)\s*)+",
     re.IGNORECASE,
 )
 _REASON_INTENT_SPLIT_RE = re.compile(
@@ -824,12 +956,25 @@ def _normalize_person_name(name: str) -> Tuple[str, bool]:
 
 
 def _clean_extracted_name(raw: str) -> Optional[str]:
-    text = re.split(
-        r"(?:வயசு|வயது|வைசு|ஏஜ்|\bage\b|,|(?<![A-Za-z])\.(?![A-Za-z\u0B80-\u0BFF])|"
-        r"எனக்கு|அவங்களுக்கு|அவங்க|அவர்|என்னோட|என்னுடைய|என்\s+(?:அம்மா|அப்பா|அண்ணன்|தம்பி|அக்கா|தங்கை|மகன்|மகள்|மனைவி|கணவர்|friend)|"
-        r"போன்|phone|\d|ன்னு(?:\s|$)|"
-        r"சளி|காய்ச்சல்|இருமல்|இரும்பல்|தலைவலி|வலி|ஜுரம்|(?<![\u0B80-\u0BFF])பல்(?:லு|ல|\s*வலி|(?=\s|$|[.,?!]))|மூட்டு|எலும்பு|romeட்டாய்ட|ரொமோட்டை|\b(?:fever|cold|cough|pain|rheumat\w*|rumat\w*|romat\w*|checkup)\b)",
+    # Strip leading hesitation fillers / punctuation BEFORE splitting on trailing clause delimiters!
+    lead_stripped = re.sub(
+        r"^(?:[\s,.;:?!\"']+|"
+        r"(?:ஆஹ்|ஆஹ|அஹ்|ஹம்|ஹ்ம்|உம்|ம்|ஏய்|ஓ|வந்துட்டு|வந்துட்ட|வந்துது|வந்து|"
+        r"பாத்தீங்கன்னா|பார்த்தீங்கன்னா|அதாவது|சொல்லப்போனா|ஆக்சுவலா|ஆக்சுவலி|"
+        r"actually|basically|well|um+|uh+|hmm|ok|okay|சரி|சரிங்க)(?:[\s,.;:?!]+|$))+",
+        "",
         raw,
+        flags=re.IGNORECASE,
+    )
+    text = re.split(
+        r"(?:வயசு|வயது|வைசு|ஏஜ்|\bage\b|,|(?<![A-Za-z])\.(?!\s*[A-Za-z\u0B80-\u0BFF])|"
+        r"எனக்கு|அவங்களுக்கு|அவங்க|அவர்|என்னோட|என்னுடைய|என்\s+(?:அம்மா|அப்பா|அண்ணன்|தம்பி|அக்கா|தங்கை|மகன்|மகள்|மனைவி|கணவர்|friend)|"
+        r"போன்|phone|\d|ன்னு(?:\s|$)|-னு(?:\s|$)|"
+        r"\bso\b|அதனால|அப்புறம்|கொஞ்சம்|ரொம்ப|ஆஹ்|ஹம்|"
+        r"\b(?:health|issue|issues|problem|problems|doctor|consult|consultation)\b|பிரச்சனை|டாக்டர்|என்ன|எந்த|"
+        r"சளி|காய்ச்சல்|இருமல்|இரும்பல்|தலைவலி|வலி|ஜுரம்|(?<![\u0B80-\u0BFF])பல்(?:லு|ல|\s*வலி|(?=\s|$|[.,?!]))|மூட்டு|எலும்பு|romeட்டாய்ட|ரொமோட்டை|"
+        r"\b(?:fever|cold|cough|pain|stomach|upset|headache|rheumat\w*|rumat\w*|romat\w*|checkup|menstruation|periods?|pregnan\w*|thyroid|migraine|sinus|gastric|acidity|asthma|allergy|skin|dental|tooth|vomiting|nausea|dizziness)\b)",
+        lead_stripped,
         maxsplit=1,
         flags=re.IGNORECASE,
     )[0]
@@ -839,6 +984,7 @@ def _clean_extracted_name(raw: str) -> Optional[str]:
     words: List[str] = []
     for w in text.split():
         w_clean = re.sub(r"^[\u0BBE-\u0BCD\u0BD7]+", "", w).strip(" ,.;:?!\"'")
+        w_clean = re.sub(r"(?:-?(?:ன்னு|னு|தான்|ங்க))$", "", w_clean) if (w_clean.endswith(("-னு", "-ன்னு", "ன்னு")) and len(w_clean) > 4) else w_clean
         wl = w_clean.lower()
         if not wl or wl in _NON_NAME_WORDS or wl.endswith("-ஓட") or wl.endswith("'s"):
             continue
@@ -948,6 +1094,12 @@ _VERIFY_PROMPT_RE = re.compile(
 def _extract_name(text: str, prev_assistant: str, *, has_existing_name: bool = False) -> Optional[str]:
     if _CALLER_IDENTITY_RE.search(text):
         return None
+    # Never extract a patient name from a doctor-name inquiry like "எந்த doctor-அ பாக்கலாம் பேரு என்னன்னு சொல்லுங்க"
+    if _DOCTOR_DIRECTORY_RE.search(text) or (
+        re.search(r"doctor|டாக்டர்", text, re.IGNORECASE)
+        and re.search(r"பேரு\s*என்ன|பெயர்\s*என்ன|name\s*(?:what|என்ன)", text, re.IGNORECASE)
+    ):
+        return None
     for pat in _NAME_EXPLICIT_PATTERNS:
         for m in pat.finditer(text):
             raw_cand = m.group(1)
@@ -977,7 +1129,19 @@ def _clean_reason_phrase(text: str) -> Optional[str]:
     """Distill a free-form spoken symptom reply into a crisp 1-4 word topic (never raw filler transcripts)."""
     if _META_NON_SYMPTOM_RE.search(text) or _CALLER_IDENTITY_RE.search(text):
         return None
-    s = _REASON_INTENT_SPLIT_RE.split(text, maxsplit=1)[0]
+    # 1. If caller gave multi-slot sentence like "patient name வந்து X health issue வந்து Y", slice right after "health issue"!
+    m_hi = re.search(r"(?:health\s*issues?|ஹெல்த்\s*இஷ்யூ)\s*(?:வந்துட்டு\s*|வந்து\s*)?(.+)$", text, re.IGNORECASE)
+    if m_hi:
+        work = m_hi.group(1).strip()
+    else:
+        # 2. If sentence starts with patient name clause followed by எனக்கு/அவங்களுக்கு <symptom>, slice after the pronoun!
+        m_after_name = re.search(
+            r"(?:பேரு|பேறு|பேர்|பெயர்|\bname\b).*?(?:எனக்கு|எனக்கே|அவங்களுக்கு|அவங்களுக்கே|அவருக்கு)\s+(.+)$",
+            text,
+            re.IGNORECASE,
+        )
+        work = m_after_name.group(1).strip() if m_after_name else text
+    s = _REASON_INTENT_SPLIT_RE.split(work, maxsplit=1)[0]
     s = re.sub(r"[.?!,;]+", " ", s).strip()
     s = _REASON_FILLER_LEAD_RE.sub("", s).strip()
     s = _REASON_TRAIL_VERB_RE.sub("", s).strip()
@@ -993,6 +1157,14 @@ def _clean_reason_phrase(text: str) -> Optional[str]:
 
 def _extract_reason(text: str, prev_assistant: str, *, has_existing_reason: bool = False) -> Optional[str]:
     is_verify = bool(_VERIFY_PROMPT_RE.search(prev_assistant))
+    if re.search(r"எந்த\s*detail\s*மாத்தணும்|which\s*detail", prev_assistant, re.IGNORECASE):
+        return None
+    if re.fullmatch(
+        r"\s*(?:healthy\s*shoot|health\s*issues?|ஹெல்த்\s*இஷ்யூ|issues?|problems?|பிரச்சனை|doctor|டாக்டர்)\s*[.,!?]*\s*",
+        text,
+        re.IGNORECASE,
+    ):
+        return None
     # During verification confirmation (e.g. "எல்லாம் correct-ஆ இருக்கு" or "date தப்பா இருக்கு"),
     # NEVER overwrite an existing valid health issue!
     if is_verify and has_existing_reason:
@@ -1223,6 +1395,18 @@ def _extract_appointment_date(
     ref = reference_date or datetime.now().astimezone().date()
     normalized = convert_spoken_tamil_numbers_to_digits(text)
 
+    # Fold Parakeet STT split ordinals like "20 seventh" -> "27th", "30 first" -> "31st" BEFORE month+day regex!
+    _SPLIT_ORD_UNITS = {
+        "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+        "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9,
+    }
+    normalized = re.sub(
+        r"\b(20|30)\s+(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)\b",
+        lambda m: f"{int(m.group(1)) + _SPLIT_ORD_UNITS[m.group(2).lower()]}th",
+        normalized,
+        flags=re.IGNORECASE,
+    )
+
     # 1. Explicit ISO YYYY-MM-DD
     m_iso = re.search(r"(?<!\d)(20\d{2})[-/](0?[1-9]|1[0-2])[-/](0?[1-9]|[12]\d|3[01])(?!\d)", normalized)
     if m_iso:
@@ -1302,7 +1486,7 @@ def _extract_appointment_date(
             return (ref + timedelta(days=delta_days)).isoformat()
     if _RELATIVE_WEEKS_AFTER_RE.search(normalized):
         return (ref + timedelta(days=7)).isoformat()
-    if re.search(r"நாளை\s*மறுநாள்|நாளைக்கு\s*அடுத்த\s*நாள்|மறுநாள்|\bday\s+after\s+tomorrow\b", normalized, re.IGNORECASE):
+    if re.search(r"நாளை\s*மறுநாள்|நாளைக்கு\s*அடுத்த\s*நாள்|நாளானைக்கு|நாளான்னிக்கு|நாளன்னிக்கு|நாளானைக்கி|மறுநாள்|\bday\s+after\s+tomorrow\b", normalized, re.IGNORECASE):
         return (ref + timedelta(days=2)).isoformat()
     if re.search(r"நாளைக்கு|நாளைக்கி|நாளை|\btomorrow\b", normalized, re.IGNORECASE):
         return (ref + timedelta(days=1)).isoformat()
@@ -1514,11 +1698,15 @@ def build_hospital_memory_state(
         state.patient_name = prior_booking.get("patient_name") or None
         state.patient_age = prior_booking.get("patient_age") or None
         state.consultation_reason = prior_booking.get("health_issue") or None
+        state.doctor_name = prior_booking.get("doctor_name") or None
+        state.department = prior_booking.get("department") or None
         state.appointment_date = prior_booking.get("appointment_date") or None
         state.new_appointment_date = prior_booking.get("new_appointment_date") or None
         state.phone_number = prior_booking.get("phone_number") or None
         state.lookup_status = prior_booking.get("lookup_status") or None
         state.matched_appointment = prior_booking.get("matched_appointment") or None
+        state.duplicate_appointment = prior_booking.get("duplicate_appointment") or None
+        state.booking_mode = prior_booking.get("booking_mode") or None
         state.action_completed = bool(prior_booking.get("action_completed"))
         if any((state.patient_name, state.patient_age, state.consultation_reason, state.appointment_date, state.phone_number)):
             state.booking_for_known = True
@@ -1542,6 +1730,9 @@ def build_hospital_memory_state(
     else:
         all_msgs = list(prior_msgs) + [{"role": "user", "content": current_user_text}]
 
+    from app.config.state_config import get_persona_states_registry
+
+    states_reg = get_persona_states_registry()
     last_assistant = prior_last_assistant
     corrected_field_current: Optional[str] = None
     generic_correction_current = False
@@ -1551,6 +1742,8 @@ def build_hospital_memory_state(
     reschedule_date_updated_on_current = False
     invalid_date_current: Optional[Tuple[str, str]] = None
     valid_date_accepted_current: Optional[str] = None
+    doctor_action_current: Optional[str] = None
+    doctor_reply_data: Dict[str, str] = {}
     extracted_on_current: Dict[str, str] = {}
 
     for msg_idx, msg in enumerate(all_msgs):
@@ -1582,6 +1775,10 @@ def build_hospital_memory_state(
             state.patient_name = None
             state.patient_age = None
             state.consultation_reason = None
+            state.doctor_name = None
+            state.department = None
+            state.duplicate_appointment = None
+            state.booking_mode = None
             state.appointment_date = None
             state.new_appointment_date = None
             state.phone_number = None
@@ -1591,6 +1788,11 @@ def build_hospital_memory_state(
             state.already_confirmed = False
             state.action_completed = False
             state.user_confirmed = False
+
+        # When awaiting caller's choice on an existing same-day appointment (update vs additional),
+        # keep all verified slots intact and skip generic intent/correction interception.
+        if state.duplicate_appointment is not None and not state.already_confirmed and state.intent == "book":
+            continue
 
         # Resolve negation- & self-correction-aware intent (combining Gemma semantic decision when available)
         detected_intent = _detect_final_intent_in_utterance(content)
@@ -1775,13 +1977,32 @@ def build_hospital_memory_state(
             continue
             state.user_confirmed = False
 
-        # Handle explicit user corrections (e.g. "பேஷண்ட் பேறு தப்பு", "வயசு தப்பு", "date wrong", "phone number wrong")
-        if _CORRECTION_RE.search(content):
-            ref_name = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|\bname\b", content, re.IGNORECASE))
+        # Handle explicit user corrections (e.g. "பேஷண்ட் பேறு தப்பு", "வயசு தப்பு", "date wrong", "healthy shoot")
+        asked_which_detail_prev = bool(
+            re.search(r"எந்த\s*detail\s*மாத்தணும்|which\s*detail", last_assistant, re.IGNORECASE)
+        )
+        if _CORRECTION_RE.search(content) or (
+            asked_which_detail_prev
+            and re.search(
+                r"பேரு|பேறு|பேர்|பெயர்|\bname\b|வயசு|வயது|ஏஜ்|\bage\b|போன்|நம்பர்|\bphone\b|\bnumber\b|"
+                r"பிரச்சனை|healthy\s*shoot|health\s*issues?|\bissue\b|\bproblem\b|\breason\b|"
+                r"தேதி|நாள்|\bdate\b|doctor|டாக்டர்",
+                content,
+                re.IGNORECASE,
+            )
+        ):
+            ref_name = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|\bname\b", content, re.IGNORECASE)) and not _DOCTOR_DIRECTORY_RE.search(content)
             ref_age = bool(re.search(r"வயசு|வயது|வைசு|ஏஜ்|\bage\b", content, re.IGNORECASE))
             ref_phone = bool(re.search(r"போன்|ஃபோன்|நம்பர்|\bphone\b|\bnumber\b", content, re.IGNORECASE))
-            ref_reason = bool(re.search(r"பிரச்சனை|வலி|காய்ச்சல்|\breason\b|\bissue\b|\bproblem\b", content, re.IGNORECASE))
+            ref_reason = bool(
+                re.search(
+                    r"பிரச்சனை|வலி|காய்ச்சல்|healthy\s*shoot|health\s*issues?|\breason\b|\bissue\b|\bproblem\b",
+                    content,
+                    re.IGNORECASE,
+                )
+            )
             ref_date = bool(re.search(r"தேதி|நாள்|\bdate\b", content, re.IGNORECASE))
+            ref_doctor = bool(re.search(r"doctor|டாக்டர்", content, re.IGNORECASE))
             cleared_any_field = False
             if ref_name:
                 state.patient_name = None
@@ -1808,6 +2029,12 @@ def build_hospital_memory_state(
                 cleared_any_field = True
                 if is_current and not corrected_field_current:
                     corrected_field_current = "Appointment Date (தேதி)"
+            if ref_doctor and not ref_reason:
+                state.doctor_name = None
+                state.department = None
+                cleared_any_field = True
+                if is_current and not corrected_field_current:
+                    corrected_field_current = "Doctor (எந்த டாக்டர்)"
 
             if cleared_any_field:
                 state.already_verified = False
@@ -1931,6 +2158,12 @@ def build_hospital_memory_state(
         ):
             reason = _clean_reason_phrase(llm_health_issue_raw) or llm_health_issue_raw[:45]
         if reason:
+            # Never copy the patient's own name into consultation_reason when caller only gave their name!
+            norm_r = re.sub(r"[\s.]+", "", reason).lower()
+            norm_n = re.sub(r"[\s.]+", "", state.patient_name or "").lower()
+            if norm_n and (norm_r == norm_n or norm_n in norm_r and len(norm_r) <= len(norm_n) + 3):
+                reason = None
+        if reason:
             state.consultation_reason = reason
             state.booking_for_known = True
             if is_current:
@@ -1955,6 +2188,157 @@ def build_hospital_memory_state(
                 if corrected_field_current and "Date" in corrected_field_current:
                     corrected_field_current = None
 
+        # Match specific doctors / specialist departments (single & multi-doctor consultations)
+        matched_docs, matched_depts, matched_by_name = states_reg.match_doctors(content, persona="RECEPTIONIST")
+        has_doctor_word = bool(re.search(r"doctor|டாக்டர்|\bdr\.?|specialist|department|consult", content, re.IGNORECASE))
+        # Guard: if caller just gave their OWN patient name (e.g. "என் பேரு S. கார்த்திகேயன்" or "அருண் குமார்" when asked name)
+        # without saying "doctor"/"Dr."/"டாக்டர்", NEVER confuse their own name with a doctor who shares that first name!
+        asked_name_in_loop = bool(re.search(r"பேரு|பேறு|பேர்|பெயர்|டீடெயில்ஸ்|\bname\b|\bdetails\b", last_assistant, re.IGNORECASE))
+        is_patient_self_name_turn = bool(
+            not has_doctor_word
+            and (
+                bool(name)
+                or re.search(r"(?:என்|என்னோட|என்னுடைய|அவங்க|அவங்களோட|patient)\s*(?:பேரு|பேறு|பேர்|பெயர்|name)|எம்பேரு", content, re.IGNORECASE)
+                or asked_name_in_loop
+            )
+        )
+        if matched_by_name and is_patient_self_name_turn:
+            matched_docs, matched_depts, matched_by_name = [], [], False
+        is_explicit_specialty = bool(_DOCTOR_SPECIALTY_EXPLICIT_RE.search(content))
+        is_private_decline = bool(_PRIVATE_SYMPTOM_DECLINE_RE.search(content))
+        is_doc_directory = bool(_DOCTOR_DIRECTORY_RE.search(content))
+        is_doc_question = bool(_DOCTOR_QUESTION_RE.search(content))
+        asked_multi_doc_prev = bool(
+            re.search(r"எல்லா\s*doctor-க்கும்\s*சேர்த்து|முதல்ல\s*எந்த\s*doctor-க்கு", last_assistant, re.IGNORECASE)
+        )
+        asked_inquiry_doc_prev = bool(
+            re.search(r"இவங்களுக்கு\s*appointment\s*book\s*பண்ணிடலாமா", last_assistant, re.IGNORECASE)
+        )
+
+        grouped_docs: List[Tuple[str, List[Any]]] = []
+        group_map: Dict[str, List[Any]] = {}
+        for d in matched_docs:
+            grp = _canonical_specialty_group(d.department)
+            if grp not in group_map:
+                group_map[grp] = []
+                grouped_docs.append((grp, group_map[grp]))
+            group_map[grp].append(d)
+
+        is_multi_doctor_req = bool(
+            (matched_by_name and len(matched_docs) >= 2)
+            or (len(grouped_docs) >= 2 and (matched_by_name or is_explicit_specialty or has_doctor_word))
+        )
+        is_single_doctor_req = bool(
+            not is_multi_doctor_req
+            and matched_docs
+            and (matched_by_name or is_explicit_specialty or is_private_decline or (is_doc_directory and bool(matched_docs)))
+        )
+
+        if asked_multi_doc_prev and not is_multi_doctor_req and not matched_by_name and (
+            _MULTI_DOCTOR_ALL_RE.search(content)
+            or _AFFIRM_RE.match(content)
+            or re.search(r"book\s*பண்|புக்\s*பண்|சேர்த்து", content, re.IGNORECASE)
+        ):
+            state.booking_for_known = True
+            state.already_verified = False
+            if state.department and not state.consultation_reason:
+                state.consultation_reason = _dept_consultation_reason(state.department)
+            if is_current:
+                doctor_action_current = "multi_confirmed"
+                if state.doctor_name:
+                    extracted_on_current["doctor_name"] = state.doctor_name
+        elif asked_inquiry_doc_prev and not is_multi_doctor_req and not matched_by_name and (
+            _AFFIRM_RE.match(content)
+            or re.search(r"book\s*பண்|புக்\s*பண்|ஆமா|சரி", content, re.IGNORECASE)
+        ):
+            state.booking_for_known = True
+            state.already_verified = False
+            if state.department and not state.consultation_reason:
+                state.consultation_reason = _dept_consultation_reason(state.department)
+            if is_current:
+                doctor_action_current = "inquiry_confirmed"
+                if state.doctor_name:
+                    extracted_on_current["doctor_name"] = state.doctor_name
+        elif is_multi_doctor_req:
+            if matched_by_name:
+                selected_names = [d.name for d in matched_docs]
+            else:
+                selected_names = [docs[0].name for _, docs in grouped_docs]
+            dept_labels = [grp for grp, _ in grouped_docs]
+            state.doctor_name = ", ".join(dict.fromkeys(selected_names))
+            state.department = ", ".join(dict.fromkeys(dept_labels))
+            state.booking_for_known = True
+            state.already_verified = False
+            if (
+                not state.consultation_reason
+                or is_private_decline
+                or (is_current and corrected_field_current and ("Issue" in corrected_field_current or "Doctor" in corrected_field_current))
+            ):
+                state.consultation_reason = _dept_consultation_reason(state.department)
+            if is_current:
+                extracted_on_current["doctor_name"] = state.doctor_name
+                extracted_on_current["department"] = state.department
+                if corrected_field_current and ("Doctor" in corrected_field_current or "Issue" in corrected_field_current):
+                    corrected_field_current = None
+                if len(grouped_docs) >= 2:
+                    summary_parts = [f"{grp}-க்கு {', '.join(d.name for d in docs)}" for grp, docs in grouped_docs]
+                    doctor_summary = ", ".join(summary_parts[:-1]) + f" மற்றும் {summary_parts[-1]}"
+                else:
+                    grp0, docs0 = grouped_docs[0]
+                    doctor_summary = f"{grp0}-க்கு {', '.join(d.name for d in docs0)}"
+                doctor_action_current = "multiple"
+                doctor_reply_data = {"doctor_summary": doctor_summary}
+        elif is_doc_directory and not matched_docs:
+            state.already_verified = False
+            if is_current:
+                doctor_action_current = "directory"
+        elif is_single_doctor_req:
+            grp0, docs0 = grouped_docs[0]
+            wants_direct_select = bool(
+                matched_by_name
+                or is_private_decline
+                or (
+                    len(docs0) == 1
+                    and not (
+                        is_doc_question
+                        and not re.search(r"பாக்கணும்|பார்க்கணும்|book|புக்|மாத்த|change", content, re.IGNORECASE)
+                    )
+                )
+            )
+            if wants_direct_select:
+                chosen = docs0[0]
+                state.doctor_name = chosen.name
+                state.department = chosen.department
+                state.booking_for_known = True
+                state.already_verified = False
+                if (
+                    not state.consultation_reason
+                    or is_private_decline
+                    or (is_current and corrected_field_current and ("Issue" in corrected_field_current or "Doctor" in corrected_field_current))
+                    or re.search(r"மாத்த|change", content, re.IGNORECASE)
+                ):
+                    state.consultation_reason = _dept_consultation_reason(chosen.department)
+                if is_current:
+                    extracted_on_current["doctor_name"] = chosen.name
+                    extracted_on_current["department"] = chosen.department
+                    if corrected_field_current and ("Doctor" in corrected_field_current or "Issue" in corrected_field_current):
+                        corrected_field_current = None
+                    doctor_action_current = "selected"
+                    doctor_reply_data = {"doctor": chosen.name, "department": chosen.department}
+            else:
+                state.department = grp0
+                state.doctor_name = ", ".join(d.name for d in docs0)
+                state.already_verified = False
+                if is_current:
+                    extracted_on_current["department"] = grp0
+                    if corrected_field_current and "Doctor" in corrected_field_current:
+                        corrected_field_current = None
+                    doctor_action_current = "inquiry"
+                    doctor_reply_data = {
+                        "department": grp0,
+                        "doctors": ", ".join(d.name for d in docs0),
+                    }
+
     state.extracted_fields = extracted_on_current
     cur = current_user_text.strip()
     state.is_emergency = bool(_EMERGENCY_RE.search(cur))
@@ -1965,6 +2349,7 @@ def build_hospital_memory_state(
     state.user_confirmed = bool(
         state.already_verified
         and not state.already_confirmed
+        and doctor_action_current is None
         and not _CORRECTION_RE.search(cur)
         and (
             _AFFIRM_RE.match(cur)
@@ -1985,7 +2370,8 @@ def build_hospital_memory_state(
     already_collecting = asked_name_prev or asked_age_prev or asked_reason_prev or asked_date_prev or asked_phone_prev
 
     got_any_new_slot = any(
-        k in extracted_on_current for k in ("patient_name", "patient_age", "health_issue", "appointment_date", "phone_number")
+        k in extracted_on_current
+        for k in ("patient_name", "patient_age", "health_issue", "appointment_date", "phone_number", "doctor_name", "department")
     )
     cur_digits = "".join(re.findall(r"\d", cur))
 
@@ -2019,19 +2405,19 @@ def build_hospital_memory_state(
     def _pick_verify_reply() -> str:
         v_tmpl = random.choice(templates.get("Verification") or _DEFAULT_STATE_TEMPLATES["Verification"])
         date_phrase = format_date_phrase_for_speech(state.appointment_date, reference_date=ref_date, suffix="date-ல")
-        spoken_issue = format_issue_for_speech(state.consultation_reason)
+        doc_part = f"{state.doctor_name} doctor-க்கு " if state.doctor_name else ""
         if state.is_third_party:
             subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
             summary = (
-                f"{subj}-க்கு, age {state.patient_age}, {spoken_issue} problem-க்காக "
-                f"{date_phrase} appointment, phone number {state.phone_number}"
+                f"{subj}-க்கு, age {state.patient_age}, "
+                f"{doc_part}{date_phrase} appointment, phone number {state.phone_number}"
             )
             if v_tmpl.startswith(("உங்க பேரு", "உங்க name")):
                 v_tmpl = "Details எல்லாம் correct-ஆ இருக்கா?"
         else:
             summary = (
-                f"உங்க name {state.patient_name}, age {state.patient_age}, {spoken_issue} problem-க்காக "
-                f"{date_phrase} doctor-அ பாக்கணும், phone number {state.phone_number}"
+                f"உங்க name {state.patient_name}, age {state.patient_age}, "
+                f"{doc_part}{date_phrase} appointment, phone number {state.phone_number}"
             )
         if v_tmpl.endswith("?"):
             return f"சரிங்க, {summary}. {v_tmpl}"
@@ -2152,6 +2538,7 @@ def build_hospital_memory_state(
             "10-digit Phone Number (போன் நம்பர்)": "phone number",
             "Health Issue (என்ன பிரச்சனை)": "health issue",
             "Appointment Date (தேதி)": "appointment date",
+            "Doctor (எந்த டாக்டர்)": "doctor",
         }.get(corrected_field_current, "detail")
         state.next_action = f"CORRECTION! Apologize and ask for the correct {corrected_field_current}."
         state.fallback_reply = f"Sorry-ங்க, தப்பா கேட்டுட்டேன். சரியான {field_ta} இன்னொரு தடவை சொல்றீங்களா?"
@@ -2170,6 +2557,70 @@ def build_hospital_memory_state(
         state.action_code = "GOODBYE"
         state.next_action = "Caller declined booking a new appointment. Reply with a warm casual Tanglish goodbye."
         state.fallback_reply = render_state_template(templates, "Goodbye")
+    elif doctor_action_current == "multiple":
+        state.hospital_introduced = True
+        state.state_name = "Multiple Doctors"
+        state.action_code = "MULTIPLE_DOCTORS"
+        state.next_action = (
+            "Caller wants to consult multiple doctors/specialties. List all matching doctors from our hospital roster "
+            "and ask whether to book for all of them or pick one first."
+        )
+        state.fallback_reply = render_state_template(
+            templates,
+            "Multiple Doctors",
+            doctor_summary=doctor_reply_data.get("doctor_summary", state.doctor_name or ""),
+        )
+    elif doctor_action_current == "directory":
+        state.hospital_introduced = True
+        state.state_name = "Doctor Directory"
+        state.action_code = "DOCTOR_DIRECTORY"
+        state.next_action = "Share the hospital's available specialist departments and ask which doctor or specialty they want to consult."
+        state.fallback_reply = render_state_template(templates, "Doctor Directory")
+    elif doctor_action_current == "inquiry":
+        state.hospital_introduced = True
+        state.state_name = "Doctor Inquiry"
+        state.action_code = "DOCTOR_INQUIRY"
+        state.next_action = (
+            f"Tell caller the available {doctor_reply_data.get('department', '')} doctors "
+            f"({doctor_reply_data.get('doctors', '')}) and ask if they want to book."
+        )
+        state.fallback_reply = render_state_template(
+            templates,
+            "Doctor Inquiry",
+            department=doctor_reply_data.get("department", state.department or ""),
+            doctors=doctor_reply_data.get("doctors", state.doctor_name or ""),
+        )
+    elif doctor_action_current == "selected":
+        state.hospital_introduced = True
+        ack_doc = render_state_template(
+            templates,
+            "Doctor Selected",
+            doctor=doctor_reply_data.get("doctor", state.doctor_name or ""),
+            department=doctor_reply_data.get("department", state.department or ""),
+        )
+        if not missing:
+            state.state_name = "Verification"
+            state.action_code = "VERIFY"
+            verify_tail = re.sub(
+                r"^(?:சரிங்க|ஓகேங்க|OK-ங்க)[,\s]+",
+                "",
+                _pick_verify_reply().strip(),
+                flags=re.IGNORECASE,
+            )
+            state.next_action = f"Confirm {state.doctor_name} selected, then VERIFY all details."
+            state.fallback_reply = f"{ack_doc} {verify_tail}".strip()
+        else:
+            next_key, next_label = missing[0]
+            state.state_name = "Doctor Selected"
+            state.action_code = "DOCTOR_SELECTED"
+            ask_tail = re.sub(
+                r"^(?:சரிங்க|ஓகேங்க|OK-ங்க)[,\s]+",
+                "",
+                _build_ask_fallback(next_key, state, templates=templates).strip(),
+                flags=re.IGNORECASE,
+            )
+            state.next_action = f"Confirm {state.doctor_name} ({state.department}) selected, then ask ONLY for {next_label}. {party_note}"
+            state.fallback_reply = _with_date_accepted(f"{ack_doc} {ask_tail}".strip())
     elif state.intent in ("cancel", "reschedule", "revoke") and not state.action_completed:
         is_affirm_action = bool(
             _AFFIRM_RE.match(cur)
@@ -2324,6 +2775,65 @@ def build_hospital_memory_state(
             f"can only be booked for today or up to {MAX_BOOKING_FUTURE_DAYS} days ahead, and ask for a valid date."
         )
         state.fallback_reply = reply_txt
+    elif state.duplicate_appointment is not None and not state.already_confirmed and state.intent == "book":
+        upd_matches = list(_DUPLICATE_UPDATE_RE.finditer(cur))
+        add_matches = list(_DUPLICATE_ADDITIONAL_RE.finditer(cur))
+        wants_update = False
+        wants_additional = False
+        if upd_matches and add_matches:
+            # Respect caller's final stated choice in self-corrections
+            if upd_matches[-1].start() > add_matches[-1].start():
+                wants_update = True
+            else:
+                wants_additional = True
+        elif upd_matches:
+            wants_update = True
+        elif add_matches:
+            wants_additional = True
+
+        if wants_update:
+            state.booking_mode = "update"
+            state.state_name = "Updating Appointment"
+            state.action_code = "EXECUTE_UPDATE_BOOKING"
+            state.booking_progress_reply = random.choice(
+                templates.get("Updating Appointment") or _DEFAULT_STATE_TEMPLATES["Updating Appointment"]
+            )
+            state.next_action = "State: Updating Appointment -> update existing same-day appointment in DB."
+            state.fallback_reply = render_state_template(templates, "Appointment Updated")
+        elif wants_additional:
+            state.booking_mode = "additional"
+            state.state_name = "Adding Additional Appointment"
+            state.action_code = "EXECUTE_ADDITIONAL_BOOKING"
+            state.booking_progress_reply = random.choice(
+                templates.get("Adding Additional Appointment") or _DEFAULT_STATE_TEMPLATES["Adding Additional Appointment"]
+            )
+            state.next_action = "State: Adding Additional Appointment -> insert additional appointment in DB."
+            state.fallback_reply = _pick_confirm_reply()
+        elif _DECLINE_RE.match(cur) or re.search(r"வேண்டாம்|வேணாம்|அப்படியே\s*இருக்கட்டும்|\bcancel\b|\bno\b", cur, re.IGNORECASE):
+            state.duplicate_appointment = None
+            state.booking_mode = None
+            state.state_name = "Duplicate Booking Aborted"
+            state.action_code = "DUPLICATE_BOOKING_ABORTED"
+            state.next_action = "Caller declined updating or adding another appointment; existing appointment remains active."
+            state.fallback_reply = render_state_template(templates, "Duplicate Booking Aborted")
+        else:
+            dup_name = str(state.duplicate_appointment.get("patient_name") or "").strip()
+            who_lbl = f"patient {dup_name}-க்கு" if dup_name else "ஒரு"
+            spoken_dt = format_date_phrase_for_speech(
+                str(state.duplicate_appointment.get("appointment_date") or state.appointment_date or ""),
+                reference_date=ref_date,
+                suffix="date-ல",
+            )
+            state.state_name = "Duplicate Appointment Found"
+            state.action_code = "RESOLVE_DUPLICATE_BOOKING"
+            state.next_action = "Re-ask clearly whether to update the existing appointment or add an additional appointment."
+            state.fallback_reply = render_state_template(
+                templates,
+                "Duplicate Appointment Found",
+                phone=state.phone_number or "",
+                date=spoken_dt,
+                who=who_lbl,
+            )
     elif state.user_confirmed and not missing:
         state.state_name = "Booking Appointment"
         state.action_code = "CONFIRM"
@@ -2618,6 +3128,9 @@ def validate_reply_against_state(
     elif code == "CLARIFY_CONFIRMATION":
         if state.phone_number and state.phone_number in re.sub(r"[\s\-]", "", text):
             return state.fallback_reply, "reread_full_verify_on_clarify"
+    elif code in ("DOCTOR_DIRECTORY", "DOCTOR_INQUIRY", "MULTIPLE_DOCTORS", "DOCTOR_SELECTED"):
+        if not re.search(r"doctor|டாக்டர்|dr\.|specialist|department", text, re.IGNORECASE):
+            return state.fallback_reply, "missing_doctor_info"
     elif code == "ALREADY_CONFIRMED":
         if _ASKING_NAME_RE.search(text) or _ASKING_AGE_RE.search(text) or _ASKING_PHONE_RE.search(text):
             return state.fallback_reply, "reasked_slot_after_confirm"

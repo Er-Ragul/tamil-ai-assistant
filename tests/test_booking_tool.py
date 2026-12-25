@@ -346,6 +346,7 @@ def test_n8n_ai_middleware_json_uses_builtin_nodes_and_all_four_routes() -> None
     node_names = {n["name"] for n in nodes}
     allowed_types = {
         "n8n-nodes-base.webhook",
+        "n8n-nodes-base.code",
         "n8n-nodes-base.set",
         "n8n-nodes-base.mongoDb",
         "n8n-nodes-base.if",
@@ -372,8 +373,8 @@ def test_n8n_ai_middleware_json_uses_builtin_nodes_and_all_four_routes() -> None
     mongo_nodes = [n for n in nodes if n["type"] == "n8n-nodes-base.mongoDb"]
     ops = [n["parameters"]["operation"] for n in mongo_nodes]
     assert ops.count("insert") == 1
-    assert ops.count("find") == 5
-    assert ops.count("findOneAndUpdate") == 3
+    assert ops.count("find") == 6
+    assert ops.count("findOneAndUpdate") == 4
     for mn in mongo_nodes:
         assert mn["parameters"]["collection"] == "appointments"
         if mn["parameters"]["operation"] == "find":

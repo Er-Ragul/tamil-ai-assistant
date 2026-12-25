@@ -200,6 +200,40 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "active": "ஆக்டிவ்",
     "update": "அப்டேட்",
     "updated": "அப்டேட்டட்",
+    "updating": "அப்டேட்டிங்",
+    "add": "ஆட்",
+    "added": "ஆடட்",
+    "adding": "ஆடிங்",
+    "additional": "அடிஷனல்",
+    "additionally": "அடிஷனலி",
+    "existing": "எக்ஸிஸ்டிங்",
+    "exist": "எக்ஸிஸ்ட்",
+    "exists": "எக்ஸிஸ்ட்ஸ்",
+    "extra": "எக்ஸ்ட்ரா",
+    "separate": "செப்பரேட்",
+    "another": "அனதர்",
+    "duplicate": "டூப்ளிகேட்",
+    "replace": "ரீப்ளேஸ்",
+    "modify": "மாடிஃபை",
+    "modified": "மாடிஃபைட்",
+    "infection": "இன்ஃபெக்ஷன்",
+    "fracture": "ஃப்ராக்சர்",
+    "failed": "ஃபெயில்ட்",
+    "definitely": "டெஃபனிட்லி",
+    "practice": "பிராக்டிஸ்",
+    "practicing": "பிராக்டிசிங்",
+    "sentence": "சென்டென்ஸ்",
+    "sentences": "சென்டென்சஸ்",
+    "super": "சூப்பர்",
+    "topic": "டாபிக்",
+    "word": "வேர்ட்",
+    "words": "வேர்ட்ஸ்",
+    "state": "ஸ்டேட்",
+    "query": "குவெரி",
+    "template": "டெம்ப்ளேட்",
+    "templates": "டெம்ப்ளேட்ஸ்",
+    "keep": "கீப்",
+    "upset": "அப்செட்",
     "contact": "காண்டாக்ட்",
     "specific": "ஸ்பெசிஃபிக்",
     "maximum": "மேக்ஸிமம்",
@@ -278,7 +312,7 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "life": "லைஃப்",
     "profile": "ப்ரொஃபைல்",
     "different": "டிஃபரன்ட்",
-    # Medical symptoms & specialties
+    # Medical symptoms & specialties (Ninada-calibrated phonetics with single Aytham where helpful)
     "cold": "கோல்ட்",
     "headache": "ஹெடேக்",
     "stomach": "ஸ்டமக்",
@@ -289,13 +323,68 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "dental": "டென்டல்",
     "rheumatoid": "ருமட்டாய்ட்",
     "arthritis": "ஆர்த்ரைடிஸ்",
-    "orthopedic": "ஆர்த்தோபீடிக்",
-    "ortho": "ஆர்த்தோ",
+    "general": "ஜெனரல்",
+    "internal": "இன்டர்னல்",
+    "department": "டிபார்ட்மென்ட்",
+    "departments": "டிபார்ட்மென்ட்ஸ்",
+    "specialist": "ஸ்பெஷலிஸ்ட்",
+    "specialists": "ஸ்பெஷலிஸ்ட்ஸ்",
+    "heart": "ஹார்ட்",
+    "cardiac": "கார்டியாக்",
     "cardiology": "கார்டியாலஜி",
-    "neurology": "நியூராலஜி",
-    "dermatology": "டெர்மட்டாலஜி",
+    "cardiologist": "கார்டியாலஜிஸ்ட்",
+    "gynaecology": "கைனகாலஜி",
     "gynecology": "கைனகாலஜி",
+    "gynaecologist": "கைனகாலஜிஸ்ட்",
+    "gynecologist": "கைனகாலஜிஸ்ட்",
+    "obstetrics": "ஆப்ஸ்டெட்ரிக்ஸ்",
+    "orthopedics": "ஆர்த்தோபீடிக்ஸ்",
+    "orthopaedics": "ஆர்த்தோபீடிக்ஸ்",
+    "orthopedic": "ஆர்த்தோபீடிக்",
+    "orthopaedic": "ஆர்த்தோபீடிக்",
+    "ortho": "ஆர்த்தோ",
+    "urology": "யூராலஜி",
+    "urologist": "யூராலஜிஸ்ட்",
+    "oncology": "ஆன்காலஜி",
+    "oncologist": "ஆன்காலஜிஸ்ட்",
+    "psychiatry": "சைக்கியாட்ரி",
+    "psychiatrist": "சைக்கியாட்ரிஸ்ட்",
+    "pulmonology": "பல்மனாலஜி",
+    "pulmonologist": "பல்மனாலஜிஸ்ட்",
+    "nephrology": "நெஃப்ராலஜி",
+    "nephrologist": "நெஃப்ராலஜிஸ்ட்",
+    "otorhinolaryngology": "ஓட்டோரைனோலாரிங்காலஜி",
+    "neurology": "நியூராலஜி",
+    "neurologist": "நியூராலஜிஸ்ட்",
+    "neurosurgery": "நியூரோசர்ஜரி",
+    "neurosurgeon": "நியூரோசர்ஜன்",
+    "neuro": "நியூரோ",
+    "spine": "ஸ்பைன்",
+    "spinal": "ஸ்பைனல்",
+    "surgeon": "சர்ஜன்",
+    "physician": "ஃபிசிஷியன்",
+    "dermatology": "டெர்மட்டாலஜி",
+    "dermatologist": "டெர்மட்டாலஜிஸ்ட்",
     "pediatrics": "பீடியாட்ரிக்ஸ்",
+    "paediatrics": "பீடியாட்ரிக்ஸ்",
+    "pediatrician": "பீடியாட்ரீஷியன்",
+    "paediatrician": "பீடியாட்ரீஷியன்",
+    "gastroenterology": "கேஸ்ட்ரோஎன்டராலஜி",
+    "gastroenterologist": "கேஸ்ட்ரோஎன்டராலஜிஸ்ட்",
+    "endocrinology": "என்டோக்ரைனாலஜி",
+    "endocrinologist": "என்டோக்ரைனாலஜிஸ்ட்",
+    "ophthalmology": "ஆஃப்தால்மாலஜி",
+    "ophthalmologist": "ஆஃப்தால்மாலஜிஸ்ட்",
+    "rheumatology": "ருமட்டாலஜி",
+    "rheumatologist": "ருமட்டாலஜிஸ்ட்",
+    "radiology": "ரேடியாலஜி",
+    "radiologist": "ரேடியாலஜிஸ்ட்",
+    "pathology": "பத்தாலஜி",
+    "anesthesiology": "அனஸ்தீசியாலஜி",
+    "anaesthesiology": "அனஸ்தீசியாலஜி",
+    "diabetology": "டயாபட்டாலஜி",
+    "hematology": "ஹீமட்டாலஜி",
+    "haematology": "ஹீமட்டாலஜி",
     "diabetes": "டயாபடிஸ்",
     "thyroid": "தைராய்டு",
     "allergy": "அலர்ஜி",
@@ -388,8 +477,8 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "morning": "மார்னிங்",
     "evening": "ஈவினிங்",
     "night": "நைட்",
-    "hour": "ஹவர்",
-    "hours": "ஹவர்ஸ்",
+    "hour": "அவர்",
+    "hours": "அவர்ஸ்",
     "minute": "மினிட்",
     "minutes": "மினிட்ஸ்",
     "second": "செகண்ட்",
@@ -410,14 +499,27 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
 # Tamil-script Tanglish loanwords with denser consonant clusters that benefit from slightly gentler VITS pacing
 _TANGLISH_LOANWORD_RE = re.compile(
     r"அப்பாயிண்ட்மென்ட்|அப்பாயின்ட்மெண்ட்|ரீஷெட்யூல்|கேன்சலேஷன்|கேன்சல்|ரெஜிஸ்டர்ட்|ஸ்பெஷாலிட்டி|"
-    r"ஹாஸ்பிடல்|கன்ஃபார்ம்|கன்பார்ம்|அவைலபிள|டீடெயில்ஸ்|எமர்ஜென்சி|கன்சல்ட்|"
-    r"ரீஸ்டோர்|ரிவோக்|பேஷன்ட்|புக்கிங்|ஆம்புலன்|சஜஸ்ட்|அப்டேட்|ரெக்வெஸ்ட்|ரெஸ்பான்ஸ்|"
+    r"ஹாஸ்பிடல்|கன்ஃபார்ம்|கன்பார்ம்|அவைலபிள|டீடெயில்ஸ்|எமர்ஜென்சி|கன்சல்டேஷன்|கன்சல்ட்|"
+    r"ரீஸ்டோர்|ரிவோக்|பேஷன்ட்|புக்கிங்|ஆம்புலன்|சஜஸ்ட்|அப்டேட்|அடிஷனல்|எக்ஸிஸ்டிங்|ரெக்வெஸ்ட்|ரெஸ்பான்ஸ்|"
     r"பிராசஸ்|கனெக்ட்|வெயிட்|கரெக்ட்|கிளியர|ஆக்டிவ்|காண்டாக்ட்|இஷ்யூ|ப்ராப்ளம்|"
-    r"டாக்டர்|டேட்|போன்|ஃபோன்|நம்பர்|ஹெல்ப்|சர்வர்|வாய்ஸ்|லைன்ல|தாங்க்ஸ்|சாரி"
+    r"டாக்டர்|டேட்|போன்|ஃபோன்|நம்பர்|ஹெல்ப்|சர்வர்|வாய்ஸ்|லைன்ல|தாங்க்ஸ்|சாரி|"
+    r"டிபார்ட்மென்ட்|ஸ்பெஷலிஸ்ட்|கார்டியாலஜி|கைனகாலஜி|ஆப்ஸ்டெட்ரிக்ஸ்|ஆர்த்தோபீடிக்|"
+    r"நியூராலஜி|நியூரோசர்ஜரி|டெர்மட்டாலஜி|பல்மனாலஜி|யூராலஜி|நெஃப்ராலஜி|ஆன்காலஜி|"
+    r"சைக்கியாட்ரி|ஓட்டோரைனோலாரிங்காலஜி|மெடிசின்|சர்ஜரி"
 )
 _LONG_TANGLISH_RE = re.compile(
     r"அப்பாயிண்ட்மென்ட்|அப்பாயின்ட்மெண்ட்|ரீஷெட்யூல்|கேன்சலேஷன்|ரெஜிஸ்டர்ட்|ஸ்பெஷாலிட்டி|"
-    r"ஹாஸ்பிடல்|எமர்ஜென்சி|அவைலபிள|டீடெயில்ஸ்|காண்டாக்ட்|ரெஸ்பான்ஸ்"
+    r"ஹாஸ்பிடல்|எமர்ஜென்சி|அவைலபிள|டீடெயில்ஸ்|காண்டாக்ட்|ரெஸ்பான்ஸ்|அடிஷனல்|எக்ஸிஸ்டிங்|"
+    r"டிபார்ட்மென்ட்|ஸ்பெஷலிஸ்ட்|கன்சல்டேஷன்|கார்டியாலஜி|கைனகாலஜி|ஆப்ஸ்டெட்ரிக்ஸ்|"
+    r"ஆர்த்தோபீடிக்|நியூராலஜி|நியூரோசர்ஜரி|டெர்மட்டாலஜி|பல்மனாலஜி|யூராலஜி|"
+    r"நெஃப்ராலஜி|ஆன்காலஜி|சைக்கியாட்ரி|ஓட்டோரைனோலாரிங்காலஜி"
+)
+_NUMERIC_WORD_RE = re.compile(
+    r"ஜீரோ|ஒன்|டூ|த்ரீ|ஃபோர்|ஃபைவ்|சிக்ஸ்|செவன்|எய்ட்|நைன்|டென்|இலெவன்|ட்வெல்வ்|"
+    r"தேர்ட்டீன்|ஃபோர்டீன்|ஃபிப்டீன்|சிக்ஸ்டீன்|செவன்டீன்|எய்ட்டீன்|நைன்டீன்|"
+    r"ட்வென்ட்டி|தர்ட்டி|ஃபார்ட்டி|ஃபிப்டி|சிக்ஸ்டி|செவன்ட்டி|எய்ட்டி|நைன்ட்டி|"
+    r"ஹண்ட்ரெட்|தவுசண்ட்|பாயிண்ட்|பர்சன்ட்|ரூபீஸ்|ஏ\s*எம்|பி\s*எம்|"
+    r"பூஜ்யம்|ஒன்று|இரண்டு|மூன்று|நான்கு|ஐந்து|ஆறு|ஏழு|எட்டு|ஒன்பது|பத்து"
 )
 
 _GROUPED_PHONE_RE = re.compile(r"(?<!\d)(\+91[\s\-]*)?(\d{3,5}(?:[\s\-]+\d{2,5}){1,3})(?!\d)")
@@ -507,13 +609,21 @@ def fuse_tamil_sandhi(stem_ta: str, suffix_ta: str) -> str:
 
 
 def _effective_clause_length_scale(clause_text: str, base_ls: float, lang: str = "ta") -> float:
-    """Apply a gentle pacing cushion on Tanglish-dense Tamil clauses for crisp consonant articulation."""
+    """Apply a gentle pacing cushion on Tanglish-dense and numeric Tamil clauses for crisp articulation."""
     if lang != "ta":
         return max(0.55, min(1.8, base_ls))
     hits = _TANGLISH_LOANWORD_RE.findall(clause_text)
-    if not hits:
+    num_hits = _NUMERIC_WORD_RE.findall(clause_text)
+    if not hits and not num_hits:
         return max(0.55, min(1.8, base_ls))
-    bonus = 0.06 if (len(hits) >= 2 or _LONG_TANGLISH_RE.search(clause_text)) else 0.03
+    tanglish_bonus = 0.0
+    if hits:
+        tanglish_bonus = 0.06 if (len(hits) >= 2 or _LONG_TANGLISH_RE.search(clause_text)) else 0.03
+    num_bonus = 0.0
+    if num_hits:
+        # Phone numbers (4+ numeric words) get extra steady pacing; ages/dates/times get a calm cushion too
+        num_bonus = 0.12 if len(num_hits) >= 4 else 0.08
+    bonus = max(tanglish_bonus, num_bonus)
     return max(0.55, min(1.8, base_ls + bonus))
 
 
@@ -725,11 +835,26 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
         }
         return " ".join(letter_map.get(ch, "") for ch in low if ch in letter_map)
 
-    # English-aware phonetic rewrite rules before syllable transliteration so unseen words sound natural
+    # English-aware phonetic rewrite rules before syllable transliteration so unseen medical & English words sound natural
     ph = low
-    # Common English suffixes
+    # Common medical & English suffixes
     suffix_ta = ""
     for suf, ta_suf in (
+        ("tional", "ஷனல்"),
+        ("sional", "ஷனல்"),
+        ("tial", "ஷல்"),
+        ("cial", "ஷல்"),
+        ("ologist", "ஆலஜிஸ்ட்"),
+        ("ology", "ஆலஜி"),
+        ("iatrist", "இயாட்ரிஸ்ட்"),
+        ("iatry", "இயாட்ரி"),
+        ("surgery", "சர்ஜரி"),
+        ("surgeon", "சர்ஜன்"),
+        ("therapy", "தெரபி"),
+        ("ectomy", "எக்டமி"),
+        ("scopy", "ஸ்கோப்பி"),
+        ("pathy", "பதி"),
+        ("itis", "ஐடிஸ்"),
         ("tion", "ஷன்"),
         ("sion", "ஷன்"),
         ("ment", "மென்ட்"),
@@ -738,6 +863,11 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
         ("ness", "னெஸ்"),
         ("less", "லெஸ்"),
         ("ful", "ஃபுல்"),
+        ("ious", "இயஸ்"),
+        ("eous", "இயஸ்"),
+        ("ous", "அஸ்"),
+        ("ence", "என்ஸ்"),
+        ("ance", "அன்ஸ்"),
         ("ing", "இங்"),
     ):
         if len(ph) > len(suf) + 2 and ph.endswith(suf):
@@ -750,7 +880,11 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
         ph = ph[:-1]
 
     # Normalize English spelling patterns to closer Tamil phonetic letters
+    if ph.startswith("ps") and len(ph) > 3:
+        ph = ph[1:]
     ph = ph.replace("ph", "f").replace("wh", "v").replace("qu", "kv").replace("x", "ks")
+    if len(ph) >= 3 and ph.endswith("y") and ph[-2] not in "aeiou":
+        ph = ph[:-1] + "i"
     ph = re.sub(r"([bcdfghjklmnpqrstvwxyz])\1+", r"\1", ph)  # collapse doubled English consonants
 
     stem_ta = _replace_latin_match(re.match(r".*", ph))  # type: ignore[arg-type]
@@ -1035,8 +1169,11 @@ class NinadaTTSService:
         s = re.sub(r"\bms\.?\s+", "மிஸ் ", s, flags=re.IGNORECASE)
         s = expand_initials_for_tamil_tts(s)
 
-        # 2. Expand symbols cleanly
+        # 2. Expand symbols cleanly (including '/' and parentheses around medical departments for calm breath pauses)
         s = s.replace("&", " அண்ட் ").replace("—", ", ").replace("–", ", ")
+        s = re.sub(r"\s*/\s*", ", ", s)
+        s = re.sub(r"\(\s*", ", ", s)
+        s = re.sub(r"\s*\)", ", ", s)
 
         # 3. Expand ALL numbers into Ninada-calibrated English speech (phones, ages, dates, times, decimals, %)
         #    while preserving hyphen-attached Tamil suffixes ('December 15-ல', '8 AM-ல', '10:30 AM-க்கு')
@@ -1062,12 +1199,21 @@ class NinadaTTSService:
         # 5. Transliterate remaining standalone English words cleanly using curated lexicon + phonetic fallback
         s = _EN_WORD_RE.sub(lambda m: _transliterate_en_token_for_ninada(m.group(1)), s)
 
-        # 6. Anti-slur spacing for specific Ninada consonant transitions ('டிஜிட் ஃபோன்' -> 'டிஜிட், ஃபோன்')
+        # 6. Anti-slur spacing for Ninada consonant & numeric transitions:
+        #    - 'டிஜிட் ஃபோன்' -> 'டிஜிட், ஃபோன்'
+        #    - 'நம்பர் <digits>' -> 'நம்பர், <digits>' so phone numbers start calmly after a brief breath
+        #    - '<hour> ஏ எம்' / '<hour> பி எம்' -> '<hour>, ஏ எம்' / '<hour>, பி எம்'
         s = re.sub(r"(டிஜிட்)\s+(ஃபோன்|போன்)", r"\1, \2", s)
+        s = re.sub(
+            r"(நம்பர்)\s+(ஜீரோ|ஒன்|டூ|த்ரீ|ஃபோர்|ஃபைவ்|சிக்ஸ்|செவன்|எய்ட்|நைன்|பிளஸ்|ஏழு|ஒன்பது|எட்டு|ஆறு)",
+            r"\1, \2",
+            s,
+        )
+        s = re.sub(r"(?<!,)\s+(ஏ\s+எம்|பி\s+எம்)(?=\s|ல|க்கு|,|$)", r", \1", s)
 
         # Clean stray whitespace/commas
         s = re.sub(r"\s*,\s*", ", ", s)
-        s = re.sub(r",{2,}", ",", s)
+        s = re.sub(r"(?:,\s*){2,}", ", ", s)
         s = re.sub(r"\s+", " ", s).strip()
         return s
 
@@ -1089,7 +1235,7 @@ class NinadaTTSService:
         s = re.sub(r"[.;:|—–()\[\]{}\"'“”‘’/\\\-]+", " ", s)
         s = "".join(ch for ch in s if ("\u0B80" <= ch <= "\u0BFF") or ch in (" ", ","))
         s = re.sub(r"\s*,\s*", ", ", s)
-        s = re.sub(r",{2,}", ",", s)
+        s = re.sub(r"(?:,\s*){2,}", ", ", s)
         s = re.sub(r"\s+", " ", s).strip(" ,")
         if not re.search(r"[\u0B80-\u0BFF]", s):
             return ""
@@ -1134,13 +1280,13 @@ class NinadaTTSService:
             i += 2
             if not seg:
                 continue
-            pause_s = 0.18 if delim else 0.0
+            pause_s = 0.32 if delim else 0.0
             if len(seg) <= max_clause_chars:
                 raw_segments.append((seg, pause_s))
             else:
                 sub_clauses = split_into_prosody_clauses(seg, max_chars=max_clause_chars)
                 for j, (sub, sub_pause) in enumerate(sub_clauses):
-                    p = pause_s if j == len(sub_clauses) - 1 else min(sub_pause, 0.12)
+                    p = pause_s if j == len(sub_clauses) - 1 else max(0.24, min(sub_pause, 0.28))
                     raw_segments.append((sub, p))
 
         normalized: List[Tuple[str, float, str]] = []
@@ -1181,11 +1327,11 @@ class NinadaTTSService:
         wav: np.ndarray,
         sample_rate: int,
         *,
-        max_pause_s: float = 0.24,
-        keep_pause_s: float = 0.16,
+        max_pause_s: float = 0.34,
+        keep_pause_s: float = 0.20,
         rms_thresh: float = 0.008,
     ) -> np.ndarray:
-        """Shorten overly long internal dead-air pauses (>240 ms) into calm ~160 ms human breaths."""
+        """Shorten overly long internal dead-air pauses (>340 ms) into calm ~200 ms human breaths."""
         win = max(1, int(sample_rate * 0.015))
         n_frames = wav.size // win
         if n_frames < 8:
@@ -1356,6 +1502,11 @@ class NinadaTTSService:
                 if idx < len(clauses) - 1 and pause_s > 0:
                     polished = np.concatenate(
                         [polished, np.zeros(int(self._sample_rate * pause_s), dtype=np.float32)]
+                    )
+                elif idx == len(clauses) - 1:
+                    # Gentle trailing breath pad so the final syllable never sounds cut off or rushed
+                    polished = np.concatenate(
+                        [polished, np.zeros(int(self._sample_rate * 0.12), dtype=np.float32)]
                     )
                 gen_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 

@@ -137,6 +137,10 @@ _DIRECT_STATES = frozenset(
         "Reschedule Aborted",
         "Booking Query",
         "Greeting",
+        "Doctor Directory",
+        "Doctor Inquiry",
+        "Multiple Doctors",
+        "Doctor Selected",
     }
 )
 
@@ -345,6 +349,10 @@ class NLPStateProcessor:
         self._lock = threading.RLock()
         self._index_mtime: float = -1.0
         self._indexes: Dict[str, _PersonaNgramIndex] = {}
+        try:
+            self._get_index(self.states_registry.get_persona_definition())
+        except Exception:
+            pass
 
     def _get_index(self, defn: PersonaStatesDefinition) -> _PersonaNgramIndex:
         with self._lock:
@@ -577,7 +585,7 @@ class NLPStateProcessor:
             compact_slots = {
                 k: v
                 for k, v in prior_booking.items()
-                if k in ("booking_for", "is_third_party", "patient_name", "patient_age", "health_issue", "appointment_date", "phone_number", "lookup_status")
+                if k in ("booking_for", "is_third_party", "patient_name", "patient_age", "health_issue", "doctor_name", "department", "appointment_date", "phone_number", "lookup_status")
                 and v not in (None, "", False)
             }
             if compact_slots:
@@ -646,7 +654,16 @@ class NLPStateProcessor:
                     has_active_slots = any(
                         pb.get(k) for k in ("patient_name", "patient_age", "health_issue", "appointment_date", "phone_number")
                     ) or str(pb.get("intent") or "book") in ("reschedule", "cancel", "revoke")
-                    if top.state in ("Emergency", "Audio Check", "Hospital Timings", "Medicine Query"):
+                    if top.state in (
+                        "Emergency",
+                        "Audio Check",
+                        "Hospital Timings",
+                        "Medicine Query",
+                        "Doctor Directory",
+                        "Doctor Inquiry",
+                        "Multiple Doctors",
+                        "Doctor Selected",
+                    ):
                         detected_state = top.state
                         if top_def and top_def.decision != "keep":
                             decision = top_def.decision

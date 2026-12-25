@@ -21,6 +21,7 @@ import httpx
 
 from app.config.persona_tools import PersonaToolsRegistry, get_persona_tools_registry
 from app.config.settings import Settings, get_settings, reload_env_settings
+from app.services.tool_auth import compute_body_sha256, generate_tool_jwt, inspect_jwt_expiry
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,14 @@ BOOK_APPOINTMENT_TOOL: Dict[str, Any] = {
                 "appointment_date": {
                     "type": "string",
                     "description": "Appointment booking date in YYYY-MM-DD format (e.g. '2026-12-12').",
+                },
+                "doctor_name": {
+                    "type": "string",
+                    "description": "Optional preferred doctor name(s) from hospital roster (e.g. 'Dr. Manjula S' or 'Dr. Bharath G, Dr. Manjula S').",
+                },
+                "department": {
+                    "type": "string",
+                    "description": "Optional consulting specialty/department (e.g. 'Cardiology', 'Obstetrics & Gynaecology').",
                 },
                 "booking_for": {
                     "type": "string",
@@ -298,6 +307,10 @@ def build_verified_booking_payload(
     phone_number: str,
     reason_for_consultation: str,
     appointment_date: str,
+    doctor_name: Optional[str] = None,
+    department: Optional[str] = None,
+    booking_mode: Optional[str] = None,
+    existing_appointment_id: Optional[str] = None,
     booking_for: str = "self",
     is_third_party: bool = False,
     phone_digit_style: str = "ta",
@@ -313,8 +326,12 @@ def build_verified_booking_payload(
     final_reason = (reason_for_consultation or str(args.get("reason_for_consultation") or "")).strip()
     final_date = (appointment_date or str(args.get("appointment_date") or "")).strip()
     final_for = (booking_for or str(args.get("booking_for") or "self")).strip()
+    final_doctor = (doctor_name or str(args.get("doctor_name") or "")).strip()
+    final_dept = (department or str(args.get("department") or "")).strip()
+    final_mode = (booking_mode or str(args.get("booking_mode") or "")).strip().lower()
+    final_existing_id = (existing_appointment_id or str(args.get("existing_appointment_id") or "")).strip()
 
-    return {
+    payload: Dict[str, Any] = {
         "session_id": session_id or "",
         "hospital": "Rahul Multi Speciality Hospital",
         "booking_for": final_for,
@@ -327,23 +344,37 @@ def build_verified_booking_payload(
         "phone_digit_style": phone_digit_style,
         "requested_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
+    if final_doctor:
+        payload["doctor_name"] = final_doctor
+    if final_dept:
+        payload["department"] = final_dept
+    if final_mode:
+        payload["booking_mode"] = final_mode
+    if final_existing_id:
+        payload["existing_appointment_id"] = final_existing_id
+    return payload
 
 
 def build_check_appointment_payload(
     *,
     phone_number: str,
+    appointment_date: Optional[str] = None,
     session_id: Optional[str] = None,
     llm_tool_args: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assemble the JSON body sent to n8n `/check-appointment`."""
     args = llm_tool_args or {}
     final_phone = re.sub(r"\D", "", str(phone_number or args.get("phone_number") or ""))
-    return {
+    final_date = (appointment_date or str(args.get("appointment_date") or "")).strip()
+    payload: Dict[str, Any] = {
         "session_id": session_id or "",
         "hospital": "Rahul Multi Speciality Hospital",
         "phone_number": final_phone,
         "requested_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
+    if final_date:
+        payload["appointment_date"] = final_date
+    return payload
 
 
 def build_reschedule_appointment_payload(
@@ -489,6 +520,37 @@ def _swap_n8n_webhook_mode(url: str) -> Optional[str]:
     return None
 
 
+def resolve_tool_auth_config(
+    settings: Optional[Settings] = None,
+) -> Tuple[str, str, int, str]:
+    """Return `(tool_api_token, tool_api_secret, ttl_seconds, legacy_auth_header)` from explicit Settings or live `.env`."""
+    default_settings = get_settings()
+    if settings is not None and settings is not default_settings:
+        return (
+            settings.tool_api_token.strip(),
+            settings.tool_api_secret.strip(),
+            int(settings.tool_api_token_ttl_seconds),
+            settings.booking_api_auth_header.strip(),
+        )
+    try:
+        fresh = reload_env_settings()
+        return (
+            fresh.tool_api_token.strip(),
+            fresh.tool_api_secret.strip(),
+            int(fresh.tool_api_token_ttl_seconds),
+            fresh.booking_api_auth_header.strip(),
+        )
+    except Exception:
+        pass
+    cfg = settings or default_settings
+    return (
+        cfg.tool_api_token.strip(),
+        cfg.tool_api_secret.strip(),
+        int(cfg.tool_api_token_ttl_seconds),
+        cfg.booking_api_auth_header.strip(),
+    )
+
+
 async def execute_booking_post(
     payload: Dict[str, Any],
     *,
@@ -496,15 +558,24 @@ async def execute_booking_post(
     api_url: Optional[str] = None,
     timeout_seconds: Optional[float] = None,
     auth_header: Optional[str] = None,
+    api_token: Optional[str] = None,
+    api_secret: Optional[str] = None,
     settings: Optional[Settings] = None,
     tool_call_source: str = "gemma_tool_call",
     tool_arguments: Optional[Dict[str, Any]] = None,
 ) -> BookingToolResult:
-    """Send an HTTP POST request with the JSON body to the configured n8n webhook."""
+    """Send an authenticated HTTP POST request with the JSON body to the configured n8n webhook."""
     cfg_url, cfg_timeout, cfg_auth = resolve_appointment_endpoint_config(action, settings=settings)
+    cfg_token, cfg_secret, cfg_ttl, cfg_legacy_auth = resolve_tool_auth_config(settings=settings)
     url = (api_url if api_url is not None else cfg_url).strip()
     timeout_s = float(timeout_seconds if timeout_seconds is not None else cfg_timeout)
-    auth = (auth_header if auth_header is not None else cfg_auth).strip()
+    if auth_header is not None and api_token is None and api_secret is None:
+        token = ""
+        secret = ""
+    else:
+        token = (api_token if api_token is not None else cfg_token).strip()
+        secret = (api_secret if api_secret is not None else cfg_secret).strip()
+    auth = (auth_header if auth_header is not None else (cfg_auth or cfg_legacy_auth)).strip()
 
     env_var_name = {
         "book": "BOOKING_API_URL",
@@ -539,19 +610,50 @@ async def execute_booking_post(
             tool_arguments=tool_arguments or {},
         )
 
+    # Canonical JSON bytes so optional HS256 body_sha256 binding matches exact bytes on the wire
+    raw_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    body_sha256 = compute_body_sha256(raw_body)
+
     headers: Dict[str, str] = {
         "Content-Type": "application/json",
         "Accept": "application/json",
         "User-Agent": "TamilVoiceAI-BookingAgent/1.0",
     }
-    if auth:
+    if token:
+        is_expired, exp_ts = inspect_jwt_expiry(token)
+        if is_expired:
+            logger.error("TOOL_API_TOKEN is expired (exp=%s); refusing to call n8n %s webhook.", exp_ts, action)
+            return BookingToolResult(
+                ok=False,
+                status="token_expired",
+                action=action,
+                api_url=url,
+                payload=payload,
+                error="TOOL_API_TOKEN has expired. Generate a fresh token with scripts/generate_tool_token.py.",
+                tool_call_source=tool_call_source,
+                tool_arguments=tool_arguments or {},
+            )
+        clean_tok = token[7:].strip() if token.lower().startswith("bearer ") else token
+        headers["Authorization"] = f"Bearer {clean_tok}"
+        headers["X-API-Token"] = clean_tok
+    elif secret:
+        # Auto-mint a fresh short-lived HS256 JWT bound to the exact SHA-256 hash of this JSON request body
+        minted = generate_tool_jwt(
+            secret,
+            ttl_seconds=cfg_ttl,
+            body_sha256=body_sha256,
+        )
+        headers["Authorization"] = f"Bearer {minted}"
+        headers["X-API-Token"] = minted
+        headers["X-Payload-SHA256"] = body_sha256
+    elif auth:
         headers["Authorization"] = auth
 
     t0 = time.perf_counter()
     try:
         timeout = httpx.Timeout(timeout_s, connect=min(5.0, timeout_s))
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(url, json=payload, headers=headers)
+            resp = await client.post(url, content=raw_body, headers=headers)
             # If n8n returns 404 "not registered" (e.g. workflow is Active on /webhook/ while .env has
             # /webhook-test/, or vice versa), transparently retry the alternate n8n webhook prefix once.
             if resp.status_code == 404 and "not registered" in (resp.text or "").lower():
@@ -563,7 +665,7 @@ async def execute_booking_post(
                         url,
                         alt_url,
                     )
-                    alt_resp = await client.post(alt_url, json=payload, headers=headers)
+                    alt_resp = await client.post(alt_url, content=raw_body, headers=headers)
                     if alt_resp.status_code != 404 or "not registered" not in (alt_resp.text or "").lower():
                         resp = alt_resp
                         url = alt_url
@@ -575,6 +677,30 @@ async def execute_booking_post(
             resp_data = resp.text[:500] if resp.text else None
 
         body_obj = _extract_n8n_body(resp_data)
+
+        if resp.status_code in (401, 403):
+            err_msg = str(body_obj.get("message") or f"Unauthorized tool call ({resp.status_code})")
+            logger.warning(
+                "n8n %s POST rejected with HTTP %d (%s) in %.1f ms -> %s",
+                action,
+                resp.status_code,
+                body_obj.get("error_code") or "UNAUTHORIZED",
+                elapsed_ms,
+                url,
+            )
+            return BookingToolResult(
+                ok=False,
+                status="unauthorized",
+                action=action,
+                api_url=url,
+                payload=payload,
+                http_status=resp.status_code,
+                response_data=resp_data,
+                error=err_msg,
+                duration_ms=elapsed_ms,
+                tool_call_source=tool_call_source,
+                tool_arguments=tool_arguments or {},
+            )
 
         if 200 <= resp.status_code < 300:
             # Handle explicit n8n "not_found" responses cleanly (HTTP 200 with found=false)

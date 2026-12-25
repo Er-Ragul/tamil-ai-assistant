@@ -21,7 +21,17 @@
           "intent": "keep",
           "decision": "keep",
           "priority": 40,
-          "keywords": ["வணக்கம்", "ஹலோ", "ஹாய்", "hello", "hi", "hey", "good morning", "good evening", "good afternoon"],
+          "keywords": [
+            "வணக்கம்",
+            "ஹலோ",
+            "ஹாய்",
+            "hello",
+            "hi",
+            "hey",
+            "good morning",
+            "good evening",
+            "good afternoon"
+          ],
           "llm_context": "Greet caller warmly as Ragul Multi Speciality Hospital and ask if they want to book an appointment.",
           "templates": [
             "வணக்கம்! Ragul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?",
@@ -33,7 +43,16 @@
           "intent": "keep",
           "decision": "audio_check",
           "priority": 95,
-          "keywords": ["கேக்குதா", "கேட்குதா", "கேக்குது", "வாய்ஸ் கேக்குதா", "நான் பேசுறது கேக்குதா", "audible", "can you hear me", "hello can you hear"],
+          "keywords": [
+            "கேக்குதா",
+            "கேட்குதா",
+            "கேக்குது",
+            "வாய்ஸ் கேக்குதா",
+            "நான் பேசுறது கேக்குதா",
+            "audible",
+            "can you hear me",
+            "hello can you hear"
+          ],
           "llm_context": "Confirm the caller's voice is clear and ask how you can help.",
           "templates": [
             "ஆமாங்க, clear-ஆ கேக்குது! சொல்லுங்க, எப்படி help பண்ணலாம்?"
@@ -44,7 +63,24 @@
           "intent": "keep",
           "decision": "emergency",
           "priority": 100,
-          "keywords": ["emergency", "எமர்ஜென்சி", "நெஞ்சு வலி", "chest pain", "மூச்சு திணறல்", "breathing", "மயக்கம்", "unconscious", "ரத்தம்", "bleeding", "accident", "ஆக்சிடென்ட்", "heart attack", "stroke", "ambulance", "108"],
+          "keywords": [
+            "emergency",
+            "எமர்ஜென்சி",
+            "நெஞ்சு வலி",
+            "chest pain",
+            "மூச்சு திணறல்",
+            "breathing",
+            "மயக்கம்",
+            "unconscious",
+            "ரத்தம்",
+            "bleeding",
+            "accident",
+            "ஆக்சிடென்ட்",
+            "heart attack",
+            "stroke",
+            "ambulance",
+            "108"
+          ],
           "llm_context": "Urgently direct the caller to the emergency ward or 108 ambulance immediately.",
           "templates": [
             "இது emergency மாதிரி இருக்குங்க, உடனே emergency ward-க்கு வாங்க, இல்லனா 108 ambulance-க்கு call பண்ணுங்க."
@@ -55,7 +91,20 @@
           "intent": "keep",
           "decision": "hospital_timings",
           "priority": 85,
-          "keywords": ["timing", "timings", "time", "டைமிங்", "நேரம்", "எத்தனை மணி", "எப்போ open", "open", "close", "working hours", "opd hours", "எவ்வளவு நேரம்"],
+          "keywords": [
+            "timing",
+            "timings",
+            "time",
+            "டைமிங்",
+            "நேரம்",
+            "எத்தனை மணி",
+            "எப்போ open",
+            "open",
+            "close",
+            "working hours",
+            "opd hours",
+            "எவ்வளவு நேரம்"
+          ],
           "llm_context": "Share hospital hours (8 AM to 9 PM daily, 24-hour emergency).",
           "templates": [
             "Daily morning 8 AM-ல இருந்து night 9 PM வரைக்கும் open-ஆ இருக்கும். Emergency 24 hours available-ஆ இருக்கும்."
@@ -66,7 +115,20 @@
           "intent": "keep",
           "decision": "medicine_query",
           "priority": 85,
-          "keywords": ["medicine", "tablet", "tablets", "syrup", "prescription", "dose", "dosage", "மாத்திரை", "மருந்து", "டேப்லெட்", "என்ன மாத்திரை", "என்ன மருந்து"],
+          "keywords": [
+            "medicine",
+            "tablet",
+            "tablets",
+            "syrup",
+            "prescription",
+            "dose",
+            "dosage",
+            "மாத்திரை",
+            "மருந்து",
+            "டேப்லெட்",
+            "என்ன மாத்திரை",
+            "என்ன மருந்து"
+          ],
           "llm_context": "Politely state you cannot recommend medicine and that a doctor must examine them in person.",
           "templates": [
             "Sorry-ங்க, நான் medicine suggest பண்ண முடியாது, doctor நேர்ல பாத்துட்டு தான் சொல்வாங்க."
@@ -77,8 +139,30 @@
           "intent": "book",
           "decision": "provide_info",
           "priority": 50,
-          "keywords": ["appointment", "book", "booking", "அப்பாயிண்ட்மென்ட்", "புக்", "புக்கிங்", "doctor", "டாக்டர்", "consult", "கன்சல்ட்", "பாக்கணும்", "பார்க்கணும்"],
-          "negative_keywords": ["cancel", "கேன்சல்", "ரத்து", "reschedule", "ரீஷெட்யூல்", "மாத்தணும்", "revoke", "restore"],
+          "keywords": [
+            "appointment",
+            "book",
+            "booking",
+            "அப்பாயிண்ட்மென்ட்",
+            "புக்",
+            "புக்கிங்",
+            "doctor",
+            "டாக்டர்",
+            "consult",
+            "கன்சல்ட்",
+            "பாக்கணும்",
+            "பார்க்கணும்"
+          ],
+          "negative_keywords": [
+            "cancel",
+            "கேன்சல்",
+            "ரத்து",
+            "reschedule",
+            "ரீஷெட்யூல்",
+            "மாத்தணும்",
+            "revoke",
+            "restore"
+          ],
           "llm_context": "Ask whether the appointment is for the caller themselves or for someone else.",
           "templates": [
             "இந்த appointment உங்களுக்கா, இல்ல வேற யாருக்கா?",
@@ -90,7 +174,11 @@
           "intent": "book",
           "decision": "provide_info",
           "priority": 35,
-          "keywords": ["details", "டீடெயில்ஸ்", "விவரம்"],
+          "keywords": [
+            "details",
+            "டீடெயில்ஸ்",
+            "விவரம்"
+          ],
           "llm_context": "Ask politely for the missing patient details (name, age, health issue, date, or phone number).",
           "templates": [
             "உங்க name மற்றும் phone number சொல்லுங்க.",
@@ -331,7 +419,22 @@
           "intent": "keep",
           "decision": "correction",
           "priority": 82,
-          "keywords": ["தப்பு", "தப்பா", "கிடையாது", "மாத்தணும்", "wrong", "incorrect", "change", "correct பண்ணணும்", "இல்ல என் பேரு", "அவங்களுக்கு இல்லை"],
+          "keywords": [
+            "தப்பு",
+            "தப்பா",
+            "கிடையாது",
+            "மாத்தணும்",
+            "wrong",
+            "incorrect",
+            "change",
+            "correct பண்ணணும்",
+            "இல்ல என் பேரு",
+            "அவங்களுக்கு இல்லை",
+            "healthy shoot",
+            "health issues",
+            "doctor மாத்த",
+            "வேற doctor"
+          ],
           "llm_context": "Apologize briefly for mishearing and ask for the corrected detail.",
           "templates": [
             "Sorry-ங்க, தப்பா கேட்டுட்டேன். சரியான {field} இன்னொரு தடவை சொல்றீங்களா?",
@@ -339,12 +442,12 @@
           ]
         },
         "Verification": {
-          "description": "All 5 booking fields collected; read back clean summary and ask caller to confirm.",
+          "description": "All mandatory booking fields collected; read back ONLY name, age, appointment date (and phone/doctor if set) without repeating the health issue/reason, and ask caller to confirm.",
           "intent": "book",
           "decision": "keep",
           "priority": 30,
           "keywords": [],
-          "llm_context": "Read back the verified patient details cleanly and ask if everything is correct.",
+          "llm_context": "Read back ONLY mandatory details (patient name, age, appointment date, phone number, and doctor if chosen — do NOT repeat the health issue or booking reason) and ask if everything is correct.",
           "templates": [
             "நான் சொல்ற details correct-ஆன்னு check பண்ணிக்கோங்க.",
             "உங்க name மற்றும் details எல்லாம் correct-ஆ இருக்கா?"
@@ -367,7 +470,18 @@
           "decision": "confirm_booking",
           "tool": "book_appointment",
           "priority": 60,
-          "keywords": ["confirm", "கன்ஃபார்ம்", "கன்பார்ம்", "correct", "கரெக்ட்", "ஆமா", "ஆமாங்க", "yes", "ok book பண்ணுங்க", "சரி book பண்ணிடுங்க"],
+          "keywords": [
+            "confirm",
+            "கன்ஃபார்ம்",
+            "கன்பார்ம்",
+            "correct",
+            "கரெக்ட்",
+            "ஆமா",
+            "ஆமாங்க",
+            "yes",
+            "ok book பண்ணுங்க",
+            "சரி book பண்ணிடுங்க"
+          ],
           "llm_context": "Inform caller that their appointment is being booked right now.",
           "templates": [
             "சரிங்க, ஒரு நிமிஷம் இருங்க, இப்போ உங்க appointment book பண்ணிட்டு இருக்கேன்.",
@@ -392,7 +506,19 @@
           "intent": "reschedule",
           "decision": "provide_info",
           "priority": 70,
-          "keywords": ["reschedule", "ரீஷெட்யூல்", "date மாத்தணும்", "தேதி மாத்தணும்", "postpone", "cancel", "கேன்சல்", "ரத்து", "revoke", "restore", "திரும்ப active"],
+          "keywords": [
+            "reschedule",
+            "ரீஷெட்யூல்",
+            "date மாத்தணும்",
+            "தேதி மாத்தணும்",
+            "postpone",
+            "cancel",
+            "கேன்சல்",
+            "ரத்து",
+            "revoke",
+            "restore",
+            "திரும்ப active"
+          ],
           "llm_context": "Ask for the caller's 10-digit registered phone number to look up their appointment.",
           "templates": [
             "சரிங்க, appointment check பண்றதுக்கு முதல்ல உங்க registered phone number சொல்ல முடியுமா?",
@@ -429,7 +555,12 @@
           "intent": "cancel",
           "decision": "keep",
           "priority": 75,
-          "keywords": ["cancel", "கேன்சல்", "ரத்து", "வேண்டாம்"],
+          "keywords": [
+            "cancel",
+            "கேன்சல்",
+            "ரத்து",
+            "வேண்டாம்"
+          ],
           "llm_context": "Confirm the appointment was found and ask whether they prefer to reschedule to another date or proceed with cancellation.",
           "templates": [
             "உங்க appointment கிடைச்சிருச்சுங்க, {who} {date} இருக்கு. Cancel பண்றதுக்கு பதிலா வேற date-க்கு reschedule பண்ணிக்கலாமா, இல்ல confirm-ஆ cancel பண்ணிடலாமா?",
@@ -441,7 +572,13 @@
           "intent": "reschedule",
           "decision": "switch_to_reschedule",
           "priority": 70,
-          "keywords": ["reschedule", "ரீஷெட்யூல்", "மாத்தணும்", "மாத்திக்கலாம்", "change date"],
+          "keywords": [
+            "reschedule",
+            "ரீஷெட்யூல்",
+            "மாத்தணும்",
+            "மாத்திக்கலாம்",
+            "change date"
+          ],
           "llm_context": "State the found appointment date and ask which new date they want to reschedule to.",
           "templates": [
             "உங்க appointment கிடைச்சிருச்சுங்க, {who} இப்போ {date} இருக்கு. எந்த new date-க்கு reschedule பண்ணணும்?",
@@ -563,7 +700,15 @@
           "decision": "keep",
           "tool": "revoke_cancellation",
           "priority": 80,
-          "keywords": ["revoke", "restore", "undo cancel", "திரும்ப active", "cancel வேண்டாம் திரும்ப வேணும்", "ரீவோக்", "கேன்சல் திரும்ப"],
+          "keywords": [
+            "revoke",
+            "restore",
+            "undo cancel",
+            "திரும்ப active",
+            "cancel வேண்டாம் திரும்ப வேணும்",
+            "ரீவோக்",
+            "கேன்சல் திரும்ப"
+          ],
           "llm_context": "Inform caller you are revoking their cancellation and restoring the appointment.",
           "templates": [
             "சரிங்க, ஒரு நிமிஷம் இருங்க, உங்க cancellation revoke பண்ணி appointment திரும்ப restore பண்ணிட்டு இருக்கேன்.",
@@ -598,7 +743,14 @@
           "intent": "keep",
           "decision": "abort_cancel",
           "priority": 78,
-          "keywords": ["cancel வேண்டாம்", "கேன்சல் வேண்டாம்", "cancel பண்ணாதீங்க", "don't cancel", "keep it", "அப்படியே இருக்கட்டும்"],
+          "keywords": [
+            "cancel வேண்டாம்",
+            "கேன்சல் வேண்டாம்",
+            "cancel பண்ணாதீங்க",
+            "don't cancel",
+            "keep it",
+            "அப்படியே இருக்கட்டும்"
+          ],
           "llm_context": "Confirm the appointment stays untouched and ask if any other help is needed.",
           "templates": [
             "சரிங்க, உங்க appointment அப்படியே இருக்கும், cancel பண்ணல. வேற ஏதாவது help வேணுமா?"
@@ -609,7 +761,12 @@
           "intent": "keep",
           "decision": "abort_reschedule",
           "priority": 78,
-          "keywords": ["reschedule வேண்டாம்", "date மாத்த வேண்டாம்", "don't reschedule", "அப்படியே இருக்கட்டும்"],
+          "keywords": [
+            "reschedule வேண்டாம்",
+            "date மாத்த வேண்டாம்",
+            "don't reschedule",
+            "அப்படியே இருக்கட்டும்"
+          ],
           "llm_context": "Confirm the appointment date stays unchanged and ask if any other help is needed.",
           "templates": [
             "சரிங்க, உங்க appointment அப்படியே இருக்கும், date மாத்தல. வேற ஏதாவது help வேணுமா?"
@@ -666,7 +823,20 @@
           "intent": "keep",
           "decision": "goodbye",
           "priority": 88,
-          "keywords": ["bye", "goodbye", "thanks", "thank you", "நன்றி", "தேங்க்ஸ்", "போதும்", "வேற எதுவும் இல்ல", "அவ்வளவுதான்", "ok bye", "சரி பாய்", "கட் பண்ணிடுங்க"],
+          "keywords": [
+            "bye",
+            "goodbye",
+            "thanks",
+            "thank you",
+            "நன்றி",
+            "தேங்க்ஸ்",
+            "போதும்",
+            "வேற எதுவும் இல்ல",
+            "அவ்வளவுதான்",
+            "ok bye",
+            "சரி பாய்",
+            "கட் பண்ணிடுங்க"
+          ],
           "llm_context": "Thank the caller warmly and say goodbye.",
           "templates": [
             "ரொம்ப thanks-ங்க, take care! தேவைப்பட்டா எப்ப வேணாலும் call பண்ணுங்க.",
@@ -683,8 +853,650 @@
           "templates": [
             "Sorry-ங்க, இப்போ server connect ஆகல. கொஞ்ச நேரம் கழிச்சு இன்னொரு தடவை try பண்ணுங்க."
           ]
+        },
+        "Doctor Directory": {
+          "description": "Caller asks which doctors or specialist departments are available at the hospital.",
+          "intent": "keep",
+          "decision": "doctor_directory",
+          "priority": 88,
+          "keywords": [
+            "என்ன doctor-லாம்",
+            "என்ன டாக்டர்",
+            "எந்த doctor-அ பாக்கலாம்",
+            "எந்த டாக்டர்",
+            "doctors available",
+            "doctor available",
+            "available doctors",
+            "doctors list",
+            "doctor list",
+            "doctor names",
+            "doctor பேரு",
+            "யார் யார் இருக்காங்க",
+            "specialists available"
+          ],
+          "llm_context": "List the key specialist departments and doctors available at the hospital concisely and ask which doctor or specialty they want to consult.",
+          "templates": [
+            "நம்ம hospital-ல General Medicine, Cardiology, Gynaecology, Orthopedics, Neurology, ENT, Dermatology, Pulmonology, Urology, Nephrology, Oncology, மற்றும் Psychiatry specialists இருக்காங்க. உங்களுக்கு எந்த department doctor-அ பாக்கணும்னு சொல்றீங்களா?"
+          ]
+        },
+        "Doctor Inquiry": {
+          "description": "Caller asks about a specific doctor or specialist department (e.g. Cardiologist, Gynaecologist, Neurologist).",
+          "intent": "book",
+          "decision": "doctor_inquiry",
+          "priority": 86,
+          "keywords": [
+            "cardiologist",
+            "gynaecologist",
+            "gynecologist",
+            "gynacolist",
+            "கைனோலஜிஸ்",
+            "கைனகாலஜிஸ்ட்",
+            "gna college",
+            "கைன college",
+            "neurologist",
+            "orthopedic",
+            "urologist",
+            "dermatologist",
+            "pulmonologist",
+            "nephrologist",
+            "oncologist",
+            "psychiatrist",
+            "ent doctor",
+            "general surgeon"
+          ],
+          "llm_context": "Tell the caller the matching specialist doctor(s) from our hospital roster and ask if they would like to book an appointment with them.",
+          "templates": [
+            "{department}-க்கு {doctors} இருக்காங்க. இவங்களுக்கு appointment book பண்ணிடலாமா?"
+          ]
+        },
+        "Multiple Doctors": {
+          "description": "Caller wants to consult two or more doctors or multiple specialist departments in the same visit or call.",
+          "intent": "book",
+          "decision": "multiple_doctors",
+          "priority": 92,
+          "keywords": [
+            "ரெண்டு doctor",
+            "ரெண்டு டாக்டர்",
+            "multiple doctors",
+            "both doctors",
+            "இரண்டு டாக்டர்",
+            "வேற doctor-உம்",
+            "ரெண்டுமே"
+          ],
+          "patterns": [
+            "(?:ரெண்டு|இரண்டு|multiple|both|two)\\s*(?:doctor|டாக்டர்|specialist)",
+            "(?:cardiolog\\w*|gynaecolog\\w*|gynacol\\w*|gna\\s*college|neurolog\\w*|ortho\\w*|urolog\\w*|dermatolog\\w*).*(?:அப்புறம்|மற்றும்|\\band\\b).*(?:cardiolog\\w*|gynaecolog\\w*|gynacol\\w*|gna\\s*college|neurolog\\w*|ortho\\w*|urolog\\w*|dermatolog\\w*)"
+          ],
+          "llm_context": "Acknowledge all requested specialties/doctors from the hospital roster clearly and ask whether to book for all of them or which doctor to confirm first.",
+          "templates": [
+            "சரிங்க, {doctor_summary} இருக்காங்க. எல்லா doctor-க்கும் சேர்த்து book பண்ணலாமா, இல்ல முதல்ல எந்த doctor-க்கு book பண்ணலாம்னு சொல்றீங்களா?"
+          ]
+        },
+        "Doctor Selected": {
+          "description": "Caller directly selects a specific doctor or specialty to consult (even without sharing detailed symptoms).",
+          "intent": "book",
+          "decision": "doctor_selected",
+          "priority": 82,
+          "keywords": [],
+          "llm_context": "Confirm the selected doctor and specialty warmly without forcing private symptom details, and proceed with any remaining booking slots or verification.",
+          "templates": [
+            "சரிங்க, {doctor} ({department}) doctor-க்கு note பண்ணிட்டேன்."
+          ]
+        },
+        "Duplicate Appointment Found": {
+          "description": "An active appointment already exists for the same phone number on the same appointment date; ask caller whether to update the existing appointment or add an additional one.",
+          "intent": "book",
+          "decision": "resolve_duplicate_booking",
+          "priority": 90,
+          "keywords": [],
+          "llm_context": "Inform the caller politely that an appointment is already booked on the same phone number and date, and ask whether to update the existing appointment or add an additional appointment.",
+          "templates": [
+            "இந்த {phone} phone number-ல {date} ஏற்கனவே {who} appointment book ஆயிருக்குங்க. அந்த existing appointment-அ update பண்ணலாமா, இல்ல additional-ஆ இன்னொரு appointment add பண்ணலாமா?"
+          ]
+        },
+        "Updating Appointment": {
+          "description": "Updating an existing same-day appointment in DB.",
+          "intent": "book",
+          "decision": "execute_update_booking",
+          "priority": 30,
+          "tool": "book_appointment",
+          "keywords": [],
+          "llm_context": "Inform caller briefly while updating their existing appointment.",
+          "templates": [
+            "சரிங்க, ஒரு நிமிஷம் இருங்க, உங்க existing appointment-அ இப்போ update பண்ணிட்டு இருக்கேன்.",
+            "OK-ங்க, கொஞ்சம் wait பண்ணுங்க, உங்க existing appointment details update பண்றேன்."
+          ]
+        },
+        "Appointment Updated": {
+          "description": "Existing appointment updated successfully in DB.",
+          "intent": "book",
+          "decision": "keep",
+          "priority": 30,
+          "keywords": [],
+          "llm_context": "Confirm warmly that the existing appointment has been updated.",
+          "templates": [
+            "சரிங்க, உங்க existing appointment details update ஆயிடுச்சு. Time-க்கு வந்துடுங்க, take care!",
+            "Confirm ஆயிடுச்சுங்க, உங்க existing appointment-அ update பண்ணியாச்சு. Time-க்கு வாங்க!"
+          ]
+        },
+        "Adding Additional Appointment": {
+          "description": "Adding an additional appointment for the same phone number and date in DB.",
+          "intent": "book",
+          "decision": "execute_additional_booking",
+          "priority": 30,
+          "tool": "book_appointment",
+          "keywords": [],
+          "llm_context": "Inform caller briefly while booking an additional appointment.",
+          "templates": [
+            "சரிங்க, ஒரு நிமிஷம் இருங்க, additional appointment-ஆ இப்போ book பண்ணிட்டு இருக்கேன்.",
+            "OK-ங்க, கொஞ்சம் wait பண்ணுங்க, இன்னொரு additional appointment book பண்றேன்."
+          ]
+        },
+        "Duplicate Booking Aborted": {
+          "description": "Caller chose not to update or add another appointment after seeing existing same-day booking.",
+          "intent": "book",
+          "decision": "keep",
+          "priority": 30,
+          "keywords": [],
+          "llm_context": "Confirm that the existing appointment remains unchanged and ask if they need anything else.",
+          "templates": [
+            "சரிங்க, புதுசா எதுவும் மாத்தல, உங்க existing appointment அப்படியே இருக்கும். வேற ஏதாவது help வேணுமா?"
+          ]
         }
-      }
+      },
+      "doctors": [
+        {
+          "name": "Dr. Arun Prasath",
+          "department": "Internal Medicine / General Medicine",
+          "aliases": [
+            "arun prasath",
+            "dr arun prasath",
+            "arun prasad",
+            "arun",
+            "அருண் பிரசாத்",
+            "அருண்"
+          ],
+          "specialty_keywords": [
+            "internal medicine",
+            "general medicine",
+            "general physician",
+            "physician",
+            "general doctor",
+            "general checkup",
+            "fever",
+            "sugar",
+            "diabetes",
+            "bp",
+            "blood pressure",
+            "body pain",
+            "காய்ச்சல்",
+            "பொது மருத்துவம்",
+            "ஜெனரல்",
+            "சுகர்",
+            "பிபி"
+          ]
+        },
+        {
+          "name": "Dr. Manjula S",
+          "department": "Obstetrics & Gynaecology",
+          "aliases": [
+            "manjula s",
+            "dr manjula s",
+            "dr manjula",
+            "manjula",
+            "மஞ்சுளா",
+            "மஞ்சுலா"
+          ],
+          "specialty_keywords": [
+            "obstetrics",
+            "gynaecology",
+            "gynecology",
+            "gynaecologist",
+            "gynecologist",
+            "gynacolist",
+            "gynocologist",
+            "gynae",
+            "obgyn",
+            "ob-gyn",
+            "lady doctor",
+            "women doctor",
+            "gna college",
+            "கைன college",
+            "கைனோலஜிஸ்",
+            "கைனகாலஜிஸ்ட்",
+            "கைனகாலஜி",
+            "மகப்பேறு",
+            "menstruation",
+            "periods",
+            "period",
+            "pregnancy",
+            "pregnant",
+            "pcos",
+            "pcod"
+          ]
+        },
+        {
+          "name": "Dr. Ananthasamy",
+          "department": "General Surgery",
+          "aliases": [
+            "ananthasamy",
+            "dr ananthasamy",
+            "ananthaswamy",
+            "ஆனந்தசாமி",
+            "அனந்தசாமி"
+          ],
+          "specialty_keywords": [
+            "general surgery",
+            "general surgeon",
+            "surgeon",
+            "surgery",
+            "operation",
+            "hernia",
+            "appendix",
+            "gallbladder",
+            "piles",
+            "அறுவை சிகிச்சை",
+            "சர்ஜரி"
+          ]
+        },
+        {
+          "name": "Dr. Anantha Kumar",
+          "department": "Orthopedics",
+          "aliases": [
+            "anantha kumar",
+            "dr anantha kumar",
+            "ananthakumar",
+            "anandha kumar",
+            "ஆனந்த குமார்",
+            "அனந்த குமார்"
+          ],
+          "specialty_keywords": [
+            "orthopedics",
+            "orthopaedics",
+            "orthopedic",
+            "orthopaedic",
+            "ortho",
+            "bone",
+            "joint",
+            "knee",
+            "fracture",
+            "arthritis",
+            "rheumatoid",
+            "calcium deficiency",
+            "hand leg pain",
+            "கை கால் வலி",
+            "கை கால் வழி",
+            "கையைக் காலு வலி",
+            "மூட்டு",
+            "மூட்டு வலி",
+            "எலும்பு",
+            "ஆர்த்தோ"
+          ]
+        },
+        {
+          "name": "Dr. Raghavendran",
+          "department": "Urology",
+          "aliases": [
+            "raghavendran",
+            "dr raghavendran",
+            "ragavendran",
+            "ராகவேந்திரன்"
+          ],
+          "specialty_keywords": [
+            "urology",
+            "urologist",
+            "urine",
+            "urinary",
+            "bladder",
+            "prostate",
+            "kidney stone",
+            "யூராலஜி",
+            "யூராலஜிஸ்ட்",
+            "சிறுநீர்",
+            "கல்"
+          ]
+        },
+        {
+          "name": "Dr. Veerappan R",
+          "department": "Urology",
+          "aliases": [
+            "veerappan r",
+            "dr veerappan r",
+            "dr veerappan",
+            "veerappan",
+            "வீரப்பன்"
+          ],
+          "specialty_keywords": [
+            "urology",
+            "urologist",
+            "urine",
+            "urinary",
+            "bladder",
+            "prostate",
+            "kidney stone",
+            "யூராலஜி",
+            "யூராலஜிஸ்ட்",
+            "சிறுநீர்"
+          ]
+        },
+        {
+          "name": "Dr. Suresh Kumar",
+          "department": "Oncology",
+          "aliases": [
+            "suresh kumar",
+            "dr suresh kumar",
+            "sureshkumar",
+            "சுரேஷ் குமார்"
+          ],
+          "specialty_keywords": [
+            "oncology",
+            "oncologist",
+            "cancer",
+            "tumor",
+            "tumour",
+            "chemo",
+            "chemotherapy",
+            "ஆன்காலஜி",
+            "ஆன்காலஜிஸ்ட்",
+            "புற்றுநோய்",
+            "கேன்சர்"
+          ]
+        },
+        {
+          "name": "Dr. Sivabackiya C",
+          "department": "Psychiatry",
+          "aliases": [
+            "sivabackiya c",
+            "dr sivabackiya c",
+            "sivabackiya",
+            "sivabakkiya",
+            "சிவபாக்கியா"
+          ],
+          "specialty_keywords": [
+            "psychiatry",
+            "psychiatrist",
+            "mental health",
+            "depression",
+            "anxiety",
+            "stress",
+            "insomnia",
+            "sleep disorder",
+            "சைக்கியாட்ரி",
+            "சைக்கியாட்ரிஸ்ட்",
+            "மனநலம்",
+            "மன அழுத்தம்"
+          ]
+        },
+        {
+          "name": "Dr. Bindu",
+          "department": "Pulmonology",
+          "aliases": [
+            "bindu",
+            "dr bindu",
+            "bindhu",
+            "பிந்து"
+          ],
+          "specialty_keywords": [
+            "pulmonology",
+            "pulmonologist",
+            "lungs",
+            "lung",
+            "asthma",
+            "wheezing",
+            "bronchitis",
+            "chest infection",
+            "cough",
+            "breathing issue",
+            "பல்மனாலஜி",
+            "பல்மனாலஜிஸ்ட்",
+            "நுரையீரல்",
+            "ஆஸ்துமா"
+          ]
+        },
+        {
+          "name": "Dr. Subramanian",
+          "department": "Pulmonology",
+          "aliases": [
+            "subramanian",
+            "dr subramanian",
+            "subramaniyan",
+            "சுப்பிரமணியன்",
+            "சுப்ரமணியன்"
+          ],
+          "specialty_keywords": [
+            "pulmonology",
+            "pulmonologist",
+            "lungs",
+            "lung",
+            "asthma",
+            "wheezing",
+            "bronchitis",
+            "chest infection",
+            "பல்மனாலஜி",
+            "பல்மனாலஜிஸ்ட்",
+            "நுரையீரல்",
+            "ஆஸ்துமா"
+          ]
+        },
+        {
+          "name": "Dr. Karthikeyan",
+          "department": "Nephrology",
+          "aliases": [
+            "karthikeyan",
+            "dr karthikeyan",
+            "கார்த்திகேயன்"
+          ],
+          "specialty_keywords": [
+            "nephrology",
+            "nephrologist",
+            "kidney",
+            "renal",
+            "dialysis",
+            "creatinine",
+            "நெஃப்ராலஜி",
+            "நெப்ராலஜி",
+            "சிறுநீரகம்",
+            "கிட்னி"
+          ]
+        },
+        {
+          "name": "Dr. Rajesh Samuel Ajit George",
+          "department": "ENT (Otorhinolaryngology)",
+          "aliases": [
+            "rajesh samuel ajit george",
+            "dr rajesh samuel ajit george",
+            "rajesh samuel",
+            "ajit george",
+            "dr rajesh",
+            "ராஜேஷ் சாமுவேல்",
+            "அஜித் ஜார்ஜ்"
+          ],
+          "specialty_keywords": [
+            "ent",
+            "otorhinolaryngology",
+            "ear nose throat",
+            "ear",
+            "nose",
+            "throat",
+            "sinus",
+            "sinusitis",
+            "tonsils",
+            "tonsil",
+            "hearing",
+            "vertigo",
+            "காது",
+            "மூக்கு",
+            "தொண்டை",
+            "இஎன்டி",
+            "சைனஸ்"
+          ]
+        },
+        {
+          "name": "Dr. Bharath G",
+          "department": "Cardiology",
+          "aliases": [
+            "bharath g",
+            "dr bharath g",
+            "dr bharath",
+            "bharath",
+            "bharat",
+            "பரத்"
+          ],
+          "specialty_keywords": [
+            "cardiology",
+            "cardiologist",
+            "heart",
+            "heart care",
+            "heart specialist",
+            "cardiac",
+            "heart pain",
+            "ecg",
+            "echo",
+            "ஆட்டுக்கு",
+            "ஹார்ட்",
+            "இதயம்",
+            "கார்டியாலஜி",
+            "கார்டியாலஜிஸ்ட்"
+          ]
+        },
+        {
+          "name": "Dr. N. Vishwanathan",
+          "department": "General / Heart Care",
+          "aliases": [
+            "n vishwanathan",
+            "n. vishwanathan",
+            "dr n vishwanathan",
+            "dr n. vishwanathan",
+            "vishwanathan",
+            "viswanathan",
+            "விஸ்வநாதன்",
+            "விசுவநாதன்"
+          ],
+          "specialty_keywords": [
+            "heart care",
+            "cardiology",
+            "cardiologist",
+            "heart",
+            "general heart",
+            "ஹார்ட்",
+            "இதயம்",
+            "கார்டியாலஜி",
+            "கார்டியாலஜிஸ்ட்"
+          ]
+        },
+        {
+          "name": "Dr. Siddharthan",
+          "department": "Neurology & Neurosurgery",
+          "aliases": [
+            "siddharthan",
+            "dr siddharthan",
+            "sidharthan",
+            "சித்தார்த்தன்"
+          ],
+          "specialty_keywords": [
+            "neurology",
+            "neurologist",
+            "neurosurgery",
+            "neurosurgeon",
+            "neuro",
+            "nerve",
+            "nerve pain",
+            "brain",
+            "migraine",
+            "seizure",
+            "paralysis",
+            "நரம்பு",
+            "நரம்பெல்லாம்",
+            "நியூராலஜி",
+            "நியூராலஜிஸ்ட்",
+            "மூளை"
+          ]
+        },
+        {
+          "name": "Dr. Nagesh Chandra",
+          "department": "Neurosurgery & Spine Surgery",
+          "aliases": [
+            "nagesh chandra",
+            "dr nagesh chandra",
+            "nagesh",
+            "நாகேஷ் சந்திரா",
+            "நாகேஷ்"
+          ],
+          "specialty_keywords": [
+            "neurosurgery",
+            "neurosurgeon",
+            "spine",
+            "spine surgery",
+            "spinal",
+            "disc",
+            "slip disc",
+            "back pain",
+            "neck pain",
+            "முதுகு",
+            "முதுகு வலி",
+            "ஸ்பைன்",
+            "நியூரோ சர்ஜரி"
+          ]
+        },
+        {
+          "name": "Dr. Ajith Kumar",
+          "department": "Dermatology",
+          "aliases": [
+            "ajith kumar",
+            "dr ajith kumar",
+            "ajithkumar",
+            "ajith",
+            "அஜித் குமார்",
+            "அஜித்"
+          ],
+          "specialty_keywords": [
+            "dermatology",
+            "dermatologist",
+            "skin",
+            "skin doctor",
+            "rash",
+            "rashes",
+            "itching",
+            "acne",
+            "pimple",
+            "hair fall",
+            "allergy",
+            "eczema",
+            "psoriasis",
+            "தோல்",
+            "ஸ்கின்",
+            "டெர்மட்டாலஜி",
+            "டெர்மட்டாலஜிஸ்ட்",
+            "அரிப்பு"
+          ]
+        },
+        {
+          "name": "Dr. S. Robert Wilson",
+          "department": "General Consultation",
+          "aliases": [
+            "s robert wilson",
+            "s. robert wilson",
+            "dr s robert wilson",
+            "robert wilson",
+            "wilson",
+            "ராபர்ட் வில்சன்",
+            "வில்சன்"
+          ],
+          "specialty_keywords": []
+        },
+        {
+          "name": "Dr. Lakshmanan",
+          "department": "General Consultation",
+          "aliases": [
+            "lakshmanan",
+            "dr lakshmanan",
+            "laxmanan",
+            "லட்சுமணன்",
+            "லக்ஷ்மணன்"
+          ],
+          "specialty_keywords": []
+        }
+      ]
     },
     "GENERAL_ASSISTANT": {
       "display_name": "General Tamil / Tanglish Voice Assistant",
@@ -698,7 +1510,13 @@
           "intent": "keep",
           "decision": "keep",
           "priority": 40,
-          "keywords": ["வணக்கம்", "ஹலோ", "ஹாய்", "hello", "hi"],
+          "keywords": [
+            "வணக்கம்",
+            "ஹலோ",
+            "ஹாய்",
+            "hello",
+            "hi"
+          ],
           "llm_context": "Greet the user warmly as {ai_title} and ask how you can help today.",
           "templates": [
             "வணக்கம்! நான் {ai_title}. சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?",
@@ -710,7 +1528,13 @@
           "intent": "keep",
           "decision": "audio_check",
           "priority": 90,
-          "keywords": ["கேக்குதா", "கேட்குதா", "நான் பேசுறது கேக்குதா", "can you hear me", "audible"],
+          "keywords": [
+            "கேக்குதா",
+            "கேட்குதா",
+            "நான் பேசுறது கேக்குதா",
+            "can you hear me",
+            "audible"
+          ],
           "llm_context": "Confirm you can hear them clearly and ask how to help.",
           "templates": [
             "ஆமாங்க, clear-ஆ கேக்குது! சொல்லுங்க, என்ன help வேணும்?"
@@ -721,7 +1545,17 @@
           "intent": "chat",
           "decision": "keep",
           "priority": 20,
-          "keywords": ["என்ன", "எப்படி", "ஏன்", "சொல்லுங்க", "help", "explain", "what", "how", "why"],
+          "keywords": [
+            "என்ன",
+            "எப்படி",
+            "ஏன்",
+            "சொல்லுங்க",
+            "help",
+            "explain",
+            "what",
+            "how",
+            "why"
+          ],
           "llm_context": "Answer the user's question directly, accurately, and concisely in 1 to 2 casual Tanglish sentences.",
           "templates": []
         },
@@ -763,7 +1597,15 @@
           "intent": "keep",
           "decision": "goodbye",
           "priority": 85,
-          "keywords": ["bye", "goodbye", "thanks", "thank you", "நன்றி", "போதும்", "அவ்வளவுதான்"],
+          "keywords": [
+            "bye",
+            "goodbye",
+            "thanks",
+            "thank you",
+            "நன்றி",
+            "போதும்",
+            "அவ்வளவுதான்"
+          ],
           "llm_context": "Say a warm brief goodbye in casual Tanglish.",
           "templates": [
             "ரொம்ப thanks-ங்க, take care! எப்ப வேணாலும் பேசலாம்."
@@ -783,7 +1625,12 @@
           "intent": "keep",
           "decision": "keep",
           "priority": 40,
-          "keywords": ["வணக்கம்", "ஹலோ", "hello", "hi"],
+          "keywords": [
+            "வணக்கம்",
+            "ஹலோ",
+            "hello",
+            "hi"
+          ],
           "llm_context": "Greet the learner warmly and ask what Tamil phrase or topic they want to practice.",
           "templates": [
             "வணக்கம்! இன்னைக்கு நம்ம Tamil practice பண்ணலாமா? எந்த topic இல்லனா sentence practice பண்ணணும்னு சொல்லுங்க!"
@@ -794,7 +1641,15 @@
           "intent": "translate",
           "decision": "keep",
           "priority": 75,
-          "keywords": ["எப்படி சொல்லணும்", "தமிழ்ல எப்படி", "in tamil", "translate", "meaning", "அர்த்தம்", "how to say"],
+          "keywords": [
+            "எப்படி சொல்லணும்",
+            "தமிழ்ல எப்படி",
+            "in tamil",
+            "translate",
+            "meaning",
+            "அர்த்தம்",
+            "how to say"
+          ],
           "llm_context": "Give the natural spoken Tamil version clearly with a short friendly tip.",
           "templates": []
         },
@@ -803,7 +1658,14 @@
           "intent": "practice",
           "decision": "keep",
           "priority": 30,
-          "keywords": ["practice", "பேசி", "sentence", "வாக்கியம்", "correct", "சரியா"],
+          "keywords": [
+            "practice",
+            "பேசி",
+            "sentence",
+            "வாக்கியம்",
+            "correct",
+            "சரியா"
+          ],
           "llm_context": "Praise their attempt, gently refine if needed, and ask one short follow-up prompt in Tamil.",
           "templates": []
         },
@@ -845,7 +1707,14 @@
           "intent": "keep",
           "decision": "goodbye",
           "priority": 85,
-          "keywords": ["bye", "thanks", "thank you", "நன்றி", "போதும்", "finish"],
+          "keywords": [
+            "bye",
+            "thanks",
+            "thank you",
+            "நன்றி",
+            "போதும்",
+            "finish"
+          ],
           "llm_context": "Praise their Tamil practice today and say goodbye.",
           "templates": [
             "Super practice-ங்க! Keep practicing, அடுத்த தடவை பாக்கலாம், take care!"

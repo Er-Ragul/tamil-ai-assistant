@@ -17,6 +17,9 @@ export const TranscriptView: React.FC<TranscriptViewProps> = ({ messages, callEn
   if (messages.length === 0) {
     return (
       <div className="transcript-empty">
+        <div className="empty-badge" aria-hidden="true">
+          <Bot size={24} />
+        </div>
         <p className="empty-ta">வணக்கம்! பேச மைக் பொத்தானை அழுத்தவும்.</p>
         <p className="empty-en">Tap the microphone below to start a call.</p>
       </div>

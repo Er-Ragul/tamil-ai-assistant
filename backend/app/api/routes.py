@@ -24,6 +24,12 @@ from app.config import (
 from app.models.manager import get_model_manager
 from app.models.registry import LLM_MODEL_PRESETS, MODEL_SPECS
 from app.services.conversation_memory import build_hospital_memory_state
+from app.services.ledger_auth import (
+    LEDGER_COOKIE_NAME,
+    mint_ledger_session_token,
+    verify_ledger_password,
+    verify_ledger_session_token,
+)
 from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm_service
 from app.services.pipeline_queue import get_inference_queue
 from app.services.stt_service import STTServiceError, get_stt_service
@@ -59,6 +65,161 @@ class LowMemoryRequest(BaseModel):
 
 class PromptUpdateRequest(BaseModel):
     content: str = Field(..., min_length=5, max_length=32000)
+
+
+class LedgerLoginRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class LedgerConfigUpdateRequest(BaseModel):
+    config: Dict[str, Any]
+
+
+def _get_live_ledger_auth_config() -> tuple[str, str, int]:
+    try:
+        fresh = reload_env_settings()
+        return (
+            fresh.ledger_password_hash.strip(),
+            fresh.tool_api_secret.strip(),
+            int(fresh.ledger_session_ttl_seconds),
+        )
+    except Exception:
+        cfg = get_settings()
+        return (
+            cfg.ledger_password_hash.strip(),
+            cfg.tool_api_secret.strip(),
+            int(cfg.ledger_session_ttl_seconds),
+        )
+
+
+def _extract_ledger_token(request: Request) -> str:
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    return (request.cookies.get(LEDGER_COOKIE_NAME) or "").strip()
+
+
+def _require_ledger_session(request: Request) -> Dict[str, Any]:
+    pw_hash, tool_secret, _ = _get_live_ledger_auth_config()
+    if not pw_hash:
+        raise HTTPException(
+            status_code=503,
+            detail="LEDGER_PASSWORD_HASH is not configured in .env. Run scripts/set_ledger_password.py to set it.",
+        )
+    token = _extract_ledger_token(request)
+    ok, reason, payload = verify_ledger_session_token(
+        token,
+        password_hash=pw_hash,
+        tool_secret=tool_secret,
+    )
+    if not ok or payload is None:
+        raise HTTPException(status_code=401, detail=f"Authentication required ({reason}).")
+    return payload
+
+
+@router.post("/ledger/login")
+async def ledger_login(body: LedgerLoginRequest, response: Response) -> Dict[str, Any]:
+    """Authenticate with the encrypted `LEDGER_PASSWORD_HASH` stored in `.env`."""
+    pw_hash, tool_secret, ttl_s = _get_live_ledger_auth_config()
+    if not pw_hash:
+        raise HTTPException(
+            status_code=503,
+            detail="LEDGER_PASSWORD_HASH is not configured in .env.",
+        )
+    if not verify_ledger_password(body.password, pw_hash):
+        raise HTTPException(status_code=401, detail="Invalid password. Please try again.")
+
+    token, exp_unix = mint_ledger_session_token(
+        password_hash=pw_hash,
+        tool_secret=tool_secret,
+        ttl_seconds=ttl_s,
+    )
+    response.set_cookie(
+        key=LEDGER_COOKIE_NAME,
+        value=token,
+        max_age=ttl_s,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return {
+        "ok": True,
+        "authenticated": True,
+        "token": token,
+        "expires_at": exp_unix,
+        "ttl_seconds": ttl_s,
+    }
+
+
+@router.get("/ledger/session")
+async def ledger_session_status(request: Request) -> Dict[str, Any]:
+    """Check whether the caller currently has a valid `/ledger` session."""
+    pw_hash, tool_secret, ttl_s = _get_live_ledger_auth_config()
+    if not pw_hash:
+        return {"authenticated": False, "configured": False, "ttl_seconds": ttl_s}
+    token = _extract_ledger_token(request)
+    ok, reason, payload = verify_ledger_session_token(
+        token,
+        password_hash=pw_hash,
+        tool_secret=tool_secret,
+    )
+    if not ok or payload is None:
+        return {"authenticated": False, "configured": True, "reason": reason}
+    return {
+        "authenticated": True,
+        "configured": True,
+        "expires_at": payload.get("exp"),
+        "ttl_seconds": ttl_s,
+    }
+
+
+@router.post("/ledger/logout")
+async def ledger_logout(response: Response) -> Dict[str, Any]:
+    """Clear the `/ledger` session cookie."""
+    response.delete_cookie(key=LEDGER_COOKIE_NAME, path="/")
+    return {"ok": True, "authenticated": False}
+
+
+@router.get("/ledger/config")
+async def get_ledger_states_config(request: Request) -> Dict[str, Any]:
+    """Return the full `states_config.json` document for authenticated `/ledger` editing."""
+    _require_ledger_session(request)
+    reg = get_persona_states_registry()
+    raw = reg.get_raw_config()
+    path = reg.config_path
+    updated_at = path.stat().st_mtime if path.is_file() else 0.0
+    return {
+        "ok": True,
+        "config": raw,
+        "active_persona": reg.get_active_persona(),
+        "file_path": str(path),
+        "updated_at": updated_at,
+    }
+
+
+@router.put("/ledger/config")
+async def save_ledger_states_config(
+    body: LedgerConfigUpdateRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Validate and persistently save `states_config.json` with immediate hot-reload."""
+    _require_ledger_session(request)
+    reg = get_persona_states_registry()
+    try:
+        saved = reg.save_raw_config(body.config)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to save states_config.json: {exc}") from exc
+    path = reg.config_path
+    updated_at = path.stat().st_mtime if path.is_file() else time.time()
+    return {
+        "ok": True,
+        "config": saved,
+        "active_persona": reg.get_active_persona(),
+        "file_path": str(path),
+        "updated_at": updated_at,
+    }
 
 
 @router.get("/prompt")

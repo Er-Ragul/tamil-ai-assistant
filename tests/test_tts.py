@@ -248,3 +248,99 @@ def test_tts_slower_pacing_and_tanglish_articulation_cushion() -> None:
     fast_res = tts.synthesize_wav(sample, length_scale=1.0)
     slow_res = tts.synthesize_wav(sample, length_scale=defaults.tts_length_scale)
     assert slow_res.duration_s > fast_res.duration_s
+
+
+def test_tts_medical_departments_specialists_and_all_19_doctors_phonetics() -> None:
+    from app.config.state_config import get_persona_states_registry
+
+    tts = NinadaTTSService()
+    directory_text = (
+        "நம்ம hospital-ல General Medicine, Cardiology, Gynaecology, Orthopedics, Neurology, ENT, "
+        "Dermatology, Pulmonology, Urology, Nephrology, Oncology, மற்றும் Psychiatry specialists இருக்காங்க. "
+        "உங்களுக்கு எந்த department doctor-அ பாக்கணும்னு சொல்றீங்களா?"
+    )
+    norm_dir = tts.normalize_clause(directory_text, lang="ta")
+    for expected in (
+        "ஜெனரல் மெடிசின்",
+        "கார்டியாலஜி",
+        "கைனகாலஜி",
+        "ஆர்த்தோபீடிக்ஸ்",
+        "நியூராலஜி",
+        "இ என் டி",
+        "டெர்மட்டாலஜி",
+        "பல்மனாலஜி",
+        "யூராலஜி",
+        "நெஃப்ராலஜி",
+        "ஆன்காலஜி",
+        "சைக்கியாட்ரி",
+        "ஸ்பெஷலிஸ்ட்ஸ்",
+        "டிபார்ட்மென்ட்",
+    ):
+        assert expected in norm_dir, f"Expected {expected!r} in {norm_dir!r}"
+    assert not any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in norm_dir)
+    assert ", ," not in norm_dir
+
+    # Check multi-department phrases, specialists, and trailing initials
+    norm_multi = tts.normalize_clause(
+        "சரிங்க, Cardiology / Heart Care-க்கு Dr. Bharath G, Dr. N. Vishwanathan மற்றும் "
+        "Obstetrics & Gynaecology-க்கு Dr. Manjula S இருக்காங்க.",
+        lang="ta",
+    )
+    assert "கார்டியாலஜி, ஹார்ட் கேருக்கு" in norm_multi
+    assert "டாக்டர் பரத், ஜீ" in norm_multi
+    assert "டாக்டர் என், விஸ்வநாதன்" in norm_multi
+    assert "ஆப்ஸ்டெட்ரிக்ஸ் அண்ட் கைனகாலஜிக்கு" in norm_multi
+    assert "டாக்டர் மஞ்சுளா, எஸ் இருக்காங்க" in norm_multi
+
+    # Every one of the 19 doctors and their consulting departments must normalize with zero Latin chars or double commas
+    reg = get_persona_states_registry()
+    for doc in reg.get_doctors("RECEPTIONIST"):
+        sentence = f"சரிங்க, {doc.name} ({doc.department}) doctor-க்கு note பண்ணிட்டேன்."
+        norm_doc = tts.normalize_clause(sentence, lang="ta")
+        assert norm_doc.startswith("சரிங்க, டாக்டர் ")
+        assert ", ," not in norm_doc
+        assert not any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in norm_doc), f"Latin leaked in {norm_doc!r}"
+
+    # Verify ENT (Otorhinolaryngology) and Neurosurgery & Spine Surgery specifically
+    norm_ent = tts.normalize_clause("Dr. Rajesh Samuel Ajit George (ENT (Otorhinolaryngology))", lang="ta")
+    assert "ராஜேஷ் சாமுவேல் அஜித் ஜார்ஜ்" in norm_ent
+    assert "இ என் டி, ஓட்டோரைனோலாரிங்காலஜி" in norm_ent
+    assert ", ," not in norm_ent
+
+    norm_neuro = tts.normalize_clause("Dr. Nagesh Chandra (Neurosurgery & Spine Surgery)", lang="ta")
+    assert "நாகேஷ் சந்திரா" in norm_neuro
+    assert "நியூரோசர்ஜரி அண்ட் ஸ்பைன் சர்ஜரி" in norm_neuro
+
+    # Verify Ninada ONNX synthesizes the full Doctor Directory cleanly
+    res = tts.synthesize_wav(directory_text)
+    assert res.sample_rate == 24000
+    assert res.duration_s > 4.0
+
+
+def test_tts_numeric_pacing_cushion_and_natural_pauses() -> None:
+    from app.services.tts_service import _effective_clause_length_scale
+
+    tts = NinadaTTSService()
+
+    # Numeric clauses get gentler, steadier pacing than plain Tamil (especially phone digit runs!)
+    plain_ls = _effective_clause_length_scale("வணக்கம் எப்படி இருக்கீங்க", 1.18, "ta")
+    age_ls = _effective_clause_length_scale("வயசு தர்ட்டி, டேட் ட்வென்ட்டி சிக்ஸ்", 1.18, "ta")
+    phone_ls = _effective_clause_length_scale("நைன் ஜீரோ டூ ஃபைவ் செவன், நைன் செவன் ஒன் சிக்ஸ் ஜீரோ", 1.18, "ta")
+    assert age_ls >= plain_ls + 0.08
+    assert phone_ls >= plain_ls + 0.12
+
+    # Natural micro-pauses before phone digits & AM/PM, plus natural "hours" -> "அவர்ஸ்"
+    norm_hours = tts.normalize_clause("Daily morning 8 AM-ல இருந்து night 9 PM வரைக்கும். 24 hours open.", lang="ta")
+    assert "அவர்ஸ்" in norm_hours
+    assert "எய்ட், ஏ எம்ல" in norm_hours
+    assert "நைன், பி எம்" in norm_hours
+
+    norm_phone = tts.normalize_clause("உங்க phone number 9025797160 correct-ஆ?", lang="ta")
+    assert "நம்பர், நைன் ஜீரோ டூ ஃபைவ் செவன், நைன் செவன் ஒன் சிக்ஸ் ஜீரோ" in norm_phone
+
+    # Inter-sentence pauses are calm (>= 0.30s) rather than rushed
+    clauses = tts.split_into_tts_clauses("சரிங்க, ஒரு நிமிஷம் இருங்க. இப்போ உங்க appointment confirm ஆயிடுச்சு.")
+    assert len(clauses) == 2
+    assert clauses[0][1] >= 0.30
+
+

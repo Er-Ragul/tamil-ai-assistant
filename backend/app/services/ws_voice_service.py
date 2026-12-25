@@ -886,7 +886,7 @@ class WsVoiceSession:
             replay_waveforms: List[np.ndarray] = []
             replay_sr = settings.tts_sample_rate
 
-            sentence_q: asyncio.Queue[Optional[str]] = asyncio.Queue()
+            sentence_q: asyncio.Queue[Optional[Any]] = asyncio.Queue()
             tts_worker_task: Optional[asyncio.Task[None]] = None
 
             if stream_backend_tts:
@@ -904,6 +904,27 @@ class WsVoiceSession:
                         sentence = await sentence_q.get()
                         if sentence is None or cancel_event.is_set():
                             break
+                        # Explicit natural breath pause marker (float seconds) between progress & confirmation audio
+                        if isinstance(sentence, (int, float)):
+                            pause_s = max(0.05, min(2.0, float(sentence)))
+                            sr = replay_sr or settings.tts_sample_rate
+                            sil_wav = np.zeros(int(sr * pause_s), dtype=np.float32)
+                            replay_waveforms.append(sil_wav)
+                            tts_chunks_sent += 1
+                            sent_bin = await self.send_audio_pcm_chunk(seq, sil_wav, sample_rate=sr)
+                            if sent_bin:
+                                used_binary_audio_ws = True
+                            await self.send_event({
+                                "type": "tts_stream_chunk",
+                                "turn_id": turn_id,
+                                "seq": seq,
+                                "sample_rate": sr,
+                                "duration_s": round(pause_s, 3),
+                                "tts_generation_ms": 0.0,
+                                "via_binary_ws": sent_bin,
+                            })
+                            seq += 1
+                            continue
                         slice_q: asyncio.Queue[Optional[Tuple[np.ndarray, int, float]]] = asyncio.Queue()
 
                         def _produce_slices(text_in: str = sentence) -> None:
@@ -1047,6 +1068,8 @@ class WsVoiceSession:
 
                     if stream_backend_tts:
                         if final_msg:
+                            # Insert a calm 0.65 s natural pause after "booking in progress" before speaking confirmation
+                            sentence_q.put_nowait(0.65)
                             sentence_q.put_nowait(final_msg)
                             sentences_enqueued += 1
                         sentence_q.put_nowait(None)

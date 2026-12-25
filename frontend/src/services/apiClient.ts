@@ -152,3 +152,164 @@ export async function synthesizeTtsBackend(
   const arrayBuffer = await res.arrayBuffer();
   return { arrayBuffer, generationMs, durationS };
 }
+
+/* =========================================================================
+   State Ledger Authentication & states_config.json Persistence APIs
+   ========================================================================= */
+
+export interface StateEntry {
+  description: string;
+  intent: string;
+  decision: string;
+  priority: number;
+  keywords: string[];
+  negative_keywords?: string[];
+  patterns?: string[];
+  tool?: string | null;
+  next_states?: string[];
+  llm_context: string;
+  templates: string[];
+}
+
+export interface DoctorEntry {
+  name: string;
+  department: string;
+  aliases: string[];
+  specialty_keywords: string[];
+}
+
+export interface PersonaConfigEntry {
+  display_name: string;
+  mode: "state_machine" | "conversational_nlp";
+  role_summary: string;
+  use_llm_nlu_fallback: boolean;
+  direct_tool_execution: boolean;
+  states: Record<string, StateEntry>;
+  doctors?: DoctorEntry[];
+}
+
+export interface StatesConfigDocument {
+  version: string;
+  default_persona: string;
+  persona_aliases: Record<string, string>;
+  personas: Record<string, PersonaConfigEntry>;
+}
+
+export interface LedgerConfigResponse {
+  ok: boolean;
+  config: StatesConfigDocument;
+  active_persona: string;
+  file_path: string;
+  updated_at: number;
+}
+
+export interface LedgerSessionResponse {
+  authenticated: boolean;
+  configured: boolean;
+  expires_at?: number;
+  ttl_seconds?: number;
+  reason?: string;
+}
+
+const LEDGER_TOKEN_STORAGE_KEY = "tamil_voice_ai_ledger_token";
+
+export function getStoredLedgerToken(): string {
+  try {
+    return window.sessionStorage.getItem(LEDGER_TOKEN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setStoredLedgerToken(token: string): void {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(LEDGER_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(LEDGER_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors in restricted browsing contexts
+  }
+}
+
+function ledgerHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const token = getStoredLedgerToken();
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+export async function ledgerCheckSession(): Promise<LedgerSessionResponse> {
+  const res = await fetch("/api/ledger/session", {
+    method: "GET",
+    credentials: "same-origin",
+    headers: ledgerHeaders(),
+  });
+  if (!res.ok) {
+    return { authenticated: false, configured: true };
+  }
+  return res.json();
+}
+
+export async function ledgerLogin(password: string): Promise<{ ok: boolean; token: string; expires_at: number }> {
+  const res = await fetch("/api/ledger/login", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ password }),
+  });
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : "Authentication failed.");
+  }
+  if (data.token) {
+    setStoredLedgerToken(data.token);
+  }
+  return data;
+}
+
+export async function ledgerLogout(): Promise<void> {
+  setStoredLedgerToken("");
+  await fetch("/api/ledger/logout", {
+    method: "POST",
+    credentials: "same-origin",
+  }).catch(() => {});
+}
+
+export async function fetchLedgerConfig(): Promise<LedgerConfigResponse> {
+  const res = await fetch("/api/ledger/config", {
+    method: "GET",
+    credentials: "same-origin",
+    headers: ledgerHeaders(),
+  });
+  if (res.status === 401) {
+    setStoredLedgerToken("");
+    throw new Error("UNAUTHORIZED");
+  }
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : `Failed to load config (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function saveLedgerConfig(config: StatesConfigDocument): Promise<LedgerConfigResponse> {
+  const res = await fetch("/api/ledger/config", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: ledgerHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ config }),
+  });
+  if (res.status === 401) {
+    setStoredLedgerToken("");
+    throw new Error("UNAUTHORIZED");
+  }
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : `Failed to save config (HTTP ${res.status})`);
+  }
+  return data;
+}

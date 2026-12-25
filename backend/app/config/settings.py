@@ -97,6 +97,10 @@ class Settings(BaseSettings):
     cancel_appointment_api_url: str = Field(default="")
     revoke_cancellation_api_url: str = Field(default="")
     booking_api_timeout_seconds: float = Field(default=15.0, ge=2.0, le=120.0)
+    # Dedicated token / HS256 signing credentials for authenticating AI -> n8n tool calls
+    tool_api_token: str = Field(default="")
+    tool_api_secret: str = Field(default="")
+    tool_api_token_ttl_seconds: int = Field(default=300, ge=30, le=2592000)
     booking_api_auth_header: str = Field(default="")
 
     # Cellular SIM / Android SIP Trunk feature toggle (true = cellular + web, false = web only)
@@ -105,6 +109,10 @@ class Settings(BaseSettings):
     cellular_bluetooth_device: str = Field(default="")
     cellular_sip_port: int = Field(default=5060, ge=1024, le=65535)
     cellular_audio_sample_rate: int = Field(default=16000, ge=8000, le=48000)
+
+    # State Ledger UI authentication (PBKDF2-HMAC-SHA256 encrypted password hash stored in .env)
+    ledger_password_hash: str = Field(default="")
+    ledger_session_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
 
     # Privacy
     log_conversation_text: bool = Field(default=False)
