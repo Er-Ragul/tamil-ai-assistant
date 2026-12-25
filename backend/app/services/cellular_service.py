@@ -243,9 +243,15 @@ class CellularCallSession:
     audio_bridge_mode: str = "app_ws"
     bt_bridge: Optional[HostBluetoothHfpBridge] = field(default=None, repr=False)
     vad: CellularUtteranceVAD = field(default_factory=CellularUtteranceVAD)
+    _playback_ends_at: float = 0.0
     _active_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
     _active_cancel: Optional[asyncio.Event] = field(default=None, repr=False)
     _closed: bool = False
+
+    @property
+    def is_playback_active(self) -> bool:
+        """True while TTS is synthesizing/emitting OR buffered audio is still playing out over HFP/WS."""
+        return self.is_ai_speaking or (time.monotonic() < self._playback_ends_at + 0.25)
 
     async def start_bluetooth_hfp(self, device_hint: str = "") -> bool:
         """Attach this cellular session directly to a paired Android phone's PipeWire Bluetooth HFP SCO nodes."""
@@ -276,7 +282,7 @@ class CellularCallSession:
         return False
 
     async def _handle_bt_caller_pcm16(self, pcm16_16k: bytes) -> None:
-        if self._closed or self.is_ai_speaking:
+        if self._closed or self.is_playback_active:
             return
         vad_res = self.vad.push_pcm16(pcm16_16k, input_sample_rate=16000)
         if vad_res["speech_started"]:
@@ -303,6 +309,9 @@ class CellularCallSession:
     async def emit_audio(self, samples_f32: np.ndarray, sample_rate: int) -> None:
         if self._closed or samples_f32.size == 0:
             return
+        dur_s = float(samples_f32.size) / float(max(8000, int(sample_rate)))
+        now = time.monotonic()
+        self._playback_ends_at = max(now, self._playback_ends_at) + dur_s
         if self.bt_bridge is not None and self.bt_bridge.is_active:
             bt_audio = resample_linear(samples_f32, sample_rate, self.bt_bridge.sample_rate)
             pcm16 = (np.clip(bt_audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
@@ -320,7 +329,37 @@ class CellularCallSession:
         except Exception:
             pass
 
+    async def wait_for_playback_drain(
+        self,
+        *,
+        cancel_event: Optional[asyncio.Event] = None,
+        tail_pad_s: float = 1.2,
+    ) -> float:
+        """Wait until all previously queued TTS audio has finished playing out over Bluetooth HFP / WS."""
+        if self._closed or self._playback_ends_at <= 0.0:
+            return 0.0
+        target = self._playback_ends_at + max(0.0, tail_pad_s)
+        t_start = time.monotonic()
+        remaining = target - t_start
+        if remaining <= 0.0:
+            return 0.0
+        logger.info(
+            "Waiting %.2fs for cellular audio playback to finish before hangup on %s (mode=%s)",
+            remaining,
+            self.call_id,
+            self.audio_bridge_mode,
+        )
+        while not self._closed:
+            if cancel_event is not None and cancel_event.is_set():
+                break
+            left = target - time.monotonic()
+            if left <= 0.0:
+                break
+            await asyncio.sleep(min(0.1, left))
+        return round(time.monotonic() - t_start, 3)
+
     async def cancel_active_turn(self) -> None:
+        self._playback_ends_at = 0.0
         if self._active_cancel is not None:
             self._active_cancel.set()
         if self._active_task is not None and not self._active_task.done():
@@ -569,7 +608,19 @@ class CellularCallSession:
             "tts_chunks_sent": chunks_sent,
         })
         if should_end:
-            await self.emit_json({"type": "hangup_call", "call_id": self.call_id, "reason": "caller_silence"})
+            self.is_ai_speaking = True
+            try:
+                if chunks_sent > 0:
+                    await self.wait_for_playback_drain(cancel_event=cancel_event, tail_pad_s=1.2)
+            finally:
+                self.is_ai_speaking = False
+            if not cancel_event.is_set() and not self._closed:
+                await self.emit_json({
+                    "type": "hangup_call",
+                    "call_id": self.call_id,
+                    "reason": "caller_silence",
+                    "delay_ms": 600,
+                })
 
     async def _run_conversation_turn(
         self,
@@ -818,7 +869,19 @@ class CellularCallSession:
                 "metrics": metrics,
             })
             if should_end_session:
-                await self.emit_json({"type": "hangup_call", "call_id": self.call_id, "reason": "session_complete"})
+                self.is_ai_speaking = True
+                try:
+                    if chunks_sent > 0:
+                        await self.wait_for_playback_drain(cancel_event=cancel_event, tail_pad_s=1.2)
+                finally:
+                    self.is_ai_speaking = False
+                if not cancel_event.is_set() and not self._closed:
+                    await self.emit_json({
+                        "type": "hangup_call",
+                        "call_id": self.call_id,
+                        "reason": "session_complete",
+                        "delay_ms": 600,
+                    })
         except asyncio.CancelledError:
             raise
         except Exception as exc:

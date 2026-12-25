@@ -116,7 +116,7 @@ async def cellular_bridge_ws(websocket: WebSocket) -> None:
             if raw_bytes is not None:
                 # Ignore inbound frames while AI is actively playing over speakerphone acoustic bridge
                 # unless client explicitly sends a `cancel` barge-in message
-                if session.is_ai_speaking:
+                if session.is_playback_active:
                     continue
                 vad_res = session.vad.push_pcm16(raw_bytes, input_sample_rate=session.input_sample_rate)
                 if vad_res["speech_started"]:

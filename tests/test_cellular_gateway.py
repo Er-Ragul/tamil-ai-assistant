@@ -5,6 +5,7 @@ from __future__ import annotations
 import struct
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
 from app.audio.processing import resample_to_16k
@@ -173,3 +174,39 @@ def test_cellular_ws_full_duplex_greeting_pcm2_audio_and_silero_vad() -> None:
     pkt = encode_pcm2_packet(wav, sr, target_sample_rate=8000)
     assert pkt[:4] == PCM2_MAGIC
     assert struct.unpack("<I", pkt[4:8])[0] == 8000
+
+
+@pytest.mark.asyncio
+async def test_cellular_waits_for_confirmation_audio_drain_before_hangup() -> None:
+    """Regression test: booking confirmation audio must finish playing before hangup_call is sent."""
+    import asyncio
+    import time
+    from app.services.cellular_service import CellularCallSession
+
+    sent_audio: list[bytes] = []
+
+    async def _send_bytes(b: bytes) -> None:
+        sent_audio.append(b)
+
+    sess = CellularCallSession(
+        call_id="cell-drain-test",
+        caller_number="+917010623482",
+        output_sample_rate=24000,
+        send_bytes=_send_bytes,
+    )
+
+    # Simulate 2 consecutive spoken segments (progress_msg 0.25s + confirmation 0.30s = 0.55s total)
+    sr = 24000
+    seg1 = np.zeros(int(sr * 0.25), dtype=np.float32)
+    seg2 = np.zeros(int(sr * 0.30), dtype=np.float32)
+    t0 = time.monotonic()
+    await sess.emit_audio(seg1, sr)
+    await sess.emit_audio(seg2, sr)
+    assert len(sent_audio) == 2
+    assert sess.is_playback_active is True
+
+    waited = await sess.wait_for_playback_drain(tail_pad_s=0.15)
+    elapsed = time.monotonic() - t0
+    assert waited >= 0.55
+    assert elapsed >= 0.65
+

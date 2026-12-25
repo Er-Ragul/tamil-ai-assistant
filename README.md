@@ -26,7 +26,7 @@ Powered by **Silero VAD v5** (ONNX), **`shrirajh/parakeet-tamil-kili`** (INT8 ON
 ```mermaid
 flowchart LR
     subgraph Inputs["Call Channels (Concurrent)"]
-        WEB["Web Browser (LAN HTTPS)\nWebRTC DataChannels + Silero VAD"]
+        WEB["Web Browser (LAN HTTPS)\nBinary WebSocket (/ws/conversation) + Silero VAD"]
         CELL["Android SIM / SIP App (androidsip)\nBluetooth HFP or WebSocket /ws/cellular"]
     end
 
@@ -55,8 +55,8 @@ flowchart LR
 
 ## 2. Key Features
 
-- **Dual-Channel Voice Calling (Web + Cellular SIM / SIP):**
-  - **Web UI (Phone-Call Style):** Minimal responsive interface featuring your configurable `AI_TITLE`, microphone toggle, and live chat transcript. Auto-greets when the mic turns on, prompts the caller on prolonged silence (`USER_RESPONSE_WAIT_SECONDS`), supports instant barge-in interruption, and auto-mutes & resets cleanly when a conversation wraps up.
+- **Dual-Channel Voice Calling (Full-Duplex Binary WebSocket + Cellular SIM / SIP):**
+  - **Web UI (Phone-Call Style over Binary WebSocket):** Minimal responsive interface featuring your configurable `AI_TITLE`, microphone toggle, and live chat transcript over a single full-duplex Binary WebSocket (`/ws/conversation` — streaming raw 16 kHz int16 mic PCM upstream, atomic 24 kHz int16 Ninada TTS PCM downstream, and JSON control events with zero `aiortc`/FFmpeg/UDP overhead). Auto-greets when the mic turns on, prompts the caller on prolonged silence (`USER_RESPONSE_WAIT_SECONDS`), supports instant barge-in interruption, and auto-mutes & resets cleanly when a conversation wraps up.
   - **Cellular SIM & SIP Gateway (`androidsip/`):** Expo React Native app (100% vanilla JS UI + native Kotlin modules) that answers incoming SIM calls (controlled by an in-app permission switch and `.env` `ENABLE_CELLULAR_CALLS=true/false`), supports an embedded RFC 3261 SIP Trunk (`UDP 5060`), and streams clear two-way caller audio digitally over **Bluetooth HFP** (`CELLULAR_AUDIO_BRIDGE=bluetooth_hfp`) or LAN WebSocket (`app_ws`).
 - **Switchable Local LLMs (`LLM_MODEL` in `.env`):**
   - Switch between **`qwen3.5:2b`** (default, ~1.22 GB `Q4_K_M`), **`gemma4:e2b`** (~2.84 GB `Q4_0`), or any custom Hugging Face GGUF spec (`org/repo[:file_or_quant]`) — automatically downloaded into `models_cache/` on startup.
@@ -83,8 +83,8 @@ All models are downloaded once into `./models_cache` and run completely offline 
 | :--- | :--- | :--- | :--- |
 | **VAD** | `onnx-community/silero-vad` (Silero VAD v5) | Browser WASM + Backend ONNX Runtime CPU | ~2.2 MB |
 | **STT** | `shrirajh/parakeet-tamil-kili` (INT8) | Pure ONNX Runtime CPU + NumPy TDT | ~919 MB |
-| **LLM (Default)** | `unsloth/Qwen3.5-2B-GGUF` (`qwen3.5:2b`, `Q4_K_M`) | Local `llama-server` (`127.0.0.1:8080`) | ~1.22 GB |
-| **LLM (Alt)** | `ggml-org/gemma-4-E2B-it-GGUF` (`gemma4:e2b`, `Q4_0`) | Local `llama-server` (`127.0.0.1:8080`) | ~2.84 GB |
+| **LLM (Default)** | `ggml-org/gemma-4-E2B-it-GGUF` (`gemma4:e2b`, `Q4_0`) | Local `llama-server` (`127.0.0.1:8080`) | ~1.22 GB |
+| **LLM (Alt)** | `unsloth/Qwen3.5-2B-GGUF` (`qwen3.5:2b`, `Q4_K_M`) | Local `llama-server` (`127.0.0.1:8080`) | ~2.84 GB |
 | **TTS** | `gnumanth/ninada` (v5.1.2 24 kHz) | Pure ONNX Runtime CPU (Studio HiFi-GAN / Mobile iSTFTNet) | ~155 MB |
 
 ### Prerequisites
@@ -145,7 +145,7 @@ LD_LIBRARY_PATH=./runtime/llama.cpp ./runtime/llama.cpp/llama-server \
   --alias qwen3.5:2b --host 127.0.0.1 --port 8080 -c 2048 -np 1 --threads 4 \
   --jinja --reasoning off --reasoning-budget 0
 
-# Terminal 2 — FastAPI Backend (WebRTC + Cellular Gateway)
+# Terminal 2 — FastAPI Backend (Full-Duplex Binary WebSocket + Cellular Gateway)
 PYTHONPATH=backend backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 # Terminal 3 — Vite Frontend
@@ -249,17 +249,16 @@ tamil-voice-ai/
 ├── n8n_api/
 │   └── ai-middleware.json          # n8n + MongoDB workflow (book/check/reschedule/cancel/revoke)
 ├── backend/
-│   ├── requirements.txt            # FastAPI, aiortc, onnxruntime, numpy, scipy, httpx
+│   ├── requirements.txt            # FastAPI, websockets, onnxruntime, numpy, scipy, httpx (zero aiortc/FFmpeg)
 │   └── app/
 │       ├── main.py                 # FastAPI entrypoint, static UI & /models, /ort routes
-│       ├── config/                 # Settings, PromptManager, PersonaToolsRegistry
+│       ├── config/                 # Settings, PromptManager, PersonaToolsRegistry, StateConfig
 │       ├── models/                 # Model registry (Qwen/Gemma/Parakeet/Ninada/VAD) & downloader
-│       ├── services/               # STT, TTS, Tamil normalizer, LLM, booking tools, memory,
-│       │                           # WebRTC, Cellular gateway & Bluetooth HFP bridge
-│       └── api/                    # REST (/api/*), WebRTC (/ws/webrtc/signal), Cellular (/ws/cellular)
-├── frontend/                       # Minimal responsive React + TypeScript + Vite Web UI
+│       ├── services/               # STT, TTS, Tamil normalizer, NLP state processor, LLM, booking tools,
+│       │                           # memory, Binary WebSocket voice engine, Cellular & Bluetooth HFP bridge
+│       └── api/                    # REST (/api/*), Binary WebSocket (/ws/conversation), Cellular (/ws/cellular)
+├── frontend/                       # Minimal responsive React + TypeScript + Vite Web UI (wsClient.ts)
 ├── androidsip/                     # Expo React Native (JS UI + Kotlin native) SIM/SIP Android app
-├── MinOS/                          # Ultra-slim Alpine Linux custom OS appliance for bare-metal & hypervisors
 ├── scripts/                        # setup_linux.sh, start_linux.sh, setup_windows.bat, start_windows.bat
 ├── tests/                          # Backend & frontend automated test suites
 ├── runtime/llama.cpp/              # Local llama-server binary (ignored by git)
@@ -279,11 +278,11 @@ tamil-voice-ai/
 | `GET` / `PUT` | `/api/prompt` | Read or update `prompts/system_prompt.txt` (hot-reloaded) |
 | `GET` / `POST` | `/api/models/status`, `/api/models/{id}/load`, `/api/models/unload-all` | Inspect, load, or unload local AI models |
 | `POST` | `/api/stt/transcribe`, `/api/tts/generate`, `/api/chat` | Direct STT, 24 kHz TTS, and local LLM endpoints |
-| `WS` | `/ws/webrtc/signal` | Primary WebRTC DataChannel signaling (`mic`, `audio`, `events`) |
-| `GET` / `POST` | `/api/webrtc/ice-config`, `/api/webrtc/offer`, `/api/webrtc/status` | WebRTC HTTP signaling fallback & session diagnostics |
+| `WS` | `/ws/conversation` | Full-duplex Binary WebSocket (16 kHz int16 mic PCM upstream, 24 kHz int16 TTS PCM downstream + JSON events) |
+| `GET` / `DELETE` | `/api/ws/status`, `/api/ws/replay/{session_id}/{turn_id}`, `/api/ws/sessions/{session_id}` | Active WebSocket voice session diagnostics, 24 kHz WAV reply replay, and session teardown |
 | `GET` | `/api/cellular/status` | Cellular gateway toggle state (`ENABLE_CELLULAR_CALLS`) & active calls |
 | `GET` / `POST` | `/api/cellular/bluetooth/status`, `/api/cellular/bluetooth/discoverable` | Bluetooth HFP adapter, paired phone, & PipeWire virtual sink readiness |
-| `WS` / `POST` | `/ws/cellular`, `/api/cellular/offer`, `/api/cellular/hangup/{call_id}` | Real-time cellular/SIP call signaling, PCM audio bridge, and remote hangup |
+| `WS` / `POST` | `/ws/cellular`, `/api/cellular/hangup/{call_id}` | Real-time cellular/SIP call signaling, PCM audio bridge, and remote hangup |
 
 ---
 
@@ -291,7 +290,7 @@ tamil-voice-ai/
 
 ### Running Automated Tests
 ```bash
-# Backend unit & integration tests (STT, TTS, LLM, Personas, Booking tools, WebRTC, Cellular)
+# Backend unit & integration tests (STT, TTS, LLM, NLP States, Personas, Booking tools, Binary WebSocket, Cellular)
 PYTHONPATH=backend backend/.venv/bin/pytest -v tests/
 
 # Frontend unit tests & production build check
