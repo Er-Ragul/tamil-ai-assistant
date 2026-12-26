@@ -170,7 +170,7 @@ def test_tts_pronounces_all_numeric_formats_in_english_including_attached_and_ph
     )
     assert any("நைன்ட்டி எய்ட் பாயிண்ட் சிக்ஸ்" in c for c, _, _ in n3_clauses)
     n3 = " ".join(c for c, _, _ in n3_clauses)
-    assert "டென் தர்ட்டி, ஏ எம்" in n3
+    assert "டென் தர்ட்டி ஏ எம்" in n3
     assert "ஒன் தவுசண்ட் ஃபைவ் ஹண்ட்ரெட் ரூபீஸ்" in n3
     assert "நைன்ட்டி எய்ட் பாயிண்ட் சிக்ஸ்" in n3
     assert "ட்வென்ட்டி ஃபைவ் பர்சன்ட்" in n3
@@ -273,7 +273,7 @@ def test_tts_medical_departments_specialists_and_all_19_doctors_phonetics() -> N
         "நெஃப்ராலஜி",
         "ஆன்காலஜி",
         "சைக்கியாட்ரி",
-        "ஸ்பெஷலிஸ்ட்ஸ்",
+        "ஸ்பெஷலிஸ்ட்",
         "டிபார்ட்மென்ட்",
     ):
         assert expected in norm_dir, f"Expected {expected!r} in {norm_dir!r}"
@@ -329,11 +329,44 @@ def test_tts_numeric_pacing_cushion_and_natural_pauses() -> None:
     assert age_ls >= plain_ls + 0.08
     assert phone_ls >= plain_ls + 0.12
 
-    # Natural micro-pauses before phone digits & AM/PM, plus natural "hours" -> "அவர்ஸ்"
+    # Natural flowing AM/PM without mid-time stutter commas, plus natural "hours" -> "அவர்ஸ்"
     norm_hours = tts.normalize_clause("Daily morning 8 AM-ல இருந்து night 9 PM வரைக்கும். 24 hours open.", lang="ta")
     assert "அவர்ஸ்" in norm_hours
-    assert "எய்ட், ஏ எம்ல" in norm_hours
-    assert "நைன், பி எம்" in norm_hours
+    assert "எய்ட் ஏ எம்ல" in norm_hours
+    assert "நைன் பி எம்" in norm_hours
+
+    norm_half = tts.normalize_clause(
+        "Dr. Manjula S 10:30 AM-ல இருந்து 1:30 PM வரைக்கும் available-ஆ இருப்பாங்க. நீங்க அந்த time-குள்ள வந்துடுங்க.",
+        lang="ta",
+    )
+    assert "டாக்டர் மஞ்சுளா, எஸ்" in norm_half
+    assert "மஞ்சுளா ச்" not in norm_half
+    assert "டென் தர்ட்டி ஏ எம்ல" in norm_half
+    assert "ஒன் தர்ட்டி பி எம்" in norm_half
+    assert "டைமுக்குள்ள" in norm_half
+    assert "டைம்குள்ள" not in norm_half
+
+    # Question/exclamation prosody preserved into Ninada's native punctuation vocab
+    norm_q = tts.normalize_clause("உங்களுக்கு எந்த doctor availability பத்தி தெரிஞ்சுக்கணும்?", lang="ta")
+    assert norm_q.endswith("?")
+    assert "அவைலபிலிட்டி" in norm_q
+    tts.load(download_if_missing=False)
+    q_ids = tts._encode_ninada_ids(norm_q, "ta")
+    q_id = tts._vocabs["ta"]["char_to_id"]["?"]
+    assert q_id in q_ids[0].tolist()
+
+    # Synthesize real mixed Tamil-English question & confirmation audio (both Male & Female)
+    for spk in (0, 1):
+        res_mix = tts.synthesize_wav(
+            "General Medicine-க்கு Dr. Arun Prasath இருக்காங்க, அவங்க 9 AM-ல இருந்து 5 PM வரைக்கும் available-ஆ இருப்பாங்க. "
+            "அவங்களுக்கு appointment book பண்ணலாமா?",
+            speaker_id=spk,
+            emotion_id=1,
+        )
+        assert res_mix.sample_rate == 24000
+        assert res_mix.duration_s > 2.0
+        audio, _ = sf.read(io.BytesIO(res_mix.wav_bytes), dtype="float32")
+        assert float(np.sqrt(np.mean(np.square(audio)))) > 0.05
 
     norm_phone = tts.normalize_clause("உங்க phone number 9025797160 correct-ஆ?", lang="ta")
     assert "நம்பர், நைன் ஜீரோ டூ ஃபைவ் செவன், நைன் செவன் ஒன் சிக்ஸ் ஜீரோ" in norm_phone

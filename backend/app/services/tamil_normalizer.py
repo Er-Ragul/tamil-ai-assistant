@@ -470,7 +470,7 @@ _LOANWORD_DICT: Dict[str, str] = {
     "department": "டிபார்ட்மென்ட்",
     "departments": "டிபார்ட்மென்ட்ஸ்",
     "specialist": "ஸ்பெஷலிஸ்ட்",
-    "specialists": "ஸ்பெஷலிஸ்ட்ஸ்",
+    "specialists": "ஸ்பெஷலிஸ்ட்",
     "consultation": "கன்சல்டேஷன்",
     "consult": "கன்சல்ட்",
     "heart": "ஹார்ட்",
@@ -715,6 +715,7 @@ _LOANWORD_DICT: Dict[str, str] = {
     "free": "ஃப்ரீ",
     "slot": "ஸ்லாட்",
     "available": "அவைலபிள்",
+    "availability": "அவைலபிலிட்டி",
     "zero": "ஜீரோ",
     "one": "ஒன்",
     "two": "டூ",
@@ -1046,7 +1047,7 @@ _TAMIL_INITIAL_DOT_RE = re.compile(
     r"(?<![\u0B80-\u0BFF])(ஏ|பீ|சீ|டீ|ஈ|எஃப்|ஜீ|ஹெச்|ஐ|ஜே|கே|எல்|எம்|என்|ஓ|க்யூ|ஆர்|எஸ்|யூ|வீ|டபிள்யூ|எக்ஸ்|வை|ஸெட்)\.\s*(?=[\u0B80-\u0BFF])"
 )
 _TRAILING_INITIAL_RE = re.compile(
-    r"(?<=[A-Za-z\u0B80-\u0BFF]{2})\s+([A-Z])\.?(?=(?:\s*(?:[,.)\]?!]|$|\(|[\u0B80-\u0BFF]|\b(?:doctor|டாக்டர்)\b)|-[\u0B80-\u0BFF]))"
+    r"(?<=[A-Za-z\u0B80-\u0BFF]{2})\s+([A-Z])\.?(?=(?:\s*(?:[,.)\]?!\d]|$|\(|[\u0B80-\u0BFF]|\b(?:doctor|டாக்டர்)\b)|-[\u0B80-\u0BFF]))"
 )
 
 

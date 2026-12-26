@@ -125,8 +125,11 @@ _DEFAULT_STATE_TEMPLATES: Dict[str, List[str]] = {
         "சரிங்க, உங்க details வச்சு இப்போ appointment book பண்ணிட்டு இருக்கேன், ஒரு நிமிஷம்.",
     ],
     "Confirmation": [
-        "இப்போ உங்க appointment confirm ஆயிடுச்சு. நீங்க இந்த specific time-க்கு வந்துடுங்க.",
-        "Confirm ஆயிடுச்சு, doctor உங்களுக்காக wait பண்ணுவாங்க.",
+        "இப்போ உங்க appointment confirm ஆயிடுச்சு. Hospital timing 8 AM-ல இருந்து 9 PM வரைக்கும் இருக்கும், நீங்க அந்த time-குள்ள வந்துடுங்க.",
+        "Confirm ஆயிடுச்சுங்க, doctor உங்களுக்காக wait பண்ணுவாங்க. Hospital timing 8 AM-ல இருந்து 9 PM வரைக்கும் இருக்கும், நீங்க அந்த time-குள்ள வந்துடுங்க.",
+    ],
+    "Confirmation With Doctor Timing": [
+        "இப்போ உங்க appointment confirm ஆயிடுச்சு. {doctor} {timing} வரைக்கும் available-ஆ இருப்பாங்க, நீங்க அந்த time-குள்ள வந்துடுங்க.",
     ],
     "Ask Lookup Phone": [
         "சரிங்க, appointment check பண்றதுக்கு முதல்ல உங்க registered phone number சொல்ல முடியுமா?",
@@ -241,7 +244,13 @@ _DEFAULT_STATE_TEMPLATES: Dict[str, List[str]] = {
         "சரிங்க, {doctor_summary} இருக்காங்க. எல்லா doctor-க்கும் சேர்த்து book பண்ணலாமா, இல்ல முதல்ல எந்த doctor-க்கு book பண்ணலாம்னு சொல்றீங்களா?",
     ],
     "Doctor Selected": [
-        "சரிங்க, {doctor} ({department}) doctor-க்கு note பண்ணிட்டேன்.",
+        "சரிங்க, {doctor} ({department}) doctor {timing} available-ஆ இருக்காங்க, note பண்ணிட்டேன்.",
+    ],
+    "Doctor Unavailable": [
+        "Sorry-ங்க, {doctor} இப்போ available-ஆ இல்ல. வேற ஏதாவது doctor-க்கு appointment book பண்ணணுமா?",
+    ],
+    "Doctor Unavailable With Alternative": [
+        "Sorry-ங்க, {doctor} இப்போ available-ஆ இல்ல. ஆனா {department}-க்கு {alternatives} ({alternative_timing}) available-ஆ இருக்காங்க. இவங்களுக்கு appointment book பண்ணலாமா?",
     ],
     "Duplicate Appointment Found": [
         "இந்த {phone} phone number-ல {date} ஏற்கனவே {who} appointment book ஆயிருக்குங்க. அந்த existing appointment-அ update பண்ணலாமா, இல்ல additional-ஆ இன்னொரு appointment add பண்ணலாமா?",
@@ -391,6 +400,8 @@ class AppointmentMemoryState:
     consultation_reason: Optional[str] = None
     doctor_name: Optional[str] = None
     department: Optional[str] = None
+    doctor_timing: Optional[str] = None
+    suggested_alternative_doctor: Optional[Dict[str, Any]] = None
     appointment_date: Optional[str] = None
     new_appointment_date: Optional[str] = None
     phone_number: Optional[str] = None
@@ -428,6 +439,8 @@ class AppointmentMemoryState:
             "health_issue": self.consultation_reason,
             "doctor_name": self.doctor_name,
             "department": self.department,
+            "doctor_timing": self.doctor_timing,
+            "suggested_alternative_doctor": self.suggested_alternative_doctor,
             "appointment_date": self.appointment_date,
             "new_appointment_date": self.new_appointment_date,
             "phone_number": self.phone_number,
@@ -559,7 +572,7 @@ _BARE_AGE_RE = re.compile(r"^\s*(\d{1,3})\s*[.,!?]*\s*$")
 _NAME_EXPLICIT_PATTERNS = [
     re.compile(
         r"(?:(?:என்|என்னோட|என்னுடைய|அவங்க|அவங்களோட|அவரோட|பேஷண்ட்(?:-?ஓட)?|patient(?:'s|-?ஓட)?)\s*(?:பேரு|பேறு|பேரி|பேர|பேர்|பெயர்|name)|"
-        r"எம்பேரு|எம்பேறு|எம்பேரி|எம்பேர|எம்பேர்|பேரு|பேறு|பேரி|பேர|பேர்|பெயர்)\s*[:\-]?\s*"
+        r"எம்பேரு|எம்பேறு|எம்பேரி|எம்பேர|எம்பேர்|எம்பெரர்|பேரு|பேறு|பேரி|பேர|பேர்|பெயர்)\s*[:\-]?\s*"
         r"(?:(?:வந்துட்டு|வந்துட்ட|வந்துது|வந்து|பாத்தீங்கன்னா|பார்த்தீங்கன்னா|அதாவது|என்னன்னா|சொல்லப்போனா|ஆக்சுவலா|ஆக்சுவலி|actually|is)\s+)*"
         r"((?:[A-Za-z]\.\s*){0,2}[^\d,.;?!\n]{2,36})",
         re.IGNORECASE,
@@ -692,7 +705,8 @@ _EMERGENCY_RE = re.compile(
 )
 
 _MEDICINE_RE = re.compile(
-    r"மாத்திரை|மருந்து|டேப்லெட்|சிரப்|\b(?:medicine|tablet|tablets|pills?|syrup|paracetamol|dolo|antibiotic|prescribe)\b",
+    r"மாத்திரை|மருந்து|டேப்லெட்|சிரப்|"
+    r"(?<!general\s)(?<!internal\s)\bmedicine\b|\b(?:tablet|tablets|pills?|syrup|paracetamol|dolo|antibiotic|prescribe)\b",
     re.IGNORECASE,
 )
 
@@ -703,15 +717,17 @@ _TIMINGS_RE = re.compile(
 
 _DOCTOR_DIRECTORY_RE = re.compile(
     r"என்ன\s*(?:doctor|டாக்டர்)|எந்த\s*(?:doctor|டாக்டர்)|"
-    r"(?:doctor|டாக்டர்)[\-\s]*(?:லாம்|எல்லாம்|பேரு|பெயர்|list|names?|available)|"
-    r"\b(?:available\s+doctors?|doctors?\s+available|doctors?\s+list|which\s+doctor|what\s+doctors?|specialists?\s+available)\b|"
+    r"(?:doctor|டாக்டர்)s?[\-\s]*(?:லாம்|எல்லாம்|பேரு|பெயர்|list|names?|available|availability|timing|timings)|"
+    r"(?:doctor|டாக்டர்)[\-\s]*ஓட\s*(?:availability|timing|timings|நேரம்)|"
+    r"இன்னைக்கு\s*(?:doctor|டாக்டர்)s?\s*(?:இருக்காங்களா|available|availability)|"
+    r"\b(?:available\s+doctors?|doctors?\s+available|doctors?\s+availability|doctors?\s+list|which\s+doctor|what\s+doctors?|specialists?\s+available)\b|"
     r"யார்\s*யார்\s*இருக்காங்க",
     re.IGNORECASE,
 )
 
 _DOCTOR_QUESTION_RE = re.compile(
     r"யாராச்சு|யாராவது|இருக்காங்களா|இருக்காங்க|வாய்ப்பு|எந்த\s*(?:doctor|டாக்டர்)|என்ன\s*(?:doctor|டாக்டர்)|"
-    r"பேரு\s*என்ன|பெயர்\s*என்ன|available|\?",
+    r"பேரு\s*என்ன|பெயர்\s*என்ன|available|availability|timing|timings|டைமிங்|தெரிஞ்சுக்க|\?",
     re.IGNORECASE,
 )
 
@@ -1095,9 +1111,22 @@ def _extract_name(text: str, prev_assistant: str, *, has_existing_name: bool = F
     if _CALLER_IDENTITY_RE.search(text):
         return None
     # Never extract a patient name from a doctor-name inquiry like "எந்த doctor-அ பாக்கலாம் பேரு என்னன்னு சொல்லுங்க"
-    if _DOCTOR_DIRECTORY_RE.search(text) or (
-        re.search(r"doctor|டாக்டர்", text, re.IGNORECASE)
-        and re.search(r"பேரு\s*என்ன|பெயர்\s*என்ன|name\s*(?:what|என்ன)", text, re.IGNORECASE)
+    # UNLESS the caller explicitly introduces themselves ("என் பேரு ராகுல்", "எம்பேரு/எம்பெரர் ராகுல்", "my name is Rahul")
+    has_explicit_self_intro = bool(
+        re.search(
+            r"(?:என்|என்னோட|என்னுடைய)\s*(?:பேரு|பேறு|பேரி|பேர|பேர்|பெயர்|name)|"
+            r"எம்பேரு|எம்பேறு|எம்பேரி|எம்பேர|எம்பேர்|எம்பெரர்|"
+            r"\b(?:my\s+name\s+is|i\s+am|i'm)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+    if not has_explicit_self_intro and (
+        _DOCTOR_DIRECTORY_RE.search(text)
+        or (
+            re.search(r"doctor|டாக்டர்", text, re.IGNORECASE)
+            and re.search(r"பேரு\s*என்ன|பெயர்\s*என்ன|name\s*(?:what|என்ன)", text, re.IGNORECASE)
+        )
     ):
         return None
     for pat in _NAME_EXPLICIT_PATTERNS:
@@ -1700,6 +1729,8 @@ def build_hospital_memory_state(
         state.consultation_reason = prior_booking.get("health_issue") or None
         state.doctor_name = prior_booking.get("doctor_name") or None
         state.department = prior_booking.get("department") or None
+        state.doctor_timing = prior_booking.get("doctor_timing") or None
+        state.suggested_alternative_doctor = prior_booking.get("suggested_alternative_doctor") or None
         state.appointment_date = prior_booking.get("appointment_date") or None
         state.new_appointment_date = prior_booking.get("new_appointment_date") or None
         state.phone_number = prior_booking.get("phone_number") or None
@@ -1730,7 +1761,7 @@ def build_hospital_memory_state(
     else:
         all_msgs = list(prior_msgs) + [{"role": "user", "content": current_user_text}]
 
-    from app.config.state_config import get_persona_states_registry
+    from app.config.state_config import format_timing_for_speech, get_persona_states_registry
 
     states_reg = get_persona_states_registry()
     last_assistant = prior_last_assistant
@@ -1777,6 +1808,8 @@ def build_hospital_memory_state(
             state.consultation_reason = None
             state.doctor_name = None
             state.department = None
+            state.doctor_timing = None
+            state.suggested_alternative_doctor = None
             state.duplicate_appointment = None
             state.booking_mode = None
             state.appointment_date = None
@@ -2226,7 +2259,14 @@ def build_hospital_memory_state(
 
         is_multi_doctor_req = bool(
             (matched_by_name and len(matched_docs) >= 2)
-            or (len(grouped_docs) >= 2 and (matched_by_name or is_explicit_specialty or has_doctor_word))
+            or (
+                len(grouped_docs) >= 2
+                and (
+                    matched_by_name
+                    or is_explicit_specialty
+                    or bool(_MULTI_DOCTOR_ALL_RE.search(content))
+                )
+            )
         )
         is_single_doctor_req = bool(
             not is_multi_doctor_req
@@ -2247,6 +2287,31 @@ def build_hospital_memory_state(
                 doctor_action_current = "multi_confirmed"
                 if state.doctor_name:
                     extracted_on_current["doctor_name"] = state.doctor_name
+        elif (
+            state.suggested_alternative_doctor is not None
+            and not is_multi_doctor_req
+            and not matched_by_name
+            and (_AFFIRM_RE.match(content) or re.search(r"book\s*பண்|புக்\s*பண்|ஆமா|சரி", content, re.IGNORECASE))
+        ):
+            alt = state.suggested_alternative_doctor
+            state.doctor_name = str(alt.get("name") or "").strip() or None
+            state.department = str(alt.get("department") or "").strip() or None
+            state.doctor_timing = str(alt.get("available_timing") or "").strip() or None
+            state.suggested_alternative_doctor = None
+            state.booking_for_known = True
+            state.already_verified = False
+            if state.department and not state.consultation_reason:
+                state.consultation_reason = _dept_consultation_reason(state.department)
+            if is_current and state.doctor_name:
+                extracted_on_current["doctor_name"] = state.doctor_name
+                if state.department:
+                    extracted_on_current["department"] = state.department
+                doctor_action_current = "selected"
+                doctor_reply_data = {
+                    "doctor": state.doctor_name,
+                    "department": state.department or "General Consultation",
+                    "timing": format_timing_for_speech(state.doctor_timing),
+                }
         elif asked_inquiry_doc_prev and not is_multi_doctor_req and not matched_by_name and (
             _AFFIRM_RE.match(content)
             or re.search(r"book\s*பண்|புக்\s*பண்|ஆமா|சரி", content, re.IGNORECASE)
@@ -2260,90 +2325,194 @@ def build_hospital_memory_state(
                 if state.doctor_name:
                     extracted_on_current["doctor_name"] = state.doctor_name
         elif is_multi_doctor_req:
-            if matched_by_name:
-                selected_names = [d.name for d in matched_docs]
-            else:
-                selected_names = [docs[0].name for _, docs in grouped_docs]
-            dept_labels = [grp for grp, _ in grouped_docs]
-            state.doctor_name = ", ".join(dict.fromkeys(selected_names))
-            state.department = ", ".join(dict.fromkeys(dept_labels))
-            state.booking_for_known = True
-            state.already_verified = False
-            if (
-                not state.consultation_reason
-                or is_private_decline
-                or (is_current and corrected_field_current and ("Issue" in corrected_field_current or "Doctor" in corrected_field_current))
-            ):
-                state.consultation_reason = _dept_consultation_reason(state.department)
-            if is_current:
-                extracted_on_current["doctor_name"] = state.doctor_name
-                extracted_on_current["department"] = state.department
-                if corrected_field_current and ("Doctor" in corrected_field_current or "Issue" in corrected_field_current):
-                    corrected_field_current = None
-                if len(grouped_docs) >= 2:
-                    summary_parts = [f"{grp}-க்கு {', '.join(d.name for d in docs)}" for grp, docs in grouped_docs]
-                    doctor_summary = ", ".join(summary_parts[:-1]) + f" மற்றும் {summary_parts[-1]}"
+            avail_grouped: List[Tuple[str, List[Any]]] = []
+            unavail_names: List[str] = []
+            for grp, docs in grouped_docs:
+                av = [d for d in docs if getattr(d, "available", True)]
+                unav = [d for d in docs if not getattr(d, "available", True)]
+                if av:
+                    avail_grouped.append((grp, av))
                 else:
-                    grp0, docs0 = grouped_docs[0]
-                    doctor_summary = f"{grp0}-க்கு {', '.join(d.name for d in docs0)}"
-                doctor_action_current = "multiple"
-                doctor_reply_data = {"doctor_summary": doctor_summary}
-        elif is_doc_directory and not matched_docs:
-            state.already_verified = False
-            if is_current:
-                doctor_action_current = "directory"
-        elif is_single_doctor_req:
-            grp0, docs0 = grouped_docs[0]
-            wants_direct_select = bool(
-                matched_by_name
-                or is_private_decline
-                or (
-                    len(docs0) == 1
-                    and not (
-                        is_doc_question
-                        and not re.search(r"பாக்கணும்|பார்க்கணும்|book|புக்|மாத்த|change", content, re.IGNORECASE)
-                    )
+                    unavail_names.extend(d.name for d in unav)
+                if matched_by_name and unav:
+                    for d in unav:
+                        if d.name not in unavail_names:
+                            unavail_names.append(d.name)
+
+            if not avail_grouped:
+                state.doctor_name = None
+                state.doctor_timing = None
+                state.suggested_alternative_doctor = None
+                state.already_verified = False
+                if is_current:
+                    doctor_action_current = "unavailable"
+                    doctor_reply_data = {"doctor": ", ".join(unavail_names or [d.name for d in matched_docs])}
+            else:
+                if matched_by_name:
+                    avail_named = [d for d in matched_docs if getattr(d, "available", True)]
+                    selected_docs = avail_named or [docs[0] for _, docs in avail_grouped]
+                else:
+                    selected_docs = [docs[0] for _, docs in avail_grouped]
+                selected_names = [d.name for d in selected_docs]
+                dept_labels = [grp for grp, _ in avail_grouped]
+                timings_unique = list(dict.fromkeys(getattr(d, "available_timing", "9:00 AM - 5:00 PM") for d in selected_docs))
+                state.doctor_name = ", ".join(dict.fromkeys(selected_names))
+                state.department = ", ".join(dict.fromkeys(dept_labels))
+                state.doctor_timing = timings_unique[0] if len(timings_unique) == 1 else ", ".join(
+                    f"{d.name} ({format_timing_for_speech(getattr(d, 'available_timing', ''))})" for d in selected_docs
                 )
-            )
-            if wants_direct_select:
-                chosen = docs0[0]
-                state.doctor_name = chosen.name
-                state.department = chosen.department
+                state.suggested_alternative_doctor = None
                 state.booking_for_known = True
                 state.already_verified = False
                 if (
                     not state.consultation_reason
                     or is_private_decline
                     or (is_current and corrected_field_current and ("Issue" in corrected_field_current or "Doctor" in corrected_field_current))
-                    or re.search(r"மாத்த|change", content, re.IGNORECASE)
                 ):
-                    state.consultation_reason = _dept_consultation_reason(chosen.department)
+                    state.consultation_reason = _dept_consultation_reason(state.department)
                 if is_current:
-                    extracted_on_current["doctor_name"] = chosen.name
-                    extracted_on_current["department"] = chosen.department
+                    extracted_on_current["doctor_name"] = state.doctor_name
+                    extracted_on_current["department"] = state.department
                     if corrected_field_current and ("Doctor" in corrected_field_current or "Issue" in corrected_field_current):
                         corrected_field_current = None
-                    doctor_action_current = "selected"
-                    doctor_reply_data = {"doctor": chosen.name, "department": chosen.department}
-            else:
-                state.department = grp0
-                state.doctor_name = ", ".join(d.name for d in docs0)
+                    def _fmt_doc_timing(doc_obj: Any) -> str:
+                        tm = format_timing_for_speech(getattr(doc_obj, "available_timing", ""))
+                        return f"{doc_obj.name} ({tm})"
+
+                    if len(avail_grouped) >= 2:
+                        summary_parts = [
+                            f"{grp}-க்கு {', '.join(_fmt_doc_timing(d) for d in docs)}"
+                            for grp, docs in avail_grouped
+                        ]
+                        doctor_summary = ", ".join(summary_parts[:-1]) + f" மற்றும் {summary_parts[-1]}"
+                    else:
+                        grp0, docs0 = avail_grouped[0]
+                        doctor_summary = f"{grp0}-க்கு {', '.join(_fmt_doc_timing(d) for d in docs0)}"
+                    if unavail_names:
+                        doctor_summary = f"{', '.join(unavail_names)} இப்போ available-ஆ இல்ல; ஆனா {doctor_summary}"
+                    doctor_action_current = "multiple"
+                    doctor_reply_data = {"doctor_summary": doctor_summary}
+        elif is_doc_directory and not matched_docs:
+            state.already_verified = False
+            if is_current:
+                doctor_action_current = "directory"
+        elif is_single_doctor_req:
+            grp0, docs0 = grouped_docs[0]
+            avail_docs0 = [d for d in docs0 if getattr(d, "available", True)]
+
+            # Case 1: Caller explicitly named a specific doctor who is currently UNAVAILABLE
+            if matched_by_name and docs0 and not getattr(docs0[0], "available", True):
+                unavail_doc = docs0[0]
+                alts = states_reg.get_available_alternatives(
+                    unavail_doc.department,
+                    exclude_names={unavail_doc.name},
+                    persona="RECEPTIONIST",
+                )
+                state.doctor_name = None
+                state.doctor_timing = None
+                state.already_verified = False
+                if alts:
+                    alt0 = alts[0]
+                    state.suggested_alternative_doctor = {
+                        "name": alt0.name,
+                        "department": alt0.department,
+                        "available_timing": alt0.available_timing,
+                    }
+                    if is_current:
+                        doctor_action_current = "unavailable_with_alt"
+                        doctor_reply_data = {
+                            "doctor": unavail_doc.name,
+                            "department": unavail_doc.department,
+                            "alternatives": ", ".join(a.name for a in alts),
+                            "alternative_timing": format_timing_for_speech(alt0.available_timing),
+                        }
+                else:
+                    state.suggested_alternative_doctor = None
+                    if is_current:
+                        doctor_action_current = "unavailable"
+                        doctor_reply_data = {"doctor": unavail_doc.name}
+            # Case 2: Caller asked for a specialty where NO doctors are currently available
+            elif not avail_docs0:
+                state.doctor_name = None
+                state.doctor_timing = None
+                state.suggested_alternative_doctor = None
                 state.already_verified = False
                 if is_current:
-                    extracted_on_current["department"] = grp0
-                    if corrected_field_current and "Doctor" in corrected_field_current:
-                        corrected_field_current = None
-                    doctor_action_current = "inquiry"
-                    doctor_reply_data = {
-                        "department": grp0,
-                        "doctors": ", ".join(d.name for d in docs0),
-                    }
+                    doctor_action_current = "unavailable"
+                    doctor_reply_data = {"doctor": f"{grp0} doctor"}
+            else:
+                wants_direct_select = bool(
+                    (
+                        matched_by_name
+                        and not (
+                            is_doc_question
+                            and not re.search(r"பாக்கணும்|பார்க்கணும்|book|புக்|மாத்த|change", content, re.IGNORECASE)
+                        )
+                    )
+                    or is_private_decline
+                    or (
+                        len(avail_docs0) == 1
+                        and not (
+                            is_doc_question
+                            and not re.search(r"பாக்கணும்|பார்க்கணும்|book|புக்|மாத்த|change", content, re.IGNORECASE)
+                        )
+                    )
+                )
+                if wants_direct_select:
+                    chosen = avail_docs0[0]
+                    state.doctor_name = chosen.name
+                    state.department = chosen.department
+                    state.doctor_timing = getattr(chosen, "available_timing", "9:00 AM - 5:00 PM")
+                    state.suggested_alternative_doctor = None
+                    state.booking_for_known = True
+                    state.already_verified = False
+                    if (
+                        not state.consultation_reason
+                        or is_private_decline
+                        or (is_current and corrected_field_current and ("Issue" in corrected_field_current or "Doctor" in corrected_field_current))
+                        or re.search(r"மாத்த|change", content, re.IGNORECASE)
+                    ):
+                        state.consultation_reason = _dept_consultation_reason(chosen.department)
+                    if is_current:
+                        extracted_on_current["doctor_name"] = chosen.name
+                        extracted_on_current["department"] = chosen.department
+                        if corrected_field_current and ("Doctor" in corrected_field_current or "Issue" in corrected_field_current):
+                            corrected_field_current = None
+                        doctor_action_current = "selected"
+                        doctor_reply_data = {
+                            "doctor": chosen.name,
+                            "department": chosen.department,
+                            "timing": format_timing_for_speech(state.doctor_timing),
+                        }
+                else:
+                    state.department = grp0
+                    state.doctor_name = ", ".join(d.name for d in avail_docs0)
+                    state.doctor_timing = getattr(avail_docs0[0], "available_timing", "9:00 AM - 5:00 PM")
+                    state.suggested_alternative_doctor = None
+                    state.already_verified = False
+                    if is_current:
+                        extracted_on_current["department"] = grp0
+                        if corrected_field_current and "Doctor" in corrected_field_current:
+                            corrected_field_current = None
+                        doctor_action_current = "inquiry"
+                        doctor_reply_data = {
+                            "department": grp0,
+                            "doctors": ", ".join(
+                                f"{d.name} ({format_timing_for_speech(getattr(d, 'available_timing', ''))})"
+                                for d in avail_docs0
+                            ),
+                        }
 
     state.extracted_fields = extracted_on_current
     cur = current_user_text.strip()
+    is_med_dept_phrase = bool(re.search(r"\b(?:general|internal)\s+medicine\b", cur, re.IGNORECASE))
+    is_doctor_avail_query = bool(
+        doctor_action_current is not None
+        or re.search(r"doctors?|டாக்டர்|availability", cur, re.IGNORECASE)
+    )
     state.is_emergency = bool(_EMERGENCY_RE.search(cur))
-    state.asked_medicine = bool(_MEDICINE_RE.search(cur))
-    state.asked_timings = bool(_TIMINGS_RE.search(cur))
+    state.asked_medicine = bool(_MEDICINE_RE.search(cur)) and not is_med_dept_phrase
+    state.asked_timings = bool(_TIMINGS_RE.search(cur)) and not is_doctor_avail_query
     state.is_goodbye = bool(_GOODBYE_RE.match(cur))
     is_audio_check = bool(_AUDIO_CHECK_RE.search(cur))
     state.user_confirmed = bool(
@@ -2483,22 +2652,70 @@ def build_hospital_memory_state(
         trimmed_follow = re.sub(r"^(?:சரிங்க|ஓகேங்க|OK-ங்க)[,\s]+", "", follow_up.strip(), flags=re.IGNORECASE)
         return f"{ack_date} {trimmed_follow}".strip()
 
+    def _resolve_live_doctor_timing() -> Optional[str]:
+        """Resolve latest consultation timing for `state.doctor_name` from hot-reloaded `states_config.json`."""
+        if not state.doctor_name:
+            return None
+        doc_lookup = {d.name.strip().lower(): d for d in states_reg.get_doctors("RECEPTIONIST")}
+        requested = [n.strip() for n in state.doctor_name.split(",") if n.strip()]
+        timings: List[str] = []
+        for nm in requested:
+            d_obj = doc_lookup.get(nm.lower())
+            if d_obj and d_obj.available_timing:
+                timings.append(d_obj.available_timing)
+        if not timings:
+            return state.doctor_timing
+        uniq = list(dict.fromkeys(timings))
+        if len(uniq) == 1:
+            return uniq[0]
+        return ", ".join(
+            f"{nm} {format_timing_for_speech(doc_lookup[nm.lower()].available_timing)}"
+            for nm in requested
+            if nm.lower() in doc_lookup
+        )
+
     def _pick_confirm_reply() -> str:
+        hosp_timing_raw = states_reg.get_persona_definition("RECEPTIONIST").hospital_timing
+        spoken_hosp_timing = format_timing_for_speech(hosp_timing_raw)
+
+        # Specific doctor appointment -> confirm with that doctor's consultation timing!
+        if state.doctor_name:
+            live_timing = _resolve_live_doctor_timing()
+            spoken_doc_timing = format_timing_for_speech(live_timing) if live_timing else spoken_hosp_timing
+            if state.is_third_party:
+                subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
+                return (
+                    f"இப்போ {subj}-க்கு appointment confirm ஆயிடுச்சு. "
+                    f"{state.doctor_name} {spoken_doc_timing} வரைக்கும் available-ஆ இருப்பாங்க, "
+                    f"நீங்க அந்த time-குள்ள கூட்டிட்டு வந்துடுங்க."
+                )
+            return render_state_template(
+                templates,
+                "Confirmation With Doctor Timing",
+                doctor=state.doctor_name,
+                timing=spoken_doc_timing,
+            )
+
+        # General appointment -> request caller to visit between hospital timing!
         c_tmpl = random.choice(templates.get("Confirmation") or _DEFAULT_STATE_TEMPLATES["Confirmation"])
+        c_tmpl = c_tmpl.replace("{hospital_timing}", spoken_hosp_timing)
         if state.is_third_party:
             subj = f"{patient_possessive} {state.patient_name}" if has_named_relation else f"patient {state.patient_name}"
-            if "wait" in c_tmpl.lower() or "காத்திருப்பாங்க" in c_tmpl:
-                return f"Confirm ஆயிடுச்சு, {subj}-க்காக doctor wait பண்ணுவாங்க."
-            return f"இப்போ {subj}-க்கு appointment confirm ஆயிடுச்சு. நீங்க இந்த specific time-க்கு கூட்டிட்டு வந்துடுங்க."
+            return (
+                f"இப்போ {subj}-க்கு appointment confirm ஆயிடுச்சு. "
+                f"Hospital timing {spoken_hosp_timing} வரைக்கும் இருக்கும், நீங்க அந்த time-குள்ள கூட்டிட்டு வந்துடுங்க."
+            )
         return c_tmpl
 
     # Honor Gemma's explicit conversational state / decision signals when the user asks side questions or corrects us
     if llm_action_dec == "emergency" or llm_selected_state == "Emergency":
         state.is_emergency = True
     elif llm_action_dec == "medicine_query" or llm_selected_state == "Medicine Query":
-        state.asked_medicine = True
+        if not is_med_dept_phrase and doctor_action_current is None:
+            state.asked_medicine = True
     elif llm_action_dec == "hospital_timings" or llm_selected_state == "Hospital Timings":
-        state.asked_timings = True
+        if not is_doctor_avail_query:
+            state.asked_timings = True
     elif llm_action_dec == "audio_check" or llm_selected_state == "Audio Check":
         is_audio_check = True
     elif llm_action_dec == "goodbye" or llm_selected_state == "Goodbye":
@@ -2590,6 +2807,32 @@ def build_hospital_memory_state(
             department=doctor_reply_data.get("department", state.department or ""),
             doctors=doctor_reply_data.get("doctors", state.doctor_name or ""),
         )
+    elif doctor_action_current == "unavailable_with_alt":
+        state.hospital_introduced = True
+        state.state_name = "Doctor Unavailable With Alternative"
+        state.action_code = "DOCTOR_UNAVAILABLE"
+        state.next_action = (
+            f"{doctor_reply_data.get('doctor', 'Doctor')} is unavailable; offer available alternative "
+            f"{doctor_reply_data.get('alternatives', '')}."
+        )
+        state.fallback_reply = render_state_template(
+            templates,
+            "Doctor Unavailable With Alternative",
+            doctor=doctor_reply_data.get("doctor", ""),
+            department=doctor_reply_data.get("department", ""),
+            alternatives=doctor_reply_data.get("alternatives", ""),
+            alternative_timing=doctor_reply_data.get("alternative_timing", ""),
+        )
+    elif doctor_action_current == "unavailable":
+        state.hospital_introduced = True
+        state.state_name = "Doctor Unavailable"
+        state.action_code = "DOCTOR_UNAVAILABLE"
+        state.next_action = f"{doctor_reply_data.get('doctor', 'Doctor')} is currently unavailable; ask if caller wants another doctor."
+        state.fallback_reply = render_state_template(
+            templates,
+            "Doctor Unavailable",
+            doctor=doctor_reply_data.get("doctor", "அந்த doctor"),
+        )
     elif doctor_action_current == "selected":
         state.hospital_introduced = True
         ack_doc = render_state_template(
@@ -2597,6 +2840,7 @@ def build_hospital_memory_state(
             "Doctor Selected",
             doctor=doctor_reply_data.get("doctor", state.doctor_name or ""),
             department=doctor_reply_data.get("department", state.department or ""),
+            timing=doctor_reply_data.get("timing", format_timing_for_speech(state.doctor_timing)),
         )
         if not missing:
             state.state_name = "Verification"
@@ -2910,7 +3154,7 @@ def build_hospital_memory_state(
         )
         ack_party = "Sorry-ங்க, புரிஞ்சுது, உங்களுக்கு தான்." if not state.is_third_party else "Sorry-ங்க, புரிஞ்சுது."
         state.fallback_reply = f"{ack_party} {follow_ask}"
-    elif asked_phone_prev and not state.phone_number and not (asked_name_prev and not state.patient_name):
+    elif asked_phone_prev and not state.phone_number and not (asked_name_prev and not state.patient_name) and not (got_any_new_slot and len(cur_digits) < 4):
         state.state_name = "Unclear Phone"
         state.action_code = "UNCLEAR_PHONE"
         if 1 <= len(cur_digits) < 10:
@@ -3128,8 +3372,8 @@ def validate_reply_against_state(
     elif code == "CLARIFY_CONFIRMATION":
         if state.phone_number and state.phone_number in re.sub(r"[\s\-]", "", text):
             return state.fallback_reply, "reread_full_verify_on_clarify"
-    elif code in ("DOCTOR_DIRECTORY", "DOCTOR_INQUIRY", "MULTIPLE_DOCTORS", "DOCTOR_SELECTED"):
-        if not re.search(r"doctor|டாக்டர்|dr\.|specialist|department", text, re.IGNORECASE):
+    elif code in ("DOCTOR_DIRECTORY", "DOCTOR_INQUIRY", "MULTIPLE_DOCTORS", "DOCTOR_SELECTED", "DOCTOR_UNAVAILABLE"):
+        if not re.search(r"doctor|டாக்டர்|dr\.|specialist|department|available", text, re.IGNORECASE):
             return state.fallback_reply, "missing_doctor_info"
     elif code == "ALREADY_CONFIRMED":
         if _ASKING_NAME_RE.search(text) or _ASKING_AGE_RE.search(text) or _ASKING_PHONE_RE.search(text):

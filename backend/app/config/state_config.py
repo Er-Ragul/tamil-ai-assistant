@@ -46,6 +46,8 @@ class DoctorDefinition(BaseModel):
 
     name: str
     department: str = "General Consultation"
+    available: bool = True
+    available_timing: str = "9:00 AM - 5:00 PM"
     aliases: List[str] = Field(default_factory=list)
     specialty_keywords: List[str] = Field(default_factory=list)
 
@@ -57,10 +59,44 @@ class PersonaStatesDefinition(BaseModel):
     display_name: str = ""
     mode: str = "conversational_nlp"  # "state_machine" | "conversational_nlp"
     role_summary: str = ""
+    hospital_timing: str = "8:00 AM - 9:00 PM"
     use_llm_nlu_fallback: bool = False
     direct_tool_execution: bool = True
     doctors: List[DoctorDefinition] = Field(default_factory=list)
     states: Dict[str, StateDefinition] = Field(default_factory=dict)
+
+
+def format_timing_for_speech(timing: Optional[str]) -> str:
+    """Convert a clock timing window like '9:00 AM - 5:00 PM' into natural spoken Tanglish.
+
+    Examples:
+      - '8:00 AM - 9:00 PM' -> '8 AM-ல இருந்து 9 PM'
+      - '9:30 AM - 1:30 PM' -> '9:30 AM-ல இருந்து 1:30 PM'
+      - '10:00 AM - 1:00 PM, 5:00 PM - 8:00 PM' -> '10 AM-ல இருந்து 1 PM, மற்றும் 5 PM-ல இருந்து 8 PM'
+    """
+    import re as _re
+
+    raw = (timing or "").strip()
+    if not raw:
+        return "8 AM-ல இருந்து 9 PM"
+
+    def _clean_clock(tok: str) -> str:
+        t = _re.sub(r":00(?=\s*(?:AM|PM)\b)", "", tok.strip(), flags=_re.IGNORECASE)
+        return _re.sub(r"\s+", " ", t).strip()
+
+    segments = [seg.strip() for seg in raw.split(",") if seg.strip()]
+    spoken_parts: List[str] = []
+    for seg in segments:
+        m = _re.match(r"^(.+?)\s*(?:-|–|—|\bto\b)\s*(.+)$", seg, flags=_re.IGNORECASE)
+        if m:
+            start_s = _clean_clock(m.group(1))
+            end_s = _clean_clock(m.group(2))
+            spoken_parts.append(f"{start_s}-ல இருந்து {end_s}")
+        else:
+            spoken_parts.append(_clean_clock(seg))
+    if len(spoken_parts) == 1:
+        return spoken_parts[0]
+    return ", ".join(spoken_parts[:-1]) + f", மற்றும் {spoken_parts[-1]}"
 
 
 class PersonaStatesRegistry:
@@ -200,6 +236,8 @@ class PersonaStatesRegistry:
                         DoctorDefinition(
                             name=str(d_val["name"]).strip(),
                             department=str(d_val.get("department") or "General Consultation").strip(),
+                            available=bool(d_val.get("available", True)),
+                            available_timing=str(d_val.get("available_timing") or "9:00 AM - 5:00 PM").strip(),
                             aliases=[str(x).strip() for x in (d_val.get("aliases") or []) if str(x).strip()],
                             specialty_keywords=[
                                 str(x).strip() for x in (d_val.get("specialty_keywords") or []) if str(x).strip()
@@ -212,6 +250,7 @@ class PersonaStatesRegistry:
                 display_name=str(pcfg.get("display_name") or active.replace("_", " ").title()),
                 mode=str(pcfg.get("mode") or "conversational_nlp"),
                 role_summary=str(pcfg.get("role_summary") or ""),
+                hospital_timing=str(pcfg.get("hospital_timing") or "8:00 AM - 9:00 PM").strip(),
                 use_llm_nlu_fallback=bool(pcfg.get("use_llm_nlu_fallback", False)),
                 direct_tool_execution=bool(pcfg.get("direct_tool_execution", True)),
                 doctors=doctors_out,
@@ -233,14 +272,16 @@ class PersonaStatesRegistry:
         """
         defn = self.get_persona_definition(persona)
         title = (ai_title or "").strip() if ai_title is not None else None
+        spoken_hospital_timing = format_timing_for_speech(defn.hospital_timing)
 
         out: Dict[str, List[str]] = {}
         for s_name, s_def in defn.states.items():
             if s_def.templates:
+                rendered = [t.replace("{hospital_timing}", spoken_hospital_timing) for t in s_def.templates]
                 if title is not None:
-                    out[s_name] = [t.replace("{ai_title}", title or "Assistant") for t in s_def.templates]
+                    out[s_name] = [t.replace("{ai_title}", title or "Assistant") for t in rendered]
                 else:
-                    out[s_name] = list(s_def.templates)
+                    out[s_name] = rendered
         return out
 
     def get_state_definition(
@@ -260,6 +301,36 @@ class PersonaStatesRegistry:
     def get_doctors(self, persona: Optional[str] = None) -> List[DoctorDefinition]:
         """Return configured doctors for `persona` (hot-reloaded from `states_config.json`)."""
         return list(self.get_persona_definition(persona).doctors)
+
+    def get_available_alternatives(
+        self,
+        department: str,
+        *,
+        exclude_names: Optional[set[str]] = None,
+        persona: Optional[str] = None,
+    ) -> List[DoctorDefinition]:
+        """Return available doctors in the same department/specialty family, excluding `exclude_names`."""
+        excl = {n.strip().lower() for n in (exclude_names or set())}
+        target_dl = (department or "").strip().lower()
+
+        def _family(d: str) -> str:
+            dl = d.strip().lower()
+            if "cardio" in dl or "heart" in dl:
+                return "cardio"
+            if "neuro" in dl or "spine" in dl:
+                return "neuro"
+            return dl
+
+        target_fam = _family(target_dl)
+        out: List[DoctorDefinition] = []
+        for doc in self.get_doctors(persona):
+            if not doc.available:
+                continue
+            if doc.name.strip().lower() in excl:
+                continue
+            if _family(doc.department) == target_fam:
+                out.append(doc)
+        return out
 
     def match_doctors(
         self,
@@ -328,6 +399,7 @@ class PersonaStatesRegistry:
             "display_name": defn.display_name,
             "mode": defn.mode,
             "role_summary": defn.role_summary,
+            "hospital_timing": defn.hospital_timing,
             "use_llm_nlu_fallback": defn.use_llm_nlu_fallback,
             "direct_tool_execution": defn.direct_tool_execution,
             "config_file": str(self.config_path),
@@ -439,6 +511,8 @@ class PersonaStatesRegistry:
                     vd = DoctorDefinition(
                         name=str(dval["name"]).strip(),
                         department=str(dval.get("department") or "General Consultation").strip(),
+                        available=bool(dval.get("available", True)),
+                        available_timing=str(dval.get("available_timing") or "9:00 AM - 5:00 PM").strip(),
                         aliases=[str(x).strip() for x in (dval.get("aliases") or []) if str(x).strip()],
                         specialty_keywords=[
                             str(x).strip() for x in (dval.get("specialty_keywords") or []) if str(x).strip()
@@ -454,6 +528,8 @@ class PersonaStatesRegistry:
                 "direct_tool_execution": bool(pval.get("direct_tool_execution", True)),
                 "states": clean_states,
             }
+            if pval.get("hospital_timing") is not None or pname == "RECEPTIONIST":
+                persona_obj["hospital_timing"] = str(pval.get("hospital_timing") or "8:00 AM - 9:00 PM").strip()
             if clean_doctors or "doctors" in pval:
                 persona_obj["doctors"] = clean_doctors
             clean_personas[pname] = persona_obj

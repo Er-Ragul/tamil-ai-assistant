@@ -19,6 +19,7 @@ import {
   Users,
   GitBranch,
   Loader2,
+  Clock,
 } from "lucide-react";
 import {
   fetchLedgerConfig,
@@ -54,9 +55,28 @@ const DEFAULT_NEW_STATE: StateEntry = {
 const DEFAULT_NEW_DOCTOR: DoctorEntry = {
   name: "",
   department: "",
+  available: true,
+  available_timing: "9:00 AM - 5:00 PM",
   aliases: [],
   specialty_keywords: [],
 };
+
+const TIME_SLOTS: string[] = [
+  "6:00 AM", "6:30 AM", "7:00 AM", "7:30 AM", "8:00 AM", "8:30 AM",
+  "9:00 AM", "9:30 AM", "10:00 AM", "10:30 AM", "11:00 AM", "11:30 AM",
+  "12:00 PM", "12:30 PM", "1:00 PM", "1:30 PM", "2:00 PM", "2:30 PM",
+  "3:00 PM", "3:30 PM", "4:00 PM", "4:30 PM", "5:00 PM", "5:30 PM",
+  "6:00 PM", "6:30 PM", "7:00 PM", "7:30 PM", "8:00 PM", "8:30 PM",
+  "9:00 PM", "9:30 PM", "10:00 PM", "10:30 PM", "11:00 PM",
+];
+
+function parseSimpleTimingRange(timing: string): { from: string; to: string } {
+  const m = (timing || "").trim().match(/^(\d{1,2}:\d{2}\s*(?:AM|PM))\s*[-–]\s*(\d{1,2}:\d{2}\s*(?:AM|PM))$/i);
+  if (m) {
+    return { from: m[1].toUpperCase(), to: m[2].toUpperCase() };
+  }
+  return { from: "9:00 AM", to: "5:00 PM" };
+}
 
 const INTENT_OPTIONS = ["keep", "book", "reschedule", "cancel", "revoke", "chat"];
 
@@ -142,6 +162,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
   const [activeTab, setActiveTab] = useState<LedgerTab>("states");
   const [searchQuery, setSearchQuery] = useState("");
   const [intentFilter, setIntentFilter] = useState("all");
+  const [availabilityFilter, setAvailabilityFilter] = useState<"all" | "available" | "unavailable">("all");
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -281,17 +302,22 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
   const filteredDoctors = useMemo(() => {
     const docs = currentPersona?.doctors || [];
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return docs.map((d, idx) => ({ doc: d, idx }));
     return docs
       .map((d, idx) => ({ doc: d, idx }))
-      .filter(
-        ({ doc }) =>
+      .filter(({ doc }) => {
+        const isAvail = doc.available !== false;
+        if (availabilityFilter === "available" && !isAvail) return false;
+        if (availabilityFilter === "unavailable" && isAvail) return false;
+        if (!q) return true;
+        return (
           doc.name.toLowerCase().includes(q) ||
           doc.department.toLowerCase().includes(q) ||
+          (doc.available_timing || "").toLowerCase().includes(q) ||
           doc.aliases.some((a) => a.toLowerCase().includes(q)) ||
           doc.specialty_keywords.some((k) => k.toLowerCase().includes(q))
-      );
-  }, [currentPersona, searchQuery]);
+        );
+      });
+  }, [currentPersona, searchQuery, availabilityFilter]);
 
   /* --- State Drawer Handlers --- */
   const openEditState = (name: string, st: StateEntry) => {
@@ -413,6 +439,8 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
       data: {
         name: doc.name,
         department: doc.department,
+        available: doc.available !== false,
+        available_timing: doc.available_timing || "9:00 AM - 5:00 PM",
         aliases: [...(doc.aliases || [])],
         specialty_keywords: [...(doc.specialty_keywords || [])],
       },
@@ -426,10 +454,30 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
     });
   };
 
+  const toggleDoctorAvailability = (index: number) => {
+    mutateConfig((prev) => {
+      const p = prev.personas[selectedPersona];
+      const docs = [...(p.doctors || [])];
+      if (!docs[index]) return prev;
+      docs[index] = {
+        ...docs[index],
+        available: docs[index].available === false ? true : false,
+      };
+      return {
+        ...prev,
+        personas: {
+          ...prev.personas,
+          [selectedPersona]: { ...p, doctors: docs },
+        },
+      };
+    });
+  };
+
   const commitDoctorDrawer = () => {
     if (!editingDoctor || !currentPersona) return;
     const cleanName = editingDoctor.data.name.trim();
     const cleanDept = editingDoctor.data.department.trim() || "General Consultation";
+    const cleanTiming = (editingDoctor.data.available_timing || "").trim() || "9:00 AM - 5:00 PM";
     if (!cleanName) {
       setStatusBanner({ kind: "error", text: "Doctor name cannot be empty." });
       return;
@@ -437,6 +485,8 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
     const cleanDoc: DoctorEntry = {
       name: cleanName,
       department: cleanDept,
+      available: editingDoctor.data.available !== false,
+      available_timing: cleanTiming,
       aliases: editingDoctor.data.aliases.map((s) => s.trim()).filter(Boolean),
       specialty_keywords: editingDoctor.data.specialty_keywords.map((s) => s.trim()).filter(Boolean),
     };
@@ -572,6 +622,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
   };
 
   const totalDoctors = currentPersona?.doctors?.length || 0;
+  const availableDoctorsCount = (currentPersona?.doctors || []).filter((d) => d.available !== false).length;
   const totalStates = Object.keys(currentPersona?.states || {}).length;
   const totalAliases = Object.keys(config?.persona_aliases || {}).length;
 
@@ -711,8 +762,10 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                   <Stethoscope size={18} style={{ color: "var(--rescheduled)" }} />
                 </div>
                 <div className="kpi-card-val-row">
-                  <span className="kpi-card-num" style={{ color: "var(--rescheduled)" }}>{totalDoctors}</span>
-                  <span className="kpi-card-sub">in {selectedPersona}</span>
+                  <span className="kpi-card-num" style={{ color: "var(--rescheduled)" }}>
+                    {availableDoctorsCount}/{totalDoctors}
+                  </span>
+                  <span className="kpi-card-sub">available in {selectedPersona}</span>
                 </div>
               </div>
 
@@ -882,7 +935,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                   </div>
 
                   <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-                    {activeTab === "states" && (
+                    {activeTab === "states" ? (
                       <select
                         className="cp-select"
                         style={{ width: "auto" }}
@@ -896,6 +949,20 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                             intent: {opt}
                           </option>
                         ))}
+                      </select>
+                    ) : (
+                      <select
+                        className="cp-select"
+                        style={{ width: "auto" }}
+                        value={availabilityFilter}
+                        onChange={(e) =>
+                          setAvailabilityFilter(e.target.value as "all" | "available" | "unavailable")
+                        }
+                        aria-label="Filter doctors by availability"
+                      >
+                        <option value="all">All Doctors ({totalDoctors})</option>
+                        <option value="available">Available ({availableDoctorsCount})</option>
+                        <option value="unavailable">Unavailable ({totalDoctors - availableDoctorsCount})</option>
                       </select>
                     )}
 
@@ -1019,7 +1086,8 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                       <tr>
                         <th>Doctor Name</th>
                         <th>Consulting Field / Department</th>
-                        <th>Aliases</th>
+                        <th>Availability</th>
+                        <th>Available Timing</th>
                         <th>Specialty Keywords</th>
                         <th style={{ textAlign: "right" }}>Actions</th>
                       </tr>
@@ -1027,52 +1095,75 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                     <tbody>
                       {filteredDoctors.length === 0 ? (
                         <tr>
-                          <td colSpan={5} style={{ textAlign: "center", padding: 32, color: "var(--on-surface-variant)" }}>
-                            No doctors configured for {selectedPersona}. Click <strong>Add Doctor</strong> to add specialists.
+                          <td colSpan={6} style={{ textAlign: "center", padding: 32, color: "var(--on-surface-variant)" }}>
+                            No doctors match this filter in {selectedPersona}. Click <strong>Add Doctor</strong> to add specialists.
                           </td>
                         </tr>
                       ) : (
-                        filteredDoctors.map(({ doc, idx }) => (
-                          <tr
-                            key={`${doc.name}-${idx}`}
-                            className="clickable"
-                            onClick={() => openEditDoctor(idx, doc)}
-                          >
-                            <td style={{ fontWeight: 600 }}>{doc.name}</td>
-                            <td>
-                              <span className="cp-pill cp-pill-primary">{doc.department}</span>
-                            </td>
-                            <td>
-                              <div className="truncate-cell" style={{ maxWidth: 240, fontSize: 12, color: "var(--on-surface-variant)" }}>
-                                {doc.aliases.join(", ") || "—"}
-                              </div>
-                            </td>
-                            <td>
-                              <div className="truncate-cell" style={{ maxWidth: 280, fontSize: 12, color: "var(--on-surface-variant)" }}>
-                                {doc.specialty_keywords.slice(0, 6).join(", ") || "—"}
-                                {doc.specialty_keywords.length > 6 ? ` (+${doc.specialty_keywords.length - 6})` : ""}
-                              </div>
-                            </td>
-                            <td style={{ textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
-                              <button
-                                type="button"
-                                className="cp-btn-icon"
-                                title="Edit doctor"
-                                onClick={() => openEditDoctor(idx, doc)}
-                              >
-                                <Edit3 size={15} />
-                              </button>
-                              <button
-                                type="button"
-                                className="cp-btn-icon"
-                                title="Delete doctor"
-                                onClick={() => deleteDoctor(idx, doc.name)}
-                              >
-                                <Trash2 size={15} />
-                              </button>
-                            </td>
-                          </tr>
-                        ))
+                        filteredDoctors.map(({ doc, idx }) => {
+                          const isAvail = doc.available !== false;
+                          return (
+                            <tr
+                              key={`${doc.name}-${idx}`}
+                              className="clickable"
+                              onClick={() => openEditDoctor(idx, doc)}
+                            >
+                              <td style={{ fontWeight: 600 }}>{doc.name}</td>
+                              <td>
+                                <span className="cp-pill cp-pill-primary">{doc.department}</span>
+                              </td>
+                              <td onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  className={`cp-pill ${isAvail ? "cp-pill-booked" : "cp-pill-cancelled"}`}
+                                  style={{ cursor: "pointer", border: "none" }}
+                                  onClick={() => toggleDoctorAvailability(idx)}
+                                  title="Click to toggle doctor availability"
+                                >
+                                  <span
+                                    className="cp-pill-dot"
+                                    style={{ background: isAvail ? "var(--booked)" : "var(--cancelled)" }}
+                                    aria-hidden="true"
+                                  />
+                                  <span>{isAvail ? "Available" : "Unavailable"}</span>
+                                </button>
+                              </td>
+                              <td>
+                                <span
+                                  className="cp-pill cp-pill-neutral mono-text"
+                                  style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+                                >
+                                  <Clock size={12} aria-hidden="true" />
+                                  <span>{doc.available_timing || "9:00 AM - 5:00 PM"}</span>
+                                </span>
+                              </td>
+                              <td>
+                                <div className="truncate-cell" style={{ maxWidth: 240, fontSize: 12, color: "var(--on-surface-variant)" }}>
+                                  {doc.specialty_keywords.slice(0, 5).join(", ") || "—"}
+                                  {doc.specialty_keywords.length > 5 ? ` (+${doc.specialty_keywords.length - 5})` : ""}
+                                </div>
+                              </td>
+                              <td style={{ textAlign: "right", whiteSpace: "nowrap" }} onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  className="cp-btn-icon"
+                                  title="Edit doctor"
+                                  onClick={() => openEditDoctor(idx, doc)}
+                                >
+                                  <Edit3 size={15} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="cp-btn-icon"
+                                  title="Delete doctor"
+                                  onClick={() => deleteDoctor(idx, doc.name)}
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -1139,6 +1230,28 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                       <option value="state_machine">state_machine (deterministic multi-slot flow)</option>
                       <option value="conversational_nlp">conversational_nlp (open conversational routing)</option>
                     </select>
+                  </label>
+
+                  <label className="cp-field">
+                    <span className="cp-label">Hospital Timing (used for General Appointment confirmation)</span>
+                    <input
+                      type="text"
+                      className="cp-input mono-text"
+                      placeholder="e.g. 8:00 AM - 9:00 PM"
+                      value={currentPersona.hospital_timing || "8:00 AM - 9:00 PM"}
+                      onChange={(e) =>
+                        mutateConfig((prev) => ({
+                          ...prev,
+                          personas: {
+                            ...prev.personas,
+                            [selectedPersona]: {
+                              ...prev.personas[selectedPersona],
+                              hospital_timing: e.target.value,
+                            },
+                          },
+                        }))
+                      }
+                    />
                   </label>
 
                   <label className="cp-field">
@@ -1688,6 +1801,89 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                   }
                 />
               </label>
+
+              {/* Doctor Availability Toggle */}
+              <label className="toggle-row">
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>Doctor Available</div>
+                  <div style={{ fontSize: 12, color: "var(--on-surface-variant)" }}>
+                    When unchecked, AI informs callers this doctor is unavailable and suggests alternatives
+                  </div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span
+                    className={`cp-pill ${editingDoctor.data.available !== false ? "cp-pill-booked" : "cp-pill-cancelled"}`}
+                  >
+                    {editingDoctor.data.available !== false ? "Available" : "Unavailable"}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={editingDoctor.data.available !== false}
+                    onChange={(e) =>
+                      setEditingDoctor({
+                        ...editingDoctor,
+                        data: { ...editingDoctor.data, available: e.target.checked },
+                      })
+                    }
+                  />
+                </div>
+              </label>
+
+              {/* Doctor Consultation Timing Picker + Custom Input */}
+              <div className="cp-field">
+                <span className="cp-label">Available Timing (quick start/end picker)</span>
+                <div className="form-grid-2">
+                  <select
+                    className="cp-select mono-text"
+                    value={parseSimpleTimingRange(editingDoctor.data.available_timing).from}
+                    onChange={(e) => {
+                      const curTo = parseSimpleTimingRange(editingDoctor.data.available_timing).to;
+                      setEditingDoctor({
+                        ...editingDoctor,
+                        data: { ...editingDoctor.data, available_timing: `${e.target.value} - ${curTo}` },
+                      });
+                    }}
+                    aria-label="Doctor available from time"
+                  >
+                    {TIME_SLOTS.map((t) => (
+                      <option key={`from-${t}`} value={t}>
+                        From: {t}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="cp-select mono-text"
+                    value={parseSimpleTimingRange(editingDoctor.data.available_timing).to}
+                    onChange={(e) => {
+                      const curFrom = parseSimpleTimingRange(editingDoctor.data.available_timing).from;
+                      setEditingDoctor({
+                        ...editingDoctor,
+                        data: { ...editingDoctor.data, available_timing: `${curFrom} - ${e.target.value}` },
+                      });
+                    }}
+                    aria-label="Doctor available to time"
+                  >
+                    {TIME_SLOTS.map((t) => (
+                      <option key={`to-${t}`} value={t}>
+                        To: {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <input
+                  type="text"
+                  className="cp-input mono-text"
+                  style={{ marginTop: 6 }}
+                  placeholder="e.g. 9:00 AM - 5:00 PM or 10:00 AM - 1:00 PM, 5:00 PM - 8:00 PM"
+                  value={editingDoctor.data.available_timing}
+                  onChange={(e) =>
+                    setEditingDoctor({
+                      ...editingDoctor,
+                      data: { ...editingDoctor.data, available_timing: e.target.value },
+                    })
+                  }
+                />
+              </div>
 
               <ChipListEditor
                 label="Name Aliases (English & Tamil)"

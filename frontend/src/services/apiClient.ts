@@ -174,6 +174,8 @@ export interface StateEntry {
 export interface DoctorEntry {
   name: string;
   department: string;
+  available: boolean;
+  available_timing: string;
   aliases: string[];
   specialty_keywords: string[];
 }
@@ -182,6 +184,7 @@ export interface PersonaConfigEntry {
   display_name: string;
   mode: "state_machine" | "conversational_nlp";
   role_summary: string;
+  hospital_timing?: string;
   use_llm_nlu_fallback: boolean;
   direct_tool_execution: boolean;
   states: Record<string, StateEntry>;

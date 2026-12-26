@@ -45,6 +45,8 @@ def _default_booking_dict() -> Dict[str, Any]:
         "health_issue": None,
         "doctor_name": None,
         "department": None,
+        "doctor_timing": None,
+        "suggested_alternative_doctor": None,
         "appointment_date": None,
         "new_appointment_date": None,
         "phone_number": None,

@@ -108,6 +108,19 @@
           "llm_context": "Share hospital hours (8 AM to 9 PM daily, 24-hour emergency).",
           "templates": [
             "Daily morning 8 AM-ல இருந்து night 9 PM வரைக்கும் open-ஆ இருக்கும். Emergency 24 hours available-ஆ இருக்கும்."
+          ],
+          "negative_keywords": [
+            "doctor",
+            "doctors",
+            "டாக்டர்",
+            "availability",
+            "general medicine",
+            "internal medicine",
+            "cardiologist",
+            "gynaecologist",
+            "orthopedic",
+            "neurologist",
+            "dermatologist"
           ]
         },
         "Medicine Query": {
@@ -132,6 +145,13 @@
           "llm_context": "Politely state you cannot recommend medicine and that a doctor must examine them in person.",
           "templates": [
             "Sorry-ங்க, நான் medicine suggest பண்ண முடியாது, doctor நேர்ல பாத்துட்டு தான் சொல்வாங்க."
+          ],
+          "negative_keywords": [
+            "general medicine",
+            "internal medicine",
+            "medicine doctor",
+            "availability",
+            "available"
           ]
         },
         "Booking Query": {
@@ -495,10 +515,10 @@
           "decision": "confirm_booking",
           "priority": 30,
           "keywords": [],
-          "llm_context": "Confirm the appointment is booked and remind them to arrive on time.",
+          "llm_context": "Confirm the general appointment warmly and request the caller to visit between hospital timing ({hospital_timing}).",
           "templates": [
-            "இப்போ உங்க appointment confirm ஆயிடுச்சு. நீங்க இந்த specific time-க்கு வந்துடுங்க.",
-            "Confirm ஆயிடுச்சு, doctor உங்களுக்காக wait பண்ணுவாங்க."
+            "இப்போ உங்க appointment confirm ஆயிடுச்சுங்க. Hospital {hospital_timing} வரைக்கும் open-ஆ இருக்கும், நீங்க அந்த time-குள்ள வந்துடுங்க.",
+            "Confirm ஆயிடுச்சுங்க. Hospital {hospital_timing} வரைக்கும் open-ஆ இருக்கும், நீங்க அந்த time-குள்ள வந்துடுங்க."
           ]
         },
         "Ask Lookup Phone": {
@@ -872,7 +892,13 @@
             "doctor names",
             "doctor பேரு",
             "யார் யார் இருக்காங்க",
-            "specialists available"
+            "specialists available",
+            "doctors availability",
+            "doctor availability",
+            "availability timing",
+            "doctor timing",
+            "doctors timing",
+            "இன்னைக்கு doctor இருக்காங்களா"
           ],
           "llm_context": "List the key specialist departments and doctors available at the hospital concisely and ask which doctor or specialty they want to consult.",
           "templates": [
@@ -902,11 +928,16 @@
             "oncologist",
             "psychiatrist",
             "ent doctor",
-            "general surgeon"
+            "general surgeon",
+            "general medicine",
+            "internal medicine",
+            "doctor-ஓட timing",
+            "doctor-ஓட availability",
+            "availability பத்தி"
           ],
           "llm_context": "Tell the caller the matching specialist doctor(s) from our hospital roster and ask if they would like to book an appointment with them.",
           "templates": [
-            "{department}-க்கு {doctors} இருக்காங்க. இவங்களுக்கு appointment book பண்ணிடலாமா?"
+            "{department}-க்கு {doctors} available-ஆ இருக்காங்க. இவங்களுக்கு appointment book பண்ணிடலாமா?"
           ]
         },
         "Multiple Doctors": {
@@ -940,7 +971,7 @@
           "keywords": [],
           "llm_context": "Confirm the selected doctor and specialty warmly without forcing private symptom details, and proceed with any remaining booking slots or verification.",
           "templates": [
-            "சரிங்க, {doctor} ({department}) doctor-க்கு note பண்ணிட்டேன்."
+            "சரிங்க, {doctor} ({department}) doctor {timing} available-ஆ இருக்காங்க, note பண்ணிட்டேன்."
           ]
         },
         "Duplicate Appointment Found": {
@@ -951,7 +982,7 @@
           "keywords": [],
           "llm_context": "Inform the caller politely that an appointment is already booked on the same phone number and date, and ask whether to update the existing appointment or add an additional appointment.",
           "templates": [
-            "இந்த {phone} phone number-ல {date} ஏற்கனவே {who} appointment book ஆயிருக்குங்க. அந்த existing appointment-அ update பண்ணலாமா, இல்ல additional-ஆ இன்னொரு appointment add பண்ணலாமா?"
+            "இந்த {phone} நம்பர்ல {date} ஏற்கனவே {who} appointment book ஆயிருக்குங்க. அந்த பழைய appointment-அ update பண்ணலாமா, இல்ல additional-ஆ இன்னொரு appointment add பண்ணலாமா?"
           ]
         },
         "Updating Appointment": {
@@ -1002,6 +1033,39 @@
           "templates": [
             "சரிங்க, புதுசா எதுவும் மாத்தல, உங்க existing appointment அப்படியே இருக்கும். வேற ஏதாவது help வேணுமா?"
           ]
+        },
+        "Confirmation With Doctor Timing": {
+          "description": "Booking confirmed for a specific doctor; inform caller of that doctor's consultation timing.",
+          "intent": "book",
+          "decision": "keep",
+          "priority": 30,
+          "keywords": [],
+          "llm_context": "Confirm the appointment warmly and request the caller to visit within the selected doctor's available timing.",
+          "templates": [
+            "இப்போ உங்க appointment confirm ஆயிடுச்சுங்க. {doctor} {timing} வரைக்கும் available-ஆ இருப்பாங்க, நீங்க அந்த time-குள்ள வந்துடுங்க."
+          ]
+        },
+        "Doctor Unavailable": {
+          "description": "Requested specific doctor or specialty is currently marked unavailable in states_config.json.",
+          "intent": "book",
+          "decision": "doctor_unavailable",
+          "priority": 90,
+          "keywords": [],
+          "llm_context": "Politely inform the caller that the requested doctor is currently not available and ask if they would like to book another doctor.",
+          "templates": [
+            "Sorry-ங்க, {doctor} இப்போ available-ஆ இல்ல. வேற ஏதாவது doctor-அ பாக்கணுமா, இல்ல இன்னொரு நாள் book பண்ணலாமா?"
+          ]
+        },
+        "Doctor Unavailable With Alternative": {
+          "description": "Requested specific doctor is unavailable, but another specialist in the same department is available.",
+          "intent": "book",
+          "decision": "doctor_unavailable",
+          "priority": 91,
+          "keywords": [],
+          "llm_context": "Politely inform the caller the requested doctor is unavailable and offer the available same-department specialist with their consultation timing.",
+          "templates": [
+            "Sorry-ங்க, {doctor} இப்போ available-ஆ இல்ல. ஆனா {department}-க்கு {alternatives}, {alternative_timing} வரைக்கும் available-ஆ இருக்காங்க. அவங்களுக்கு book பண்ணலாமா?"
+          ]
         }
       },
       "doctors": [
@@ -1034,7 +1098,9 @@
             "ஜெனரல்",
             "சுகர்",
             "பிபி"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Manjula S",
@@ -1073,7 +1139,9 @@
             "pregnant",
             "pcos",
             "pcod"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Ananthasamy",
@@ -1097,7 +1165,9 @@
             "piles",
             "அறுவை சிகிச்சை",
             "சர்ஜரி"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Anantha Kumar",
@@ -1131,7 +1201,9 @@
             "மூட்டு வலி",
             "எலும்பு",
             "ஆர்த்தோ"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Raghavendran",
@@ -1154,7 +1226,9 @@
             "யூராலஜிஸ்ட்",
             "சிறுநீர்",
             "கல்"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Veerappan R",
@@ -1177,7 +1251,9 @@
             "யூராலஜி",
             "யூராலஜிஸ்ட்",
             "சிறுநீர்"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Suresh Kumar",
@@ -1200,7 +1276,9 @@
             "ஆன்காலஜிஸ்ட்",
             "புற்றுநோய்",
             "கேன்சர்"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Sivabackiya C",
@@ -1225,7 +1303,9 @@
             "சைக்கியாட்ரிஸ்ட்",
             "மனநலம்",
             "மன அழுத்தம்"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Bindu",
@@ -1251,7 +1331,9 @@
             "பல்மனாலஜிஸ்ட்",
             "நுரையீரல்",
             "ஆஸ்துமா"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Subramanian",
@@ -1276,7 +1358,9 @@
             "பல்மனாலஜிஸ்ட்",
             "நுரையீரல்",
             "ஆஸ்துமா"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Karthikeyan",
@@ -1297,7 +1381,9 @@
             "நெப்ராலஜி",
             "சிறுநீரகம்",
             "கிட்னி"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Rajesh Samuel Ajit George",
@@ -1329,7 +1415,9 @@
             "தொண்டை",
             "இஎன்டி",
             "சைனஸ்"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Bharath G",
@@ -1357,7 +1445,9 @@
             "இதயம்",
             "கார்டியாலஜி",
             "கார்டியாலஜிஸ்ட்"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. N. Vishwanathan",
@@ -1382,7 +1472,9 @@
             "இதயம்",
             "கார்டியாலஜி",
             "கார்டியாலஜிஸ்ட்"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Siddharthan",
@@ -1410,7 +1502,9 @@
             "நியூராலஜி",
             "நியூராலஜிஸ்ட்",
             "மூளை"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Nagesh Chandra",
@@ -1436,7 +1530,9 @@
             "முதுகு வலி",
             "ஸ்பைன்",
             "நியூரோ சர்ஜரி"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Ajith Kumar",
@@ -1468,7 +1564,9 @@
             "டெர்மட்டாலஜி",
             "டெர்மட்டாலஜிஸ்ட்",
             "அரிப்பு"
-          ]
+          ],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. S. Robert Wilson",
@@ -1482,7 +1580,9 @@
             "ராபர்ட் வில்சன்",
             "வில்சன்"
           ],
-          "specialty_keywords": []
+          "specialty_keywords": [],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         },
         {
           "name": "Dr. Lakshmanan",
@@ -1494,9 +1594,12 @@
             "லட்சுமணன்",
             "லக்ஷ்மணன்"
           ],
-          "specialty_keywords": []
+          "specialty_keywords": [],
+          "available": true,
+          "available_timing": "9:00 AM - 5:00 PM"
         }
-      ]
+      ],
+      "hospital_timing": "8:00 AM - 9:00 PM"
     },
     "GENERAL_ASSISTANT": {
       "display_name": "General Tamil / Tanglish Voice Assistant",

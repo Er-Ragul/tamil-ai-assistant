@@ -188,6 +188,7 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "details": "டீடெயில்ஸ்",
     "detail": "டீடெயில்",
     "available": "அவைலபிள்",
+    "availability": "அவைலபிலிட்டி",
     "emergency": "எமர்ஜென்சி",
     "ambulance": "ஆம்புலன்ஸ்",
     "ward": "வார்டு",
@@ -328,7 +329,7 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "department": "டிபார்ட்மென்ட்",
     "departments": "டிபார்ட்மென்ட்ஸ்",
     "specialist": "ஸ்பெஷலிஸ்ட்",
-    "specialists": "ஸ்பெஷலிஸ்ட்ஸ்",
+    "specialists": "ஸ்பெஷலிஸ்ட்",
     "heart": "ஹார்ட்",
     "cardiac": "கார்டியாக்",
     "cardiology": "கார்டியாலஜி",
@@ -600,8 +601,11 @@ def fuse_tamil_sandhi(stem_ta: str, suffix_ta: str) -> str:
             return f"{stem[:-1]}ு{suf}"
         return f"{stem}{suf}"
 
-    # 3. '-குள்ள' after sibilant plural ('டேஸ்'+'குள்ள' -> 'டேஸுக்குள்ள')
-    if suf.startswith("குள்ள") and stem.endswith(f"ஸ{_TA_PULLI}"):
+    # 3. '-குள்ள' after ANY pulli-ending consonant ('டைம்'+'குள்ள' -> 'டைமுக்குள்ள', 'டேஸ்'+'குள்ள' -> 'டேஸுக்குள்ள')
+    if suf.startswith("குள்ள") and stem.endswith(_TA_PULLI) and len(stem) >= 2:
+        base_cons = stem[-2]
+        if base_cons in _TA_DOUBLING_STOPS and len(stem) >= 3 and stem[-3] != _TA_PULLI:
+            return f"{stem}{base_cons}ுக்{suf}"
         return f"{stem[:-1]}ுக்{suf}"
 
     # 4. All other consonant-initial suffixes (-ல, -ங்க, -னு, -கிட்ட, -தான், etc.) -> seamless join
@@ -729,15 +733,15 @@ def expand_numbers_to_english_for_ninada(text: str, *, phone_lang: str = "en") -
         mm = int(m.group(2))
         ampm_raw = (m.group(3) or "").lower().replace(".", "")
         if mm == 0:
-            base = f"{_en_int_to_ta(hh)} ஓ க்ளாக்"
+            base = _en_int_to_ta(hh) if ampm_raw else f"{_en_int_to_ta(hh)} ஓ க்ளாக்"
         elif mm < 10:
             base = f"{_en_int_to_ta(hh)} ஓ {_EN_ONES_TA[mm]}"
         else:
             base = f"{_en_int_to_ta(hh)} {_en_int_to_ta(mm)}"
         if ampm_raw == "am":
-            return f" {base}, ஏ எம் "
+            return f" {base} ஏ எம் "
         if ampm_raw == "pm":
-            return f" {base}, பி எம் "
+            return f" {base} பி எம் "
         return f" {base} "
 
     s = _TIME_RE.sub(_repl_time, s)
@@ -1202,14 +1206,12 @@ class NinadaTTSService:
         # 6. Anti-slur spacing for Ninada consonant & numeric transitions:
         #    - 'டிஜிட் ஃபோன்' -> 'டிஜிட், ஃபோன்'
         #    - 'நம்பர் <digits>' -> 'நம்பர், <digits>' so phone numbers start calmly after a brief breath
-        #    - '<hour> ஏ எம்' / '<hour> பி எம்' -> '<hour>, ஏ எம்' / '<hour>, பி எம்'
         s = re.sub(r"(டிஜிட்)\s+(ஃபோன்|போன்)", r"\1, \2", s)
         s = re.sub(
             r"(நம்பர்)\s+(ஜீரோ|ஒன்|டூ|த்ரீ|ஃபோர்|ஃபைவ்|சிக்ஸ்|செவன்|எய்ட்|நைன்|பிளஸ்|ஏழு|ஒன்பது|எட்டு|ஆறு)",
             r"\1, \2",
             s,
         )
-        s = re.sub(r"(?<!,)\s+(ஏ\s+எம்|பி\s+எம்)(?=\s|ல|க்கு|,|$)", r", \1", s)
 
         # Clean stray whitespace/commas
         s = re.sub(r"\s*,\s*", ", ", s)
@@ -1229,6 +1231,11 @@ class NinadaTTSService:
             return s if re.search(r"[A-Za-z]", s) else ""
 
         s = self._preprocess_tamil_tanglish(text, phone_lang=phone_lang)
+        # Preserve terminal question/exclamation intonation for Ninada Tamil VITS (vocabs.json supports '.,!?; ')
+        trailing_punct = ""
+        m_end = re.search(r"([?!])\s*$", s)
+        if m_end:
+            trailing_punct = m_end.group(1)
         # Ninada Tamil vocab mapping (preserve natural commas & Tamil Unicode incl. Aytham `ஃ`)
         s = s.replace("\u0bd0", "ஓம்").replace("\u0bb6", "ஸ")
         s = re.sub(r"[?!।…]+", " ", s)
@@ -1239,6 +1246,8 @@ class NinadaTTSService:
         s = re.sub(r"\s+", " ", s).strip(" ,")
         if not re.search(r"[\u0B80-\u0BFF]", s):
             return ""
+        if trailing_punct:
+            return f"{s}{trailing_punct}"
         return s
 
     def split_into_tts_clauses(
@@ -1280,11 +1289,14 @@ class NinadaTTSService:
             i += 2
             if not seg:
                 continue
+            # Keep '?' or '!' attached to the segment so Ninada generates natural rising question pitch
+            end_mark = "?" if "?" in delim else ("!" if "!" in delim else "")
+            seg_with_mark = f"{seg}{end_mark}" if end_mark else seg
             pause_s = 0.32 if delim else 0.0
-            if len(seg) <= max_clause_chars:
-                raw_segments.append((seg, pause_s))
+            if len(seg_with_mark) <= max_clause_chars:
+                raw_segments.append((seg_with_mark, pause_s))
             else:
-                sub_clauses = split_into_prosody_clauses(seg, max_chars=max_clause_chars)
+                sub_clauses = split_into_prosody_clauses(seg_with_mark, max_chars=max_clause_chars)
                 for j, (sub, sub_pause) in enumerate(sub_clauses):
                     p = pause_s if j == len(sub_clauses) - 1 else max(0.24, min(sub_pause, 0.28))
                     raw_segments.append((sub, p))
@@ -1308,9 +1320,16 @@ class NinadaTTSService:
             if not t.endswith((".", "?", "!")):
                 t = t + "."
         else:
-            # Official Ninada v5.1.2 Studio Tamil sentence terminator (" . .") for crisp natural cadence
-            stem = re.sub(r"[.,!?;\s]+$", "", t).strip()
-            t = f"{stem} . ." if stem else t
+            # Preserve authentic rising pitch on questions ('?') and warm emphasis on '!' (Ninada TA vocab supports '.,!?; ')
+            if t.endswith("?"):
+                stem = re.sub(r"[.,!?;\s]+$", "", t).strip()
+                t = f"{stem} ?" if stem else t
+            elif t.endswith("!"):
+                stem = re.sub(r"[.,!?;\s]+$", "", t).strip()
+                t = f"{stem} !" if stem else t
+            else:
+                stem = re.sub(r"[.,!?;\s]+$", "", t).strip()
+                t = f"{stem} . ." if stem else t
 
         ids: List[int] = [blank_id]
         for ch in t:
@@ -1448,8 +1467,8 @@ class NinadaTTSService:
         sess = self._get_session(lang, voice, tier)
         input_ids = self._encode_ninada_ids(cleaned_clause, lang)
         eff_ls = _effective_clause_length_scale(cleaned_clause, float(length_scale), lang)
-        noise = 0.56 if lang == "en" else 0.35
-        noise_dp = 0.616 if lang == "en" else 0.0
+        noise = 0.56 if lang == "en" else 0.45
+        noise_dp = 0.616 if lang == "en" else 0.35
         scales = np.array([eff_ls, noise, noise_dp], dtype=np.float32)
         wav_out = sess.run(None, {"input_ids": input_ids, "scales": scales})[0]
         return np.asarray(wav_out, dtype=np.float32).reshape(-1)

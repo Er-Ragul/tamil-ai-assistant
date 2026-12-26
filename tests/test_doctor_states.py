@@ -533,3 +533,207 @@ async def test_duplicate_same_phone_same_date_prompts_update_or_additional_and_u
         server.shutdown()
         server.server_close()
 
+
+def test_doctor_availability_check_alternative_and_timing_confirmations(tmp_path) -> None:
+    import json
+    from unittest.mock import patch
+    from app.config import Settings
+    from app.config.state_config import PersonaStatesRegistry
+
+    real_cfg = Settings().project_root / "states_config.json"
+    cfg_data = json.loads(real_cfg.read_text(encoding="utf-8"))
+    cfg_data["personas"]["RECEPTIONIST"]["hospital_timing"] = "8:00 AM - 9:00 PM"
+
+    for d in cfg_data["personas"]["RECEPTIONIST"]["doctors"]:
+        if d["name"] == "Dr. Bharath G":
+            d["available"] = False
+            d["available_timing"] = "10:00 AM - 2:00 PM"
+        elif d["name"] == "Dr. N. Vishwanathan":
+            d["available"] = True
+            d["available_timing"] = "11:00 AM - 4:00 PM"
+        elif d["name"] == "Dr. Ajith Kumar":
+            d["available"] = False
+            d["available_timing"] = "2:00 PM - 6:00 PM"
+        elif d["name"] == "Dr. Manjula S":
+            d["available"] = True
+            d["available_timing"] = "10:30 AM - 1:30 PM"
+
+    tmp_cfg = tmp_path / "states_config.json"
+    tmp_cfg.write_text(json.dumps(cfg_data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_reg = PersonaStatesRegistry(settings=Settings(_env_file=None, states_config_file=str(tmp_cfg)))
+
+    with patch("app.config.state_config.get_persona_states_registry", return_value=tmp_reg):
+        # 1. Unavailable doctor WITH available same-department alternative (Dr. Bharath G -> Dr. N. Vishwanathan)
+        st_unav_alt = build_hospital_memory_state(
+            [],
+            "Dr. Bharath-க்கு appointment book பண்ணணும்",
+            reference_date=date(2026, 12, 26),
+        )
+        assert st_unav_alt.action_code == "DOCTOR_UNAVAILABLE"
+        assert st_unav_alt.doctor_name is None
+        assert "Dr. Bharath G" in st_unav_alt.fallback_reply
+        assert "Dr. N. Vishwanathan" in st_unav_alt.fallback_reply
+        assert "11 AM-ல இருந்து 4 PM" in st_unav_alt.fallback_reply
+        assert st_unav_alt.suggested_alternative_doctor is not None
+
+        # Caller accepts suggested alternative -> selects Dr. N. Vishwanathan with timing!
+        st_accept_alt = build_hospital_memory_state(
+            [],
+            "ஆமா அவங்களுக்கு book பண்ணிடுங்க",
+            prior_booking=st_unav_alt.to_booking_dict(),
+            prior_last_assistant=st_unav_alt.fallback_reply,
+            reference_date=date(2026, 12, 26),
+        )
+        assert st_accept_alt.doctor_name == "Dr. N. Vishwanathan"
+        assert st_accept_alt.doctor_timing == "11:00 AM - 4:00 PM"
+        assert "11 AM-ல இருந்து 4 PM" in st_accept_alt.fallback_reply
+
+        # 2. Unavailable doctor with NO backup in Dermatology (Dr. Ajith Kumar)
+        st_unav_none = build_hospital_memory_state(
+            [],
+            "Dr. Ajith Kumar-அ பாக்கணும்",
+            reference_date=date(2026, 12, 26),
+        )
+        assert st_unav_none.action_code == "DOCTOR_UNAVAILABLE"
+        assert st_unav_none.doctor_name is None
+        assert "Dr. Ajith Kumar" in st_unav_none.fallback_reply
+        assert "available-ஆ இல்ல" in st_unav_none.fallback_reply
+
+        # 3. Specific available doctor confirmation uses doctor's available timing (Dr. Manjula S -> 10:30 AM - 1:30 PM)
+        st_doc_confirm = build_hospital_memory_state(
+            [],
+            "ஆமா confirm பண்ணிடுங்க",
+            prior_booking={
+                "intent": "book",
+                "booking_for": "self",
+                "booking_for_known": True,
+                "patient_name": "சாருப்ரியா",
+                "patient_age": "30",
+                "health_issue": "Obstetrics & Gynaecology consultation",
+                "doctor_name": "Dr. Manjula S",
+                "department": "Obstetrics & Gynaecology",
+                "doctor_timing": "10:30 AM - 1:30 PM",
+                "appointment_date": "2026-12-26",
+                "phone_number": "9025797160",
+                "hospital_introduced": True,
+                "verified": True,
+                "confirmed": False,
+            },
+            prior_last_assistant="Details எல்லாம் correct-ஆ இருக்கா?",
+            reference_date=date(2026, 12, 26),
+        )
+        assert st_doc_confirm.action_code == "CONFIRM"
+        assert "Dr. Manjula S" in st_doc_confirm.fallback_reply
+        assert "10:30 AM-ல இருந்து 1:30 PM" in st_doc_confirm.fallback_reply
+
+        # 4. General appointment confirmation (no specific doctor) requests visiting between hospital timing (8 AM - 9 PM)
+        st_gen_confirm = build_hospital_memory_state(
+            [],
+            "ஆமா confirm பண்ணிடுங்க",
+            prior_booking={
+                "intent": "book",
+                "booking_for": "self",
+                "booking_for_known": True,
+                "patient_name": "ராகுல்",
+                "patient_age": "28",
+                "health_issue": "fever",
+                "appointment_date": "2026-12-26",
+                "phone_number": "7010623482",
+                "hospital_introduced": True,
+                "verified": True,
+                "confirmed": False,
+            },
+            prior_last_assistant="Details எல்லாம் correct-ஆ இருக்கா?",
+            reference_date=date(2026, 12, 26),
+        )
+        assert st_gen_confirm.action_code == "CONFIRM"
+        assert "8 AM-ல இருந்து 9 PM" in st_gen_confirm.fallback_reply
+        assert "hospital" in st_gen_confirm.fallback_reply.lower()
+
+
+def test_replay_ws_324edc3fc29c_doctor_availability_and_general_medicine_timing(tmp_path) -> None:
+    """Exact replay of logs/sessions/ws-324edc3fc29c.json + unavailable doctor check."""
+    import json
+    from unittest.mock import patch
+    from app.config import Settings
+    from app.config.state_config import PersonaStatesRegistry
+
+    # Turn 1: Caller asks for today's doctors availability timing (with STT 'எம்பெரர்' for 'எம்பேரு')
+    st1 = build_hospital_memory_state(
+        [],
+        "ஆஹ் எம்பெரர் ராகுல் ஆஹ் இன்னைக்கு doctors availability timing பத்தி நான் தெரிஞ்சுக்கலாமா?",
+        reference_date=date(2026, 12, 26),
+    )
+    assert st1.action_code == "DOCTOR_DIRECTORY"
+    assert st1.patient_name == "ராகுல்"
+    assert "ஜெனரல்" in st1.fallback_reply or "General Medicine" in st1.fallback_reply
+    assert "8 AM" not in st1.fallback_reply  # Must NOT mistakenly reply with Hospital Timings
+
+    # Turn 2: Caller asks for General Medicine doctor's timing (must NOT trigger Medicine Query!)
+    st2 = build_hospital_memory_state(
+        [],
+        "okay, இப்போ general medicine doctor-ஓட timing.",
+        prior_booking=st1.to_booking_dict(),
+        prior_last_assistant=st1.fallback_reply,
+        reference_date=date(2026, 12, 26),
+    )
+    assert st2.action_code == "DOCTOR_INQUIRY"
+    assert "Dr. Arun Prasath" in st2.fallback_reply
+    assert "suggest" not in st2.fallback_reply.lower()
+    assert "AM" in st2.fallback_reply and "PM" in st2.fallback_reply
+
+    # Turn 3: Caller explicitly asks General Medicine doctor's availability today
+    st3 = build_hospital_memory_state(
+        [],
+        "இல்ல actual-ஆ எனக்கு general medicine பாக்குற doctor-ஓட availability பத்தி தெரிஞ்சுக்கணும். இன்னைக்கு doctor இருக்காங்களா?",
+        prior_booking=st2.to_booking_dict(),
+        prior_last_assistant=st2.fallback_reply,
+        reference_date=date(2026, 12, 26),
+    )
+    assert st3.action_code == "DOCTOR_INQUIRY"
+    assert "Dr. Arun Prasath" in st3.fallback_reply
+    assert "suggest" not in st3.fallback_reply.lower()
+
+    # Same Turn 3 when Dr. Arun Prasath is marked unavailable in Ledger -> DOCTOR_UNAVAILABLE!
+    real_cfg = Settings().project_root / "states_config.json"
+    cfg_data = json.loads(real_cfg.read_text(encoding="utf-8"))
+    for d in cfg_data["personas"]["RECEPTIONIST"]["doctors"]:
+        if d["name"] == "Dr. Arun Prasath":
+            d["available"] = False
+    tmp_cfg = tmp_path / "states_config.json"
+    tmp_cfg.write_text(json.dumps(cfg_data, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_reg = PersonaStatesRegistry(settings=Settings(_env_file=None, states_config_file=str(tmp_cfg)))
+
+    with patch("app.config.state_config.get_persona_states_registry", return_value=tmp_reg):
+        st3_unav = build_hospital_memory_state(
+            [],
+            "இல்ல actual-ஆ எனக்கு general medicine பாக்குற doctor-ஓட availability பத்தி தெரிஞ்சுக்கணும். இன்னைக்கு doctor இருக்காங்களா?",
+            reference_date=date(2026, 12, 26),
+        )
+        assert st3_unav.action_code == "DOCTOR_UNAVAILABLE"
+        assert "General Medicine" in st3_unav.fallback_reply
+        assert "available-ஆ இல்ல" in st3_unav.fallback_reply
+
+
+def test_replay_ws_0e453774d368_common_cold_fever_symptoms_do_not_trigger_multiple_doctors() -> None:
+    """Exact replay of ws-0e453774d368 Turn 4: 'fever + மூக்கு அடைச்சிருக்கு + doctor-அ பாக்கலான்னுட்டு' must stay normal booking."""
+    st = build_hospital_memory_state(
+        [],
+        "ஆஹ் எனக்கு கொஞ்சம் fever-ஆ இருக்கு. மூக்கு அடைச்சிருக்கு. so அதனால வந்து doctor-அ பாக்கலான்னுட்டு.",
+        prior_booking={
+            "intent": "book",
+            "booking_for": "self",
+            "booking_for_known": True,
+            "patient_name": "ராகுல்",
+            "patient_age": "30",
+            "hospital_introduced": True,
+        },
+        prior_last_assistant="என்ன health issue-க்காக doctor-அ பாக்கணும்?",
+        reference_date=date(2026, 12, 26),
+    )
+    assert st.action_code != "MULTIPLE_DOCTORS"
+    assert st.action_code == "ASK_DATE"
+    assert st.consultation_reason is not None
+
+
+
