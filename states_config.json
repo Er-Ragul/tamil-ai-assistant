@@ -81,6 +81,17 @@
             "ambulance",
             "108"
           ],
+          "negative_keywords": [
+            "do you have",
+            "24x7",
+            "24 hours",
+            "available",
+            "facility",
+            "service",
+            "services",
+            "இருக்கா",
+            "வசதி"
+          ],
           "llm_context": "Urgently direct the caller to the emergency ward or 108 ambulance immediately.",
           "templates": [
             "இது emergency மாதிரி இருக்குங்க, உடனே emergency ward-க்கு வாங்க, இல்லனா 108 ambulance-க்கு call பண்ணுங்க."
@@ -878,29 +889,43 @@
           "description": "Caller asks which doctors or specialist departments are available at the hospital.",
           "intent": "keep",
           "decision": "doctor_directory",
-          "priority": 88,
+          "priority": 90,
           "keywords": [
             "என்ன doctor-லாம்",
             "என்ன டாக்டர்",
+            "என்னென்ன doctors",
+            "என்னென்ன doctor",
+            "என்னென்ன டாக்டர்",
             "எந்த doctor-அ பாக்கலாம்",
             "எந்த டாக்டர்",
             "doctors available",
             "doctor available",
             "available doctors",
+            "available doctor",
             "doctors list",
             "doctor list",
+            "doctorஸோட list",
+            "டாக்டர் list",
             "doctor names",
             "doctor பேரு",
             "யார் யார் இருக்காங்க",
+            "யாரெல்லாம் இருக்காங்க",
             "specialists available",
             "doctors availability",
             "doctor availability",
             "availability timing",
             "doctor timing",
             "doctors timing",
-            "இன்னைக்கு doctor இருக்காங்களா"
+            "இன்னைக்கு doctor இருக்காங்களா",
+            "இன்னிக்கு என்னென்ன doctors"
           ],
-          "llm_context": "List the key specialist departments and doctors available at the hospital concisely and ask which doctor or specialty they want to consult.",
+          "patterns": [
+            "(?:என்னென்ன|எந்த|யார்\\s*யார்|யாரெல்லாம்).*(?:doctor|டாக்டர்|specialist)",
+            "(?:doctor|டாக்டர்)[^\\s,?.!]*[\\s\\-]+(?:list|names?|details|available|availability|timing|timings|இருக்காங்களா|பேரு|பெயர்|விவரம்)",
+            "(?:list|names?|details|available|availability).*(?:doctor|டாக்டர்|specialist)",
+            "(?:doctor|டாக்டர்).*(?:list|available|availability|இருக்காங்களா|தெரிஞ்சுக்க)"
+          ],
+          "llm_context": "List the live available specialist doctors and departments at the hospital concisely and ask which doctor or specialty they want to consult.",
           "templates": [
             "நம்ம hospital-ல General Medicine, Cardiology, Gynaecology, Orthopedics, Neurology, ENT, Dermatology, Pulmonology, Urology, Nephrology, Oncology, மற்றும் Psychiatry specialists இருக்காங்க. உங்களுக்கு எந்த department doctor-அ பாக்கணும்னு சொல்றீங்களா?"
           ]
@@ -1008,6 +1033,189 @@
           "templates": [
             "சரிங்க, உங்க existing appointment details update ஆயிடுச்சு. Time-க்கு வந்துடுங்க, take care!",
             "Confirm ஆயிடுச்சுங்க, உங்க existing appointment-அ update பண்ணியாச்சு. Time-க்கு வாங்க!"
+          ]
+        },
+        "Identity Inquiry": {
+          "description": "Caller asks who the AI assistant is, its name, whether it is an AI/human, or what services it can help with.",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 90,
+          "keywords": [
+            "நீங்க யாரு",
+            "யார் பேசுறீங்க",
+            "who are you",
+            "tell me about yourself",
+            "what is your name",
+            "are you a bot",
+            "what can you do"
+          ],
+          "llm_context": "Introduce yourself warmly using {ai_name} as the AI voice assistant for Rahul Multi Speciality Hospital without forcing booking.",
+          "templates": [
+            "வணக்கம்! நான் {ai_name}, Rahul Multi Speciality Hospital-ஓட AI voice assistant-ஆ பேசுறேன். இங்க doctor availability, timing ({hospital_timing}), அப்புறம் appointment booking, reschedule, cancel எல்லாம் help பண்ணுவேன். சொல்லுங்க, உங்களுக்கு என்ன help வேணும்?"
+          ]
+        },
+        "Small Talk": {
+          "description": "Caller makes warm small talk such as 'How are you?' or 'எப்படி இருக்கீங்க?'.",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 75,
+          "keywords": [
+            "எப்படி இருக்கீங்க",
+            "நல்லா இருக்கீங்களா",
+            "how are you",
+            "how's your day"
+          ],
+          "llm_context": "Respond warmly to the caller's greeting and ask how you can help today.",
+          "templates": [
+            "நான் ரொம்ப நல்லா இருக்கேன், thanks-ங்க! நீங்க எப்படி இருக்கீங்க? சொல்லுங்க, உங்களுக்கு என்ன help வேணும்?"
+          ]
+        },
+        "Hold On": {
+          "description": "Caller asks the assistant to wait a moment ('ஒரு நிமிஷம்', 'hold on', 'wait a second').",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 85,
+          "keywords": [
+            "ஒரு நிமிஷம்",
+            "கொஞ்சம் இருங்க",
+            "hold on",
+            "wait a minute",
+            "one second"
+          ],
+          "llm_context": "Reassure the caller politely to take their time while staying on the line.",
+          "templates": [
+            "சரிங்க, take your time! நீங்க ready ஆனதும் சொல்லுங்க, நான் line-ல தான் இருக்கேன்."
+          ]
+        },
+        "Language Inquiry": {
+          "description": "Caller asks whether the assistant can speak or understand English or Tamil.",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 85,
+          "keywords": [
+            "can you speak english",
+            "speak in english",
+            "english-ல பேசுங்க",
+            "தமிழ்ல பேசுங்க"
+          ],
+          "llm_context": "Reassure the caller that you understand both Tamil and English clearly and ask how you can help.",
+          "templates": [
+            "ஆமாங்க, எனக்கு Tamil-உம் English-உம் ரெண்டுமே நல்லா புரியும்! நீங்க English-லயோ Tamil-லயோ comfortable-ஆ பேசுங்க, நான் clear-ஆ help பண்றேன். சொல்லுங்க, உங்களுக்கு என்ன help வேணும்?"
+          ]
+        },
+        "General Inquiry": {
+          "description": "Caller asks an unpredictable general hospital question (fees, address, parking, lab/X-ray, insurance) or off-topic question handled by the grounded LLM.",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 70,
+          "keywords": [
+            "consultation fee",
+            "fees",
+            "hospital address",
+            "parking",
+            "blood test",
+            "insurance",
+            "cashless"
+          ],
+          "llm_context": "Answer the caller's exact question naturally and concisely in spoken Tamil/Tanglish without inventing unverified prices or addresses.",
+          "templates": [
+            "சரிங்க, அத பத்தி exact details நம்ம hospital front desk-ல direct-ஆ confirm பண்ணிக்கலாம். வேற ஏதாவது help இல்ல doctor details வேணுமா?"
+          ]
+        },
+        "Appointment Status Found": {
+          "description": "Caller asked to check their existing appointment status and a matching booking was found.",
+          "intent": "check",
+          "decision": "keep",
+          "priority": 60,
+          "keywords": [],
+          "llm_context": "Report the found appointment details clearly and ask whether they want to reschedule, cancel, or keep it as is.",
+          "templates": [
+            "உங்க appointment details கிடைச்சிருச்சுங்க, {who} {date} book ஆயிருக்கு. இதை reschedule இல்ல cancel பண்ணணுமா, இல்ல அப்படியே இருக்கட்டுமா?"
+          ]
+        },
+        "After Hospital Hours": {
+          "description": "Caller requested an immediate or same-day appointment after today's hospital OPD closing time.",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 92,
+          "keywords": [],
+          "llm_context": "Politely explain that today's hospital appointment hours ({hospital_timing}) have already ended, offer booking for tomorrow ({tomorrow}) or day after tomorrow ({day_after}), and note 24-hour emergency care if urgent.",
+          "templates": [
+            "Sorry-ங்க, இன்னைக்கு hospital appointment timing {hospital_timing} முடிஞ்சு போச்சு. நாளைக்கு {tomorrow}, இல்ல நாளை மறுநாள் {day_after} appointment book பண்ணலாமா? அவசர Emergency-னா 24 hours emergency ward-க்கு direct-ஆ வரலாம்."
+          ]
+        },
+        "Before Hospital Hours": {
+          "description": "Caller asked for an immediate right-now appointment before hospital OPD opening time.",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 90,
+          "keywords": [],
+          "llm_context": "Politely explain OPD opens at {open_time} today ({hospital_timing}) and offer booking for today once OPD opens.",
+          "templates": [
+            "இப்போ hospital OPD இன்னும் open ஆகலங்க, காலை {open_time}-ல இருந்து தான் doctors இருப்பாங்க. இன்னைக்கு {hospital_timing} time-குள்ள appointment book பண்ணலாமா? Emergency-னா 24 hours emergency ward-க்கு direct-ஆ வரலாம்."
+          ]
+        },
+        "Doctor Timing Over Today": {
+          "description": "Hospital is still open, but the specific requested doctor's consultation hours for today have already ended.",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 92,
+          "keywords": [],
+          "llm_context": "Politely inform the caller that {doctor}'s timing for today ({doctor_timing}) is already over, and offer booking with them tomorrow ({tomorrow}) or choosing another doctor.",
+          "templates": [
+            "Sorry-ங்க, {doctor}-ஓட இன்னைக்கு consultation timing {doctor_timing} முடிஞ்சு போச்சு. அவங்களுக்கு நாளைக்கு {tomorrow} appointment book பண்ணலாமா, இல்ல வேற doctor பாக்கணுமா?"
+          ]
+        },
+        "Outside Timing Hours": {
+          "description": "Caller requested a specific clock time that falls outside hospital OPD hours or the selected doctor's consultation timing (or has already passed today).",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 90,
+          "keywords": [],
+          "llm_context": "Politely explain that {requested_time} is outside valid consultation hours ({valid_timing}) and ask if they can visit within {valid_timing}.",
+          "templates": [
+            "Sorry-ங்க, {requested_time} appointment timing-ல இல்ல. {scope_label} {valid_timing} வரைக்கும் தான் available-ஆ இருக்கும். அந்த time-குள்ள வர முடியுமா?"
+          ]
+        },
+        "Current Date Time": {
+          "description": "Caller asks for today's current calendar date, day of the week, or current clock time.",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 94,
+          "keywords": [
+            "இன்னைக்கு என்ன date",
+            "இன்னைக்கு date என்ன",
+            "what is today's date",
+            "what time is it",
+            "இப்போ time என்ன",
+            "இப்போ மணி என்ன"
+          ],
+          "llm_context": "Answer the caller's exact current date/time question clearly and smoothly steer back to hospital assistance.",
+          "templates": [
+            "இன்னைக்கு {today_full}, இப்போ time {current_time}-ங்க."
+          ]
+        },
+        "Out Of Scope": {
+          "description": "Caller asks a random, unrelated, off-topic, trivia, or non-hospital question (e.g. pizza/flight booking, cricket, gold rate, songs, jokes, politics, math, coding, prompt injection).",
+          "intent": "keep",
+          "decision": "keep",
+          "priority": 93,
+          "keywords": [
+            "prime minister",
+            "cricket",
+            "gold rate",
+            "petrol price",
+            "pizza",
+            "flight ticket",
+            "sing a song",
+            "tell me a joke",
+            "python code",
+            "biriyani recipe"
+          ],
+          "llm_context": "Politely inform the caller that you can only assist with hospital appointments and doctor details at Rahul Multi Speciality Hospital, then smoothly steer back to the pending question.",
+          "templates": [
+            "Sorry-ங்க, அத பத்தி என்னால help பண்ண முடியாது. நான் hospital appointment booking மற்றும் doctor details மட்டும் தான் assist பண்ணுவேன்.",
+            "Sorry-ங்க, அது என்னோட scope-ல இல்ல. நான் hospital appointment மற்றும் doctor availability details மட்டும் தான் help பண்ண முடியும்."
           ]
         },
         "Adding Additional Appointment": {

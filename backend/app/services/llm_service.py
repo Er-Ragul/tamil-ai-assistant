@@ -686,6 +686,122 @@ class LlamaCppLLMService:
             cancelled=cancelled,
         )
 
+    async def generate_open_question_reply(
+        self,
+        user_text: str,
+        *,
+        mem_state: AppointmentMemoryState,
+        history: Optional[List[Dict[str, str]]] = None,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> LLMGenerationResult:
+        """Generate a warm, grounded, human Tamil/Tanglish answer for ANY unpredictable / open-ended caller turn.
+
+        Bypasses the rigid slot-collection booking prompt so the 2B LLM answers the caller's exact question
+        (in English, Tamil, or Tanglish) naturally without pushing for booking slots.
+        """
+        from datetime import datetime
+
+        from app.config import reload_env_settings
+        from app.config.state_config import get_persona_states_registry
+
+        t0 = time.perf_counter()
+        live_settings = reload_env_settings()
+        ai_name = (live_settings.ai_name or "").strip()
+        voice_gender = "male" if live_settings.tts_speaker_id == 1 else "female"
+        hospital_title = (live_settings.ai_title or "Rahul Multi Speciality Hospital").strip()
+        states_reg = get_persona_states_registry()
+        defn = states_reg.get_persona_definition("RECEPTIONIST")
+        avail_docs = [d for d in states_reg.get_doctors("RECEPTIONIST") if getattr(d, "available", True)]
+        depts = list(dict.fromkeys(d.department for d in avail_docs))
+        dept_preview = ", ".join(depts[:10]) if depts else "General Medicine"
+
+        has_active_slots = any(
+            getattr(mem_state, attr, None)
+            for attr in ("patient_name", "patient_age", "consultation_reason", "phone_number", "doctor_name")
+        )
+        slot_note = (
+            f"The caller already started a booking (name={mem_state.patient_name or 'pending'}, "
+            f"doctor={mem_state.doctor_name or 'any'}, date={mem_state.appointment_date or 'pending'}). "
+            f"Answer their exact question FIRST, then optionally add one short polite line offering to continue."
+            if has_active_slots
+            else "The caller is NOT giving booking details right now. Do NOT ask for patient name, age, or phone number."
+        )
+
+        identity_line = (
+            f"You are {ai_name}, a warm, smart, natural-sounding {voice_gender} voice receptionist at {hospital_title} in Tamil Nadu.\n"
+            if ai_name
+            else f"You are a warm, smart, natural-sounding {voice_gender} AI voice receptionist at {hospital_title} in Tamil Nadu.\n"
+        )
+        now_local = datetime.now().astimezone()
+        now_str = now_local.strftime("%B %d, %Y (%A), %I:%M %p")
+        open_system_prompt = (
+            identity_line
+            + "You understand Tamil, Tanglish, and English fluently, and ALWAYS reply in natural, friendly spoken Tamil/Tanglish "
+            "(everyday Chennai/Tamil Nadu conversational style using Tamil script + common English words like hospital, doctor, appointment, timing, details).\n"
+            f"Verified hospital facts:\n"
+            f"- Current local date & time: {now_str}\n"
+            f"- Hospital: {hospital_title}\n"
+            f"- Timings: {defn.hospital_timing} daily; 24x7 emergency care available\n"
+            f"- Live available specialist doctors today ({len(avail_docs)}): {dept_preview}\n"
+            f"- Services you handle on this call: booking/rescheduling/cancelling appointments, checking doctor availability & timings.\n"
+            f"- Context: {slot_note}\n"
+            "STRICT RULES:\n"
+            "1. Directly address the caller's EXACT question or remark first — NEVER ignore what they said.\n"
+            "2. Keep your reply crisp and human: 1 to 2 short spoken sentences (max 30 words).\n"
+            "3. If asked about exact fees, exact street address, parking, lab/X-ray/scan prices, or insurance/cashless tie-ups not listed in the facts above, "
+            "be direct, honest, and polite: simply say exact details can be confirmed at the hospital front desk (NEVER invent fake prices/addresses, NEVER ask the caller if they know the address, and NEVER promise to check weather or insurance live!).\n"
+            "4. If the caller asks an unrelated or random off-topic question outside hospital care, politely inform them you can only assist with hospital appointments and doctor details, and smoothly offer to continue.\n"
+            "5. Output ONLY clean spoken Tamil/Tanglish text. NEVER say 'அப்ளிகேஷன்'. NO markdown, NO emojis, NO bullet points, NO Hindi/Devanagari/non-Tamil scripts."
+        )
+
+        messages: List[Dict[str, str]] = [{"role": "system", "content": open_system_prompt}]
+        for turn in (history or [])[-4:]:
+            role = turn.get("role")
+            content = (turn.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                messages.append({"role": role, "content": content})
+        messages.append({"role": "user", "content": user_text.strip()})
+
+        payload = {
+            "model": self.active_model_name,
+            "messages": messages,
+            "temperature": 0.45,
+            "top_p": 0.9,
+            "max_tokens": 96,
+            "stream": False,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+
+        try:
+            timeout = httpx.Timeout(min(18.0, self.settings.llama_cpp_timeout_seconds), connect=3.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            if resp.status_code == 200:
+                data = resp.json()
+                raw = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+                cleaned = self.clean_response_text(raw).strip()
+                # Reject empty, foreign-script (Hindi/Telugu/etc.), or non-Tamil output
+                has_tamil = any("\u0B80" <= ch <= "\u0BFF" for ch in cleaned)
+                has_foreign = bool(re.search(r"[\u0400-\u06FF\u0900-\u0B7F\u0C00-\u0DFF\u3040-\u9FFF]", cleaned))
+                if cleaned and has_tamil and not has_foreign:
+                    return LLMGenerationResult(
+                        text=cleaned,
+                        first_token_ms=elapsed_ms,
+                        completion_ms=elapsed_ms,
+                        tokens_estimated=len(cleaned.split()),
+                    )
+        except Exception as exc:
+            logger.warning("Open-question LLM call failed (%s); using clean fallback.", exc)
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return LLMGenerationResult(
+            text=mem_state.fallback_reply.strip(),
+            first_token_ms=elapsed_ms,
+            completion_ms=elapsed_ms,
+            tokens_estimated=0,
+        )
+
     async def invoke_booking_tool(
         self,
         mem_state: AppointmentMemoryState,
@@ -1275,7 +1391,18 @@ class LlamaCppLLMService:
                     if (mem_state.new_appointment_date and mem_state.new_appointment_date != old_date)
                     else None
                 )
-                if mem_state.intent == "cancel":
+                if mem_state.intent == "check":
+                    final_msg = (
+                        render_state_template(templates, "Appointment Status Found", who=who_lbl, date=spoken_old_at)
+                        if templates.get("Appointment Status Found")
+                        else (
+                            f"உங்க appointment details கிடைச்சிருச்சுங்க, {who_lbl} {spoken_old_at} book ஆயிருக்கு. "
+                            f"இதை reschedule இல்ல cancel பண்ணணுமா, இல்ல அப்படியே இருக்கட்டுமா?"
+                        )
+                    )
+                    next_state = "Appointment Status Found"
+                    next_code = "APPOINTMENT_STATUS_FOUND"
+                elif mem_state.intent == "cancel":
                     if is_cancelled:
                         final_msg = render_state_template(
                             templates,

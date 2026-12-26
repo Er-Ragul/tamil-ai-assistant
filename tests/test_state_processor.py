@@ -182,11 +182,14 @@ async def test_receptionist_turn_resolves_without_extra_llm_nlu_call(monkeypatch
     assert dec is not None
     assert dec["intent"] == "book"
 
+    from datetime import datetime
+
     mem = build_hospital_memory_state(
         [],
         "ஆ, எனக்கு இன்னைக்கு doctor appointment வேணும்.",
         system_prompt_text=llm.prompt_manager.get_system_prompt(persona="RECEPTIONIST"),
         llm_decision=dec,
+        reference_time=datetime(2026, 12, 26, 10, 30),
     )
     assert mem.action_code in ("DIRECT_GREETING", "ASK_NAME")
     assert mem.fallback_reply

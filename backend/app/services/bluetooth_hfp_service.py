@@ -23,8 +23,9 @@ import logging
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -352,10 +353,38 @@ class HostBluetoothHfpBridge:
     _rec_proc: Optional[asyncio.subprocess.Process] = None
     _play_proc: Optional[asyncio.subprocess.Process] = None
     _read_task: Optional[asyncio.Task[None]] = None
+    _play_task: Optional[asyncio.Task[None]] = None
     _relink_task: Optional[asyncio.Task[None]] = None
     _prev_default_sink: Optional[str] = None
     _prev_default_source: Optional[str] = None
+    _tx_frames: Deque[bytes] = field(default_factory=deque, repr=False)
+    _tx_remainder: bytes = field(default=b"", repr=False)
+    _tx_was_idle: bool = True
     _running: bool = False
+
+    @property
+    def frame_ms(self) -> int:
+        return 20
+
+    @property
+    def frame_bytes(self) -> int:
+        # 20 ms mono int16 PCM frame (640 bytes @ 16 kHz)
+        return max(320, int(round(self.sample_rate * 0.020)) * 2)
+
+    @property
+    def queued_duration_s(self) -> float:
+        """Exact remaining queued AI speech duration (in seconds) waiting to play out over Bluetooth HFP."""
+        return len(self._tx_frames) * 0.020
+
+    @property
+    def is_tx_playing(self) -> bool:
+        return bool(self._tx_frames)
+
+    def clear_tx_queue(self) -> None:
+        """Immediately flush pending AI speech frames (e.g., on barge-in or turn cancel)."""
+        self._tx_frames.clear()
+        self._tx_remainder = b""
+        self._tx_was_idle = True
 
     @property
     def is_active(self) -> bool:
@@ -428,17 +457,21 @@ class HostBluetoothHfpBridge:
                 f"--rate={self.sample_rate}",
                 "--channels=1",
                 "--format=s16le",
-                "--latency-msec=40",
+                "--latency-msec=80",
                 f"--device={self.sink_name}",
                 stdin=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
                 env=env,
             )
+            self._tx_frames.clear()
+            self._tx_remainder = b""
+            self._tx_was_idle = True
             self._running = True
             self._read_task = asyncio.create_task(self._capture_loop())
+            self._play_task = asyncio.create_task(self._playback_loop())
             self._relink_task = asyncio.create_task(self._relink_watcher())
             logger.info(
-                "HostBluetoothHfpBridge ACTIVE: caller RX=%s | AI TX=%s @ %dHz (pw-link=%s)",
+                "HostBluetoothHfpBridge ACTIVE: caller RX=%s | AI TX=%s @ %dHz (paced 20ms pump, pw-link=%s)",
                 self.source_name,
                 self.sink_name,
                 self.sample_rate,
@@ -480,23 +513,83 @@ class HostBluetoothHfpBridge:
         except Exception as exc:
             logger.debug("HostBluetoothHfpBridge capture loop ended: %s", exc)
 
+    async def _playback_loop(self) -> None:
+        """Continuous real-time 20 ms paced TX pump feeding `pacat`.
+
+        Keeps the PipeWire -> BlueZ HFP SCO uplink continuously clocked (digital silence when idle,
+        paced speech frames when speaking) so PipeWire never underruns, corks, drops syllables, or
+        clips the opening word of an AI turn.
+        """
+        assert self._play_proc is not None and self._play_proc.stdin is not None
+        fbytes = self.frame_bytes
+        silence_frame = b"\x00" * fbytes
+        tick_s = 0.020
+        loop = asyncio.get_running_loop()
+        next_tick = loop.time()
+        try:
+            while self._running:
+                if self._tx_frames:
+                    frame = self._tx_frames.popleft()
+                elif self._tx_remainder:
+                    frame = self._tx_remainder.ljust(fbytes, b"\x00")
+                    self._tx_remainder = b""
+                    self._tx_was_idle = True
+                else:
+                    frame = silence_frame
+                    self._tx_was_idle = True
+
+                self._play_proc.stdin.write(frame)
+                await self._play_proc.stdin.drain()
+
+                next_tick += tick_s
+                now = loop.time()
+                delay = next_tick - now
+                if delay > 0.0:
+                    await asyncio.sleep(delay)
+                elif delay < -0.10:
+                    # Resync clock if the event loop stalled briefly
+                    next_tick = now
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("HostBluetoothHfpBridge playback pump ended: %s", exc)
+
+    def enqueue_pcm16(self, pcm16_16k_bytes: bytes) -> int:
+        """Queue 16 kHz mono PCM16 bytes into exact 20 ms frames for smooth real-time HFP playout."""
+        if not pcm16_16k_bytes:
+            return 0
+        fbytes = self.frame_bytes
+        added = 0
+        # When waking from silence, prepend 60 ms (3 frames) of clean silence cushion so HFP SCO
+        # codec + phone audio pipeline settle before the first spoken syllable.
+        if self._tx_was_idle and not self._tx_frames and not self._tx_remainder:
+            sil = b"\x00" * fbytes
+            for _ in range(3):
+                self._tx_frames.append(sil)
+            self._tx_was_idle = False
+        buf = self._tx_remainder + pcm16_16k_bytes
+        offset = 0
+        limit = len(buf) - fbytes
+        while offset <= limit:
+            self._tx_frames.append(buf[offset : offset + fbytes])
+            offset += fbytes
+            added += 1
+        self._tx_remainder = buf[offset:]
+        return added
+
     async def write_pcm16(self, pcm16_16k_bytes: bytes) -> bool:
-        """Write 16 kHz mono PCM16 AI voice straight into the Bluetooth HFP SIM call uplink."""
+        """Enqueue 16 kHz mono PCM16 AI voice for smooth real-time paced Bluetooth HFP uplink."""
         if not self._running or self._play_proc is None or self._play_proc.stdin is None:
             return False
         if not pcm16_16k_bytes:
             return True
-        try:
-            self._play_proc.stdin.write(pcm16_16k_bytes)
-            await self._play_proc.stdin.drain()
-            return True
-        except Exception as exc:
-            logger.warning("HostBluetoothHfpBridge playback write failed: %s", exc)
-            return False
+        self.enqueue_pcm16(pcm16_16k_bytes)
+        return True
 
     async def stop(self) -> None:
         self._running = False
-        for t in (self._read_task, self._relink_task):
+        self.clear_tx_queue()
+        for t in (self._read_task, self._play_task, self._relink_task):
             if t is not None and not t.done():
                 t.cancel()
                 try:
@@ -504,6 +597,7 @@ class HostBluetoothHfpBridge:
                 except (asyncio.CancelledError, Exception):
                     pass
         self._read_task = None
+        self._play_task = None
         self._relink_task = None
 
         for proc in (self._rec_proc, self._play_proc):

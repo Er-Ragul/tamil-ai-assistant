@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import random
 import re
 import struct
@@ -17,10 +18,15 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
 import onnxruntime as ort
+try:
+    from scipy.signal import butter as _scipy_butter, resample_poly as _scipy_resample_poly, sosfilt as _scipy_sosfilt
+    _HAS_SCIPY_SIGNAL = True
+except Exception:
+    _HAS_SCIPY_SIGNAL = False
 
 from app.audio.processing import resample_to_16k
 from app.config import Settings, get_settings, reload_env_settings
@@ -47,15 +53,64 @@ logger = logging.getLogger(__name__)
 PCM2_MAGIC = b"PCM2"
 
 
-def resample_linear(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
-    """Fast linear resampler for telephony output rates (24 kHz -> 16 kHz / 8 kHz)."""
-    if src_sr == dst_sr or samples.size == 0:
-        return samples.astype(np.float32, copy=False)
+_TELEPHONY_HP_SOS_CACHE: Dict[int, np.ndarray] = {}
+
+
+def resample_telephony(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    """Band-limited polyphase resampler for telephony output (24 kHz -> 16 kHz / 8 kHz) with zero aliasing."""
+    arr = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if src_sr == dst_sr or arr.size == 0:
+        return arr
+    if _HAS_SCIPY_SIGNAL:
+        g = math.gcd(int(src_sr), int(dst_sr))
+        up = int(dst_sr) // g
+        down = int(src_sr) // g
+        out = _scipy_resample_poly(arr, up, down)
+        return np.asarray(out, dtype=np.float32)
     ratio = float(dst_sr) / float(src_sr)
-    out_len = max(1, int(round(samples.size * ratio)))
-    x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
+    out_len = max(1, int(round(arr.size * ratio)))
+    x_old = np.linspace(0.0, 1.0, num=arr.size, endpoint=False)
     x_new = np.linspace(0.0, 1.0, num=out_len, endpoint=False)
-    return np.interp(x_new, x_old, samples).astype(np.float32)
+    return np.interp(x_new, x_old, arr).astype(np.float32)
+
+
+def condition_telephony_audio(samples: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Apply clean telephony vocal conditioning so Bluetooth HFP mSBC/CVSD & phone AGC sound warm and natural.
+
+    - 100 Hz 2nd-order Butterworth high-pass removes low-frequency mud that triggers HFP codec pumping.
+    - Gentle `-15.5 dBFS` RMS leveling + soft ceiling limiter (`0.84`) prevents mobile AGC distortion/dropouts.
+    """
+    w = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if w.size < 32:
+        return w
+    if _HAS_SCIPY_SIGNAL and sample_rate >= 8000:
+        sos = _TELEPHONY_HP_SOS_CACHE.get(sample_rate)
+        if sos is None:
+            sos = _scipy_butter(2, 100.0 / (0.5 * float(sample_rate)), btype="highpass", output="sos")
+            _TELEPHONY_HP_SOS_CACHE[sample_rate] = sos
+        w = np.asarray(_scipy_sosfilt(sos, w), dtype=np.float32)
+    # Gentle HFP-safe headroom (only attenuate overly hot slices; preserve natural quiet syllables & silence)
+    active = w[np.abs(w) > 0.008]
+    if active.size > 64:
+        rms = float(np.sqrt(np.mean(np.square(active))))
+        if rms > 0.175:
+            w = w * (0.175 / rms)
+    # Smooth soft-knee ceiling so HFP codec never hard-clips
+    thresh = 0.68
+    ceiling = 0.84
+    abs_w = np.abs(w)
+    over = abs_w > thresh
+    if np.any(over):
+        w = w.copy()
+        w[over] = np.sign(w[over]) * (
+            thresh + (ceiling - thresh) * np.tanh((abs_w[over] - thresh) / (ceiling - thresh))
+        )
+    return np.ascontiguousarray(w, dtype=np.float32)
+
+
+def resample_linear(samples: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
+    """Backwards-compatible alias delegating to anti-aliased `resample_telephony`."""
+    return resample_telephony(samples, src_sr, dst_sr)
 
 
 def encode_pcm2_packet(
@@ -66,7 +121,8 @@ def encode_pcm2_packet(
 ) -> bytes:
     """Pack float32 mono waveform into `PCM2` binary packet for Android AudioTrack / SIP RTP."""
     out_sr = int(target_sample_rate or sample_rate)
-    audio = resample_linear(samples_f32, sample_rate, out_sr)
+    audio = resample_telephony(samples_f32, sample_rate, out_sr)
+    audio = condition_telephony_audio(audio, out_sr)
     clipped = np.clip(audio, -1.0, 1.0)
     pcm16 = (clipped * 32767.0).astype("<i2")
     return PCM2_MAGIC + struct.pack("<I", out_sr) + pcm16.tobytes()
@@ -244,6 +300,7 @@ class CellularCallSession:
     bt_bridge: Optional[HostBluetoothHfpBridge] = field(default=None, repr=False)
     vad: CellularUtteranceVAD = field(default_factory=CellularUtteranceVAD)
     _playback_ends_at: float = 0.0
+    _was_playback_active: bool = False
     _active_task: Optional[asyncio.Task[None]] = field(default=None, repr=False)
     _active_cancel: Optional[asyncio.Event] = field(default=None, repr=False)
     _closed: bool = False
@@ -251,7 +308,8 @@ class CellularCallSession:
     @property
     def is_playback_active(self) -> bool:
         """True while TTS is synthesizing/emitting OR buffered audio is still playing out over HFP/WS."""
-        return self.is_ai_speaking or (time.monotonic() < self._playback_ends_at + 0.25)
+        bt_playing = bool(self.bt_bridge is not None and self.bt_bridge.is_active and self.bt_bridge.is_tx_playing)
+        return self.is_ai_speaking or bt_playing or (time.monotonic() < self._playback_ends_at + 0.32)
 
     async def start_bluetooth_hfp(self, device_hint: str = "") -> bool:
         """Attach this cellular session directly to a paired Android phone's PipeWire Bluetooth HFP SCO nodes."""
@@ -282,8 +340,15 @@ class CellularCallSession:
         return False
 
     async def _handle_bt_caller_pcm16(self, pcm16_16k: bytes) -> None:
-        if self._closed or self.is_playback_active:
+        if self._closed:
             return
+        if self.is_playback_active:
+            self._was_playback_active = True
+            return
+        if self._was_playback_active:
+            # Clear any stale pre-roll/echo state right as AI playback finishes
+            self._was_playback_active = False
+            self.vad.reset()
         vad_res = self.vad.push_pcm16(pcm16_16k, input_sample_rate=16000)
         if vad_res["speech_started"]:
             await self.emit_json({
@@ -311,12 +376,14 @@ class CellularCallSession:
             return
         dur_s = float(samples_f32.size) / float(max(8000, int(sample_rate)))
         now = time.monotonic()
-        self._playback_ends_at = max(now, self._playback_ends_at) + dur_s
         if self.bt_bridge is not None and self.bt_bridge.is_active:
-            bt_audio = resample_linear(samples_f32, sample_rate, self.bt_bridge.sample_rate)
+            bt_audio = resample_telephony(samples_f32, sample_rate, self.bt_bridge.sample_rate)
+            bt_audio = condition_telephony_audio(bt_audio, self.bt_bridge.sample_rate)
             pcm16 = (np.clip(bt_audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
             await self.bt_bridge.write_pcm16(pcm16)
+            self._playback_ends_at = max(now + self.bt_bridge.queued_duration_s, self._playback_ends_at)
             return
+        self._playback_ends_at = max(now, self._playback_ends_at) + dur_s
         if self.send_bytes is None:
             return
         try:
@@ -336,10 +403,19 @@ class CellularCallSession:
         tail_pad_s: float = 1.2,
     ) -> float:
         """Wait until all previously queued TTS audio has finished playing out over Bluetooth HFP / WS."""
-        if self._closed or self._playback_ends_at <= 0.0:
+        if self._closed:
             return 0.0
-        target = self._playback_ends_at + max(0.0, tail_pad_s)
-        t_start = time.monotonic()
+        now = time.monotonic()
+        bt_rem = (
+            self.bt_bridge.queued_duration_s
+            if (self.bt_bridge is not None and self.bt_bridge.is_active)
+            else 0.0
+        )
+        ends_at = max(self._playback_ends_at, now + bt_rem)
+        if ends_at <= 0.0:
+            return 0.0
+        target = ends_at + max(0.0, tail_pad_s)
+        t_start = now
         remaining = target - t_start
         if remaining <= 0.0:
             return 0.0
@@ -352,14 +428,18 @@ class CellularCallSession:
         while not self._closed:
             if cancel_event is not None and cancel_event.is_set():
                 break
+            if self.bt_bridge is not None and self.bt_bridge.is_active and self.bt_bridge.is_tx_playing:
+                target = max(target, time.monotonic() + self.bt_bridge.queued_duration_s + max(0.0, tail_pad_s))
             left = target - time.monotonic()
             if left <= 0.0:
                 break
-            await asyncio.sleep(min(0.1, left))
+            await asyncio.sleep(min(0.08, left))
         return round(time.monotonic() - t_start, 3)
 
     async def cancel_active_turn(self) -> None:
         self._playback_ends_at = 0.0
+        if self.bt_bridge is not None:
+            self.bt_bridge.clear_tx_queue()
         if self._active_cancel is not None:
             self._active_cancel.set()
         if self._active_task is not None and not self._active_task.done():
@@ -446,26 +526,45 @@ class CellularCallSession:
         self.state = "SPEAKING"
         await self.emit_json({"type": "state", "call_id": self.call_id, "turn_id": turn_id, "state": "SPEAKING"})
         try:
+            loop = asyncio.get_running_loop()
+            slice_q: asyncio.Queue[Optional[Tuple[np.ndarray, int, float]]] = asyncio.Queue()
+
             async with queue.acquire("tts"):
                 if cancel_event.is_set():
                     return 0, 0.0
-                slices = await asyncio.to_thread(
-                    lambda: list(
-                        tts.synthesize_waveform_stream(
+
+                def _produce_slices() -> None:
+                    try:
+                        for pcm_slice, sr_val, g_ms in tts.synthesize_waveform_stream(
                             text,
                             speaker_id=settings.tts_speaker_id,
                             emotion_id=settings.tts_emotion_id,
                             length_scale=settings.tts_length_scale,
                             phone_lang="en",
-                        )
-                    )
-                )
-            for chunk_wav, sr, gen_ms in slices:
-                if cancel_event.is_set():
-                    break
-                total_gen_ms += gen_ms
-                await self.emit_audio(chunk_wav, sr)
-                chunks_sent += 1
+                            cancel_check=cancel_event.is_set,
+                        ):
+                            if cancel_event.is_set():
+                                break
+                            loop.call_soon_threadsafe(slice_q.put_nowait, (pcm_slice, sr_val, g_ms))
+                    except TTSServiceError as exc:
+                        logger.warning("Cellular TTS error on %s: %s", self.call_id, exc)
+                    except Exception as exc:
+                        logger.warning("Cellular TTS streaming error on %s: %s", self.call_id, exc)
+                    finally:
+                        loop.call_soon_threadsafe(slice_q.put_nowait, None)
+
+                producer = asyncio.create_task(asyncio.to_thread(_produce_slices))
+                try:
+                    while True:
+                        item = await slice_q.get()
+                        if item is None or cancel_event.is_set():
+                            break
+                        chunk_wav, sr, gen_ms = item
+                        total_gen_ms += gen_ms
+                        await self.emit_audio(chunk_wav, sr)
+                        chunks_sent += 1
+                finally:
+                    await producer
         except TTSServiceError as exc:
             logger.warning("Cellular TTS error on %s: %s", self.call_id, exc)
         finally:
@@ -773,6 +872,28 @@ class CellularCallSession:
                         booking_updates=state_updates,
                     )
                     should_end_session = bool(state_updates.get("action_completed", False))
+                elif mem_state.action_code == "OPEN_QUESTION":
+                    async with queue.acquire("llm"):
+                        if cancel_event.is_set():
+                            return
+                        gen = await llm.generate_open_question_reply(
+                            user_text,
+                            mem_state=mem_state,
+                            history=self.history,
+                            cancel_event=cancel_event,
+                        )
+                    reply_text = (gen.text or "").strip() or mem_state.fallback_reply.strip()
+                    metrics["llm_first_token_ms"] = gen.first_token_ms
+                    metrics["llm_completion_ms"] = gen.completion_ms
+                    session_store.save_assistant_turn(
+                        self.call_id,
+                        assistant_text=reply_text,
+                        action_code=mem_state.action_code,
+                        hospital_introduced=True,
+                        verified=mem_state.already_verified,
+                        confirmed=mem_state.already_confirmed,
+                        state_name=mem_state.state_name,
+                    )
                 elif mem_state.fallback_reply:
                     reply_text = mem_state.fallback_reply.strip()
                     session_store.save_assistant_turn(

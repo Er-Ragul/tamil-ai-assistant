@@ -234,6 +234,29 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "template": "டெம்ப்ளேட்",
     "templates": "டெம்ப்ளேட்ஸ்",
     "keep": "கீப்",
+    "list": "லிஸ்ட்",
+    "fee": "ஃபீ",
+    "fees": "ஃபீஸ்",
+    "front": "ஃப்ரண்ட்",
+    "desk": "டெஸ்க்",
+    "address": "அட்ரஸ்",
+    "location": "லொகேஷன்",
+    "insurance": "இன்ஷூரன்ஸ்",
+    "parking": "பார்க்கிங்",
+    "direct": "டைரக்ட்",
+    "scan": "ஸ்கேன்",
+    "report": "ரிப்போர்ட்",
+    "reports": "ரிப்போர்ட்ஸ்",
+    "comfortable": "கம்ஃபர்டபிள்",
+    "scope": "ஸ்கோப்",
+    "assist": "அசிஸ்ட்",
+    "continue": "கன்டினியூ",
+    "monday": "மண்டே",
+    "tuesday": "ட்யூஸ்டே",
+    "wednesday": "வெட்னஸ்டே",
+    "thursday": "தர்ஸ்டே",
+    "saturday": "சாட்டர்டே",
+    "sunday": "சண்டே",
     "upset": "அப்செட்",
     "contact": "காண்டாக்ட்",
     "specific": "ஸ்பெசிஃபிக்",
@@ -1254,7 +1277,7 @@ class NinadaTTSService:
         self,
         text: str,
         *,
-        max_clause_chars: int = 150,
+        max_clause_chars: int = 210,
         phone_lang: str = "en",
     ) -> List[Tuple[str, float, str]]:
         """Split text into `(normalized_clause, pause_after_s, lang)` tuples for smooth Ninada streaming.
@@ -1306,6 +1329,19 @@ class NinadaTTSService:
             norm = self.normalize_clause(seg, lang="ta", phone_lang=phone_lang)
             if norm:
                 normalized.append((norm, pause_s, "ta"))
+
+        # Merge an ultra-short standalone opener (e.g. "வணக்கம்!") with the following clause using a
+        # soft comma pause so VITS speaks the greeting as one fluid, human-sounding phrase.
+        if (
+            len(normalized) >= 2
+            and len(normalized[0][0]) <= 14
+            and not normalized[0][0].endswith("?")
+            and len(normalized[0][0]) + len(normalized[1][0]) + 2 <= max_clause_chars
+        ):
+            head = normalized[0][0].rstrip("!., ")
+            tail, tail_pause, tail_lang = normalized[1]
+            normalized = [(f"{head}, {tail}", tail_pause, tail_lang), *normalized[2:]]
+
         return normalized
 
     def _encode_ninada_ids(self, cleaned_clause: str, lang: str) -> np.ndarray:
@@ -1417,13 +1453,13 @@ class NinadaTTSService:
         active = w[np.abs(w) > 0.005]
         rms = float(np.sqrt(np.mean(np.square(active if active.size > 64 else w))))
         if rms > 1e-4:
-            gain = min(5.0, 0.24 / rms)
+            gain = min(4.5, 0.20 / rms)
             w = w * gain
 
         w = NinadaTTSService._compress_internal_pauses(w, sample_rate)
 
-        thresh = 0.78
-        ceiling = 0.96
+        thresh = 0.72
+        ceiling = 0.92
         abs_w = np.abs(w)
         over = abs_w > thresh
         if np.any(over):
@@ -1432,8 +1468,8 @@ class NinadaTTSService:
                 thresh + (ceiling - thresh) * np.tanh((abs_w[over] - thresh) / (ceiling - thresh))
             )
 
-        fade_in_len = min(192, w.size // 4)
-        fade_out_len = min(256, w.size // 4)
+        fade_in_len = min(240, w.size // 4)
+        fade_out_len = min(320, w.size // 4)
         if fade_in_len > 4:
             t_in = np.linspace(0.0, math.pi, fade_in_len, dtype=np.float32)
             w[:fade_in_len] *= 0.5 * (1.0 - np.cos(t_in))
@@ -1499,7 +1535,7 @@ class NinadaTTSService:
             if not self.is_loaded:
                 self.load(download_if_missing=True)
 
-            clauses = self.split_into_tts_clauses(text.strip(), max_clause_chars=150, phone_lang=phone_lang)
+            clauses = self.split_into_tts_clauses(text.strip(), max_clause_chars=210, phone_lang=phone_lang)
             if not clauses:
                 raise TTSServiceError("Input text contains no synthesizable characters after normalization.")
 
@@ -1569,7 +1605,7 @@ class NinadaTTSService:
 
             stripped_input = text.strip()
             normalized_clauses = self.split_into_tts_clauses(
-                stripped_input, max_clause_chars=150, phone_lang=phone_lang
+                stripped_input, max_clause_chars=210, phone_lang=phone_lang
             )
             if not normalized_clauses:
                 raise TTSServiceError(

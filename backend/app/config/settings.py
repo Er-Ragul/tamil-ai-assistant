@@ -37,6 +37,7 @@ class Settings(BaseSettings):
 
     # Server & UI branding
     ai_title: str = Field(default="Tamil Voice AI")
+    ai_name: str = Field(default="")
     app_host: str = Field(default="127.0.0.1")
     app_port: int = Field(default=8000, ge=1, le=65535)
     enable_lan_access: bool = Field(default=False)

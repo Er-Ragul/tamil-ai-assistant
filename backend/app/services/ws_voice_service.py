@@ -1076,6 +1076,48 @@ class WsVoiceSession:
                         if tts_worker_task is not None:
                             await tts_worker_task
                             tts_worker_task = None
+                elif mem_state is not None and mem_state.action_code == "OPEN_QUESTION":
+                    async with queue.acquire("llm"):
+                        if cancel_event.is_set():
+                            return
+                        gen = await llm.generate_open_question_reply(
+                            user_text,
+                            mem_state=mem_state,
+                            history=history,
+                            cancel_event=cancel_event,
+                        )
+                    reply_text = (gen.text or "").strip() or mem_state.fallback_reply.strip()
+                    metrics["llm_first_token_ms"] = gen.first_token_ms
+                    metrics["llm_completion_ms"] = gen.completion_ms
+                    metrics["template_state"] = mem_state.state_name
+                    session_store.save_assistant_turn(
+                        self.session_id,
+                        assistant_text=reply_text,
+                        action_code=mem_state.action_code,
+                        hospital_introduced=True,
+                        verified=mem_state.already_verified,
+                        confirmed=mem_state.already_confirmed,
+                        state_name=mem_state.state_name,
+                    )
+                    await self.send_event({
+                        "type": "llm_delta",
+                        "turn_id": turn_id,
+                        "token": reply_text,
+                        "first_token_ms": round((time.perf_counter() - t_e2e_start) * 1000.0, 1),
+                    })
+                    await self.send_event({
+                        "type": "llm_done",
+                        "turn_id": turn_id,
+                        "text": reply_text,
+                        "metrics": metrics,
+                    })
+                    if stream_backend_tts:
+                        sentence_q.put_nowait(reply_text)
+                        sentences_enqueued += 1
+                        sentence_q.put_nowait(None)
+                        if tts_worker_task is not None:
+                            await tts_worker_task
+                            tts_worker_task = None
                 elif mem_state is not None and mem_state.fallback_reply:
                     t_tmpl_ms = round((time.perf_counter() - t_e2e_start) * 1000.0, 1)
                     reply_text = mem_state.fallback_reply.strip()
