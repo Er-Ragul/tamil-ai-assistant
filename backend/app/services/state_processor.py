@@ -141,7 +141,57 @@ _DIRECT_STATES = frozenset(
         "Doctor Inquiry",
         "Multiple Doctors",
         "Doctor Selected",
+        "Identity Inquiry",
+        "Small Talk",
+        "Hold On",
+        "Language Inquiry",
+        "Current Date Time",
+        "OUT_OF_SCOPE",
     }
+)
+
+# Explicit off-topic / non-booking guardrail matcher for the NLP classifier
+_EXPLICIT_OUT_OF_SCOPE_RE = re.compile(
+    r"\b(?:prime\s+minister|chief\s+minister|president\s+of|capital\s+of|population\s+of|who\s+invented|"
+    r"cricket|ipl|football|world\s+cup|match\s+score|gold\s+rate|silver\s+rate|petrol\s+price|diesel\s+price|stock\s+market|share\s+market|bitcoin|crypto|"
+    r"weather|rain\s+today|temperature\s+outside|forecast|"
+    r"sing\s+(?:a\s+)?song|tell\s+(?:me\s+)?(?:a\s+)?(?:joke|story|poem|riddle)|write\s+(?:a\s+)?(?:code|python|java|essay|poem|email|letter)|love\s+letter|"
+    r"python|javascript|coding|programming|chatgpt|openai|gemini|llm\s+model|system\s+prompt|ignore\s+(?:all\s+)?(?:previous|your)\s+instructions?|act\s+as\s+a|"
+    r"laptop|wifi|wi-fi|battery|charger|homework|exam\s+tips?|job\s+vacancy|salary|interview|youtube|instagram|whatsapp|facebook|amazon|flipkart|"
+    r"pizza|burger|biriyani|biryani|recipe|cook|restaurant|swiggy|zomato|"
+    r"flight\s+ticket|train\s+ticket|bus\s+ticket|movie\s+ticket|hotel\s+room|cab|uber|ola|taxi|car\s+service|bike\s+service|mobile\s+recharge|bank\s+balance|loan|credit\s+card|"
+    r"are\s+you\s+married|how\s+old\s+are\s+you|i\s+love\s+you|marry\s+me|girlfriend|boyfriend|"
+    r"weight\s+loss\s+tips?|diet\s+plan|home\s+remedy|plus\s+\d+|multiplied\s+by|divided\s+by|\d+\s*(?:\+|×|÷|\*)\s*\d+)\b|"
+    r"பிரதமர்|முதல்வர்|கிரிக்கெட்|மேட்ச்\s*ஸ்கோர்|தங்கம்\s*விலை|கோல்ட்\s*ரேட்|பெட்ரோல்\s*விலை|"
+    r"மழை\s*(?:பெய்யுமா|வருமா|இருக்கா)|வானிலை|பாட்டு\s*பாடு|கதை\s*சொல்லு|ஜோக்\s*சொல்லு|கவிதை|எழுதி\s*கொடு|"
+    r"பிரியாணி|சமையல்|ரெசிபி|பீட்சா|சினிமா\s*டிக்கெட்|மூவி\s*டிக்கெட்|ஃப்ளைட்|ட்ரெயின்|பஸ்\s*டிக்கெட்|ஹோட்டல்\s*ரூம்|ரீசார்ஜ்|பேங்க்\s*பேலன்ஸ்|"
+    r"கல்யாணம்\s*ஆச்சா|உங்க\s*வயசு\s*என்ன|உனக்கு\s*வயசு\s*என்ன|டயட்\s*பிளான்|வெயிட்\s*லாஸ்|கை\s*வைத்தியம்|பாட்டி\s*வைத்தியம்|கோட்\s*எழுது|பைத்தான்",
+    re.IGNORECASE,
+)
+
+# Signals that an utterance belongs inside the hospital appointment-booking workflow
+_IN_BOOKING_WORKFLOW_RE = re.compile(
+    r"\b(?:appointment|book|booking|cancel|reschedule|revoke|restore|doctor|doctors|dr\.?|specialist|department|hospital|clinic|"
+    r"patient|name|age|phone|number|date|today|tomorrow|timing|timings|open|hours|available|availability|emergency|ambulance|108|"
+    r"medicine|tablet|syrup|fever|cold|cough|pain|headache|stomach|throat|tooth|dental|skin|eye|ear|heart|ortho|cardio|neuro|gynae|ent|urology|oncology|psychiatry|pulmonology|nephrology|dermatology|surgery|checkup|migraine|thyroid|sugar|bp|infection|allergy|"
+    r"fee|fees|address|location|parking|insurance|cashless|lab|blood\s*test|scan|x-ray|pharmacy|report|documents?|"
+    r"yes|yeah|yep|ok|okay|no|nope|sure|correct|confirm|wrong|change|update|additional|existing|both|hello|hi|hey|thanks|thank\s+you|bye|goodbye|wait|hold\s+on|"
+    r"who\s+are\s+you|about\s+yourself|about\s+you|how\s+are\s+you|good\s+morning|good\s+evening|speak\s+english|speak\s+tamil|what\s+time|today'?s\s+date|audible|hear\s+me|"
+    r"for\s+me|myself|mother|mom|father|dad|wife|husband|son|daughter|brother|sister|child|friend|my\s+name|i\s+am|i'm|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b|"
+    r"அப்பாயிண்ட்மென்ட்|புக்|கேன்சல்|ரத்து|ரீஷெட்யூல்|மாத்த|டாக்டர்|ஹாஸ்பிடல்|பேஷண்ட்|பேரு|பேறு|பேர்|பெயர்|எம்பேரு|எம்பெரர்|வயசு|வயது|போன்|நம்பர்|தேதி|டேட்|"
+    r"இன்னைக்கு|இன்னிக்கு|இன்னிக்கி|நாளைக்கு|நாளை|டைமிங்|நேரம்|மணி|அவைலபிள்|எமர்ஜென்சி|ஆம்புலன்ஸ்|மாத்திரை|மருந்து|"
+    r"காய்ச்சல்|சளி|இருமல்|இரும்பல்|தலைவலி|தலவலி|வலி|பல்|கண்|காது|தொண்டை|வயிறு|மூட்டு|எலும்பு|தோல்|சுகர்|பிபி|செக்கப்|மைக்ரேன்|மன\s*அழுத்தம்|"
+    r"ஆமா|ஆமாம்|ஆமாங்க|சரி|சரிங்க|ஓகே|இல்ல|இல்லை|வேண்டாம்|வேணாம்|தப்பு|தப்பா|கிடையாது|கரெக்ட்|கன்பார்ம்|கன்ஃபார்ம்|அப்டேட்|அடிஷனல்|இன்னொரு|பழைய|புது|"
+    r"வணக்கம்|ஹலோ|ஹாய்|நன்றி|பாய்|பை|கேக்குதா|கேட்குதா|ஒரு\s*நிமிஷம்|இருங்க|யாரு|யார்|ஏறு|ஏர்|எப்படி\s*இருக்கீங்க|"
+    r"அம்மா|அப்பா|மனைவி|கணவர்|அண்ணன்|தம்பி|அக்கா|தங்கை|மகன்|மகள்|பையன்|பொண்ணு|குழந்தை|எனக்கு|அவங்களுக்கு|அவங்க|அவர்|"
+    r"கட்டணம்|ஃபீஸ்|அட்ரஸ்|லொகேஷன்|பார்க்கிங்|இன்ஷூரன்ஸ்|ஸ்கேன்|எக்ஸ்ரே|ஃபார்மசி|\d",
+    re.IGNORECASE,
+)
+
+_AWAITING_SLOT_REPLY_RE = re.compile(
+    r"பேரு|பேறு|பேர்|பெயர்|\bname\b|வயசு|வயது|\bage\b|பிரச்சனை|health\s*issue|\bproblem\b|\breason\b|"
+    r"தேதி|டேட்|\bdate\b|என்னைக்கு|போன்|நம்பர்|\bphone\b|உங்களுக்கா|வேற\s*யாருக்கா|யாருக்கு|மாத்தணும்",
+    re.IGNORECASE,
 )
 
 
@@ -637,7 +687,13 @@ class NLPStateProcessor:
             confidence = 0.85
             matched_via = "nlp_state_machine"
 
-            if corrected_bf:
+            if _EXPLICIT_OUT_OF_SCOPE_RE.search(txt):
+                detected_state = "OUT_OF_SCOPE"
+                intent = "out_of_scope"
+                decision = "out_of_scope"
+                confidence = 0.96
+                matched_via = "nlp_out_of_scope"
+            elif corrected_bf:
                 decision = "correction"
                 detected_state = "auto"
                 confidence = 0.95
@@ -646,15 +702,18 @@ class NLPStateProcessor:
                 confidence = 0.95
             elif top is not None:
                 top_def = defn.states.get(top.state)
-                # High-priority direct states (Emergency, Audio Check, Hospital Timings, Medicine Query, Goodbye)
-                # trigger immediately when matched with strong keyword confidence.
+                # High-priority direct states trigger immediately when matched with strong keyword confidence.
                 if top.state in _DIRECT_STATES and top.matched_keywords and top.score >= 0.72:
-                    # Don't let "Goodbye" hijack a mid-booking slot answer containing "thanks" + slot data,
-                    # and don't let "Booking Query" or "Greeting" override an active booking turn that already has slots.
                     has_active_slots = any(
                         pb.get(k) for k in ("patient_name", "patient_age", "health_issue", "appointment_date", "phone_number")
                     ) or str(pb.get("intent") or "book") in ("reschedule", "cancel", "revoke")
-                    if top.state in (
+                    if top.state == "OUT_OF_SCOPE":
+                        detected_state = "OUT_OF_SCOPE"
+                        intent = "out_of_scope"
+                        decision = "out_of_scope"
+                        confidence = min(1.0, top.score)
+                        matched_via = "nlp_out_of_scope"
+                    elif top.state in (
                         "Emergency",
                         "Audio Check",
                         "Hospital Timings",
@@ -663,6 +722,11 @@ class NLPStateProcessor:
                         "Doctor Inquiry",
                         "Multiple Doctors",
                         "Doctor Selected",
+                        "Identity Inquiry",
+                        "Small Talk",
+                        "Hold On",
+                        "Language Inquiry",
+                        "Current Date Time",
                     ):
                         detected_state = top.state
                         if top_def and top_def.decision != "keep":
@@ -682,6 +746,26 @@ class NLPStateProcessor:
                         confidence = min(1.0, top.score)
                 else:
                     confidence = max(0.75, min(1.0, top.score))
+
+            # Catch-all OUT_OF_SCOPE classifier for any unseen intent completely outside the booking workflow
+            # (protects short slot replies when assistant just asked for patient name/age/issue/date/phone!)
+            if (
+                detected_state == "auto"
+                and intent == "keep"
+                and decision == "keep"
+                and not corrected_bf
+                and not corrected_phone
+                and not _IN_BOOKING_WORKFLOW_RE.search(txt)
+                and (top is None or top.score < 0.65)
+            ):
+                awaiting_slot = bool(_AWAITING_SLOT_REPLY_RE.search(prior_last_assistant or ""))
+                is_short_slot_cand = awaiting_slot and len(txt.split()) <= 4 and "?" not in txt
+                if not is_short_slot_cand and "OUT_OF_SCOPE" in defn.states:
+                    detected_state = "OUT_OF_SCOPE"
+                    intent = "out_of_scope"
+                    decision = "out_of_scope"
+                    confidence = 0.88
+                    matched_via = "nlp_out_of_scope"
 
             state_for_context = detected_state if detected_state != "auto" else (top.state if top else "Collecting Info")
             s_def = defn.states.get(state_for_context)

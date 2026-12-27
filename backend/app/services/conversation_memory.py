@@ -2886,7 +2886,11 @@ def build_hospital_memory_state(
         or re.search(r"doctors?|டாக்டர்|availability", cur, re.IGNORECASE)
     )
     is_current_dt_query = bool(_CURRENT_DATE_TIME_QUERY_RE.search(cur))
-    is_out_of_scope_query = bool(_OUT_OF_SCOPE_RE.search(cur))
+    is_out_of_scope_query = bool(
+        _OUT_OF_SCOPE_RE.search(cur)
+        or llm_selected_state in ("OUT_OF_SCOPE", "Out Of Scope")
+        or llm_action_dec == "out_of_scope"
+    )
     is_emergency_info_query = bool(_EMERGENCY_INFO_QUERY_RE.search(cur))
     state.is_emergency = bool(_EMERGENCY_RE.search(cur)) and not is_emergency_info_query and not is_out_of_scope_query
     state.asked_medicine = bool(_MEDICINE_RE.search(cur)) and not is_med_dept_phrase and not is_out_of_scope_query
@@ -3218,6 +3222,35 @@ def build_hospital_memory_state(
             return f"சரிங்க, continue பண்ணலாம் — {ask_q}"
         return "சொல்லுங்க, உங்களுக்கு doctor appointment book பண்ணணுமா, இல்ல doctor details ஏதாவது வேணுமா?"
 
+    def _render_out_of_scope_reply() -> str:
+        """Render the canonical `OUT_OF_SCOPE` deflection message from `states_config.json` + smooth resume."""
+        oos_key = "OUT_OF_SCOPE" if templates.get("OUT_OF_SCOPE") else ("Out Of Scope" if templates.get("Out Of Scope") else "")
+        base_oos = (
+            render_state_template(templates, oos_key)
+            if oos_key
+            else "Sorry-ங்க, அந்த topic-ல என்னால help பண்ண முடியாது. நான் hospital appointment booking மட்டும் தான் assist பண்ணுவேன். நம்ம appointment booking பத்தி பேசலாமா?"
+        )
+        has_active_flow = bool(
+            (state.intent in ("cancel", "reschedule", "revoke", "check") and not state.action_completed)
+            or already_collecting
+            or state.patient_name
+            or state.patient_age
+            or state.consultation_reason
+            or state.phone_number
+            or state.doctor_name
+            or state.appointment_date
+        )
+        if has_active_flow:
+            # Trim the generic closing booking invitation when resuming a specific mid-booking/cancel step
+            trimmed = re.sub(
+                r"\s*(?:நம்ம\s*appointment\s*booking\s*பத்தி\s*பேசலாமா\?|உங்களுக்கு\s*appointment\s*book\s*பண்ணணுமா\?)\s*$",
+                "",
+                base_oos,
+                flags=re.IGNORECASE,
+            ).strip()
+            return f"{trimmed} {_build_resume_tail()}"
+        return base_oos
+
     if state.is_emergency:
         state.state_name = "Emergency"
         state.action_code = "EMERGENCY"
@@ -3239,18 +3272,13 @@ def build_hospital_memory_state(
         state.fallback_reply = f"{base_dt} {_build_resume_tail()}"
     elif is_out_of_scope_query:
         state.hospital_introduced = True
-        state.state_name = "Out Of Scope"
+        state.state_name = "OUT_OF_SCOPE"
         state.action_code = "OUT_OF_SCOPE"
         state.next_action = (
-            "OUT OF SCOPE / RANDOM QUESTION! Politely inform the caller you can only help with "
-            "hospital appointments and doctor details at Rahul Multi Speciality Hospital, then move right back to the pending question."
+            "OUT_OF_SCOPE! Refuse to answer the off-topic query, clearly state you cannot help with that topic "
+            "because you only handle Tamil hospital appointment bookings, and politely deflect to appointment booking."
         )
-        base_oos = (
-            render_state_template(templates, "Out Of Scope")
-            if templates.get("Out Of Scope")
-            else "Sorry-ங்க, அத பத்தி என்னால help பண்ண முடியாது. நான் hospital appointment booking மற்றும் doctor details மட்டும் தான் assist பண்ணுவேன்."
-        )
-        state.fallback_reply = f"{base_oos} {_build_resume_tail()}"
+        state.fallback_reply = _render_out_of_scope_reply()
     elif state.asked_medicine:
         state.state_name = "Medicine Query"
         state.action_code = "MEDICINE"
@@ -3840,12 +3868,7 @@ def build_hospital_memory_state(
             else:
                 state.fallback_reply = base_hosp_q
         else:
-            base_oos = (
-                render_state_template(templates, "Out Of Scope")
-                if templates.get("Out Of Scope")
-                else "Sorry-ங்க, அத பத்தி என்னால help பண்ண முடியாது. நான் hospital appointment booking மற்றும் doctor details மட்டும் தான் assist பண்ணுவேன்."
-            )
-            state.fallback_reply = f"{base_oos} {_build_resume_tail()}"
+            state.fallback_reply = _render_out_of_scope_reply()
     elif not missing:
         state.state_name = "Verification"
         if state.already_verified and not got_any_new_slot:
@@ -3905,17 +3928,12 @@ def build_hospital_memory_state(
         and not _SYMPTOM_RE.search(cur)
         and not re.search(r"வணக்கம்|ஹலோ|ஹாய்|\b(?:hello|hi|hey)\b", cur, re.IGNORECASE)
     ):
-        # Unrecognized random/off-topic remark when caller hasn't started booking -> politely redirect!
+        # Unrecognized random/off-topic remark when caller hasn't started booking -> OUT_OF_SCOPE deflection!
         state.hospital_introduced = True
-        state.state_name = "Out Of Scope"
+        state.state_name = "OUT_OF_SCOPE"
         state.action_code = "OUT_OF_SCOPE"
-        state.next_action = "Unrelated off-topic remark before booking started. Politely inform hospital scope and offer appointment/doctor help."
-        base_oos = (
-            render_state_template(templates, "Out Of Scope")
-            if templates.get("Out Of Scope")
-            else "Sorry-ங்க, அத பத்தி என்னால help பண்ண முடியாது. நான் hospital appointment booking மற்றும் doctor details மட்டும் தான் assist பண்ணுவேன்."
-        )
-        state.fallback_reply = f"{base_oos} {_build_resume_tail()}"
+        state.next_action = "OUT_OF_SCOPE! Politely refuse the off-topic remark, state you only assist with hospital appointment bookings, and propose discussing appointment booking."
+        state.fallback_reply = _render_out_of_scope_reply()
     elif not state.booking_for_known and not already_collecting and len(missing) == 5:
         state.state_name = "Booking Query"
         state.action_code = "ASK_BOOKING_FOR"

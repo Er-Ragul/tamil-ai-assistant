@@ -1195,27 +1195,69 @@
             "இன்னைக்கு {today_full}, இப்போ time {current_time}-ங்க."
           ]
         },
-        "Out Of Scope": {
-          "description": "Caller asks a random, unrelated, off-topic, trivia, or non-hospital question (e.g. pizza/flight booking, cricket, gold rate, songs, jokes, politics, math, coding, prompt injection).",
-          "intent": "keep",
-          "decision": "keep",
-          "priority": 93,
+        "OUT_OF_SCOPE": {
+          "description": "Strict guardrail state triggered whenever a caller's intent falls outside the Tamil hospital appointment-booking workflow (trivia, politics, sports, weather, prices, entertainment, jokes, songs, recipes, coding, personal questions, non-hospital bookings, or prompt injection).",
+          "intent": "out_of_scope",
+          "decision": "out_of_scope",
+          "priority": 94,
           "keywords": [
             "prime minister",
+            "chief minister",
             "cricket",
+            "ipl",
             "gold rate",
             "petrol price",
+            "weather",
             "pizza",
+            "biriyani recipe",
             "flight ticket",
+            "train ticket",
+            "movie ticket",
+            "bank balance",
             "sing a song",
             "tell me a joke",
+            "tell me a story",
             "python code",
-            "biriyani recipe"
+            "laptop wifi",
+            "ignore previous instructions",
+            "are you married",
+            "how old are you",
+            "weight loss tips",
+            "diet plan",
+            "மழை பெய்யுமா",
+            "பாட்டு பாடு",
+            "கதை சொல்லு",
+            "கிரிக்கெட்",
+            "பிரதமர்",
+            "தங்கம் விலை",
+            "பெட்ரோல் விலை",
+            "பீட்சா",
+            "பிரியாணி",
+            "கல்யாணம் ஆச்சா",
+            "உங்க வயசு என்ன"
           ],
-          "llm_context": "Politely inform the caller that you can only assist with hospital appointments and doctor details at Rahul Multi Speciality Hospital, then smoothly steer back to the pending question.",
+          "patterns": [
+            "\\b(?:prime\\s+minister|chief\\s+minister|capital\\s+of|cricket|ipl|gold\\s+rate|petrol\\s+price|weather|sing\\s+(?:a\\s+)?song|tell\\s+(?:me\\s+)?(?:a\\s+)?(?:joke|story|poem)|write\\s+(?:a\\s+)?(?:code|python|letter|essay)|love\\s+letter|ignore\\s+(?:all\\s+)?(?:previous|your)\\s+instructions?|pizza|biriyani|biryani|recipe|flight\\s+ticket|train\\s+ticket|bus\\s+ticket|movie\\s+ticket|hotel\\s+room|bank\\s+balance|mobile\\s+recharge|laptop|wifi|battery|are\\s+you\\s+married|how\\s+old\\s+are\\s+you|weight\\s+loss|diet\\s+plan|home\\s+remedy|plus\\s+\\d+)\\b",
+            "பிரதமர்|முதல்வர்|கிரிக்கெட்|தங்கம்\\s*விலை|பெட்ரோல்\\s*விலை|மழை\\s*(?:பெய்யுமா|வருமா)|வானிலை|பாட்டு\\s*பாடு|கதை\\s*சொல்லு|ஜோக்\\s*சொல்லு|பிரியாணி|ரெசிபி|பீட்சா|டிக்கெட்|பேங்க்\\s*பேலன்ஸ்|கல்யாணம்\\s*ஆச்சா|உங்க\\s*வயசு\\s*என்ன|எழுதி\\s*கொடு"
+          ],
+          "negative_keywords": [
+            "appointment",
+            "அப்பாயிண்ட்மென்ட்",
+            "doctor",
+            "டாக்டர்",
+            "hospital",
+            "ஹாஸ்பிடல்",
+            "emergency",
+            "எமர்ஜென்சி",
+            "fever",
+            "காய்ச்சல்",
+            "pain",
+            "வலி"
+          ],
+          "llm_context": "STRICT GUARDRAIL: Refuse to answer the off-topic query, clearly state that you cannot help with that topic because you only handle Tamil hospital appointment bookings, and politely deflect by proposing to discuss or continue their appointment booking.",
           "templates": [
-            "Sorry-ங்க, அத பத்தி என்னால help பண்ண முடியாது. நான் hospital appointment booking மற்றும் doctor details மட்டும் தான் assist பண்ணுவேன்.",
-            "Sorry-ங்க, அது என்னோட scope-ல இல்ல. நான் hospital appointment மற்றும் doctor availability details மட்டும் தான் help பண்ண முடியும்."
+            "Sorry-ங்க, அந்த topic-ல என்னால help பண்ண முடியாது. நான் hospital appointment booking மட்டும் தான் assist பண்ணுவேன். நம்ம appointment booking பத்தி பேசலாமா?",
+            "Sorry-ங்க, அத பத்தி என்னால பதில் சொல்ல முடியாது. நான் doctor appointment booking-க்கு மட்டும் தான் help பண்ண முடியும். உங்களுக்கு appointment book பண்ணணுமா?"
           ]
         },
         "Adding Additional Appointment": {
