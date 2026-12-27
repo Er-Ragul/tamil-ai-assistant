@@ -1,0 +1,11 @@
+# Generate a fresh 256-bit random secret + a 24-hour signed HS256 JWT:
+python3 scripts/generate_tool_token.py --new-secret --expires-in 24h
+
+# Later, rotate/mint a new 7-day token using the same secret:
+python3 scripts/generate_tool_token.py --secret "<YOUR_64_HEX_SECRET>" --expires-in 7d
+
+# Verify any token and inspect its expiry:
+python3 scripts/generate_tool_token.py --verify "<JWT_TOKEN>" --secret "<YOUR_64_HEX_SECRET>"
+
+# Set ledger password:
+python3 scripts/set_ledger_password.py --write-env

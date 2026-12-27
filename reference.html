@@ -1,0 +1,1265 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Appointment Dashboard — CarePulse Ops</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'booked': '#15803D',
+        'on-booked': '#FFFFFF',
+        'booked-container': '#DCFCE7',
+        'on-booked-container': '#14532D',
+        'rescheduled': '#6D28D9',
+        'on-rescheduled': '#FFFFFF',
+        'rescheduled-container': '#EDE9FE',
+        'on-rescheduled-container': '#4C1D95',
+        'cancelled': '#BA1A1A',
+        'on-cancelled': '#FFFFFF',
+        'cancelled-container': '#FFDAD6',
+        'on-cancelled-container': '#93000A',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'light-primary': '#005A71',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#0E7490',
+        'light-on-primary-container': '#D3F1FF',
+        'light-secondary': '#46626E',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#C9E7F5',
+        'light-on-secondary-container': '#4C6874',
+        'light-tertiary': '#794602',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#965E1C',
+        'light-on-tertiary-container': '#FFE8D6',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#F7FAFC',
+        'light-on-background': '#181C1E',
+        'light-surface': '#F7FAFC',
+        'light-surface-dim': '#D7DADD',
+        'light-surface-bright': '#F7FAFC',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F1F4F6',
+        'light-surface-container': '#EBEEF0',
+        'light-surface-container-high': '#E6E8EB',
+        'light-surface-container-highest': '#E0E3E5',
+        'light-on-surface': '#181C1E',
+        'light-surface-variant': '#DAE4E9',
+        'light-on-surface-variant': '#3F484C',
+        'light-outline': '#6F787D',
+        'light-outline-variant': '#BEC8CD',
+        'light-inverse-surface': '#2D3133',
+        'light-inverse-on-surface': '#EEF1F3',
+        'light-inverse-primary': '#81D1F0',
+        'light-shadow': '#000000',
+        'light-scrim': '#000000',
+        'dark-primary': '#81D1F0',
+        'dark-on-primary': '#003544',
+        'dark-primary-container': '#0E7490',
+        'dark-on-primary-container': '#D3F1FF',
+        'dark-secondary': '#AECBD9',
+        'dark-on-secondary': '#17343F',
+        'dark-secondary-container': '#314D58',
+        'dark-on-secondary-container': '#A0BDCA',
+        'dark-tertiary': '#FFB86F',
+        'dark-on-tertiary': '#4A2800',
+        'dark-tertiary-container': '#965E1C',
+        'dark-on-tertiary-container': '#FFE8D6',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#101416',
+        'dark-on-background': '#E0E3E5',
+        'dark-surface': '#101416',
+        'dark-surface-dim': '#101416',
+        'dark-surface-bright': '#363A3C',
+        'dark-surface-container-lowest': '#0B0F11',
+        'dark-surface-container-low': '#181C1E',
+        'dark-surface-container': '#1C2022',
+        'dark-surface-container-high': '#272B2C',
+        'dark-surface-container-highest': '#313537',
+        'dark-on-surface': '#E0E3E5',
+        'dark-surface-variant': '#3F484C',
+        'dark-on-surface-variant': '#BEC8CD',
+        'dark-outline': '#899297',
+        'dark-outline-variant': '#3F484C',
+        'dark-inverse-surface': '#E0E3E5',
+        'dark-inverse-on-surface': '#2D3133',
+        'dark-inverse-primary': '#006781',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Instrument Serif"', 'sans-serif'],
+        'headline': ['"Instrument Serif"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"JetBrains Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '46px', letterSpacing: '-0.5px', fontWeight: '400' }],
+        'display-lg-mobile': ['30px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg': ['34px', { lineHeight: '40px', letterSpacing: '-0.25px', fontWeight: '400' }],
+        'headline-lg-mobile': ['26px', { lineHeight: '32px', letterSpacing: '0px', fontWeight: '400' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.2px', fontWeight: '600' }],
+        'title-lg': ['18px', { lineHeight: '24px', letterSpacing: '-0.1px', fontWeight: '600' }],
+        'title-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['12px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.1px', fontWeight: '500' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '14px', letterSpacing: '0.3px', fontWeight: '500' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '400' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '240ms',
+        'surface-exit': '160ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&amp;family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;family=Noto+Sans+Tamil:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+    body { font-family: 'Inter', 'Noto Sans Tamil', sans-serif; }
+  </style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body antialiased">
+
+  <div class="min-h-screen flex flex-col">
+    <!-- Top Utility Header -->
+    <header class="sticky top-0 z-30 bg-light-surface-container-lowest border-b border-light-outline-variant">
+      <div class="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <div class="flex items-center gap-3 min-w-0">
+          <svg class="w-6 h-6 text-light-primary shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2a2 2 0 0 1 2 2v4.536l3.928-2.268a2 2 0 1 1 2 3.464L16 12l3.928 2.268a2 2 0 1 1-2 3.464L14 15.464V20a2 2 0 1 1-4 0v-4.536l-3.928 2.268a2 2 0 1 1-2-3.464L8 12 4.072 9.732a2 2 0 1 1 2-3.464L10 8.536V4a2 2 0 0 1 2-2z"></path>
+          </svg>
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <span data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">CarePulse Ops</span>
+              <span id="db-status-pill" class="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-booked-container text-on-booked-container">
+                <span id="db-status-dot" class="w-1.5 h-1.5 rounded-full bg-booked" aria-hidden="true"></span>
+                <span id="db-status-text" data-design-text-token="label-sm" class="font-label text-label-sm">MongoDB Live</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2.5 sm:gap-3">
+          <!-- Subtle session timeout countdown pill -->
+          <div id="session-timer-pill" hidden title="Time until automatic inactivity sign-out (cookie auto-renews while active)" class="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-light-surface-container-low border border-light-outline-variant text-light-on-surface-variant">
+            <span class="material-symbols-outlined text-[15px] text-light-primary" aria-hidden="true">shield</span>
+            <span id="session-timer-text" class="font-mono text-mono-sm tabular-nums">--:--</span>
+          </div>
+
+          <button id="btn-sync" type="button" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-light-surface-container-low text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface transition-colors duration-state-change" title="Refresh appointments from MongoDB">
+            <span id="sync-icon" class="material-symbols-outlined text-[16px]" aria-hidden="true">refresh</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md">Sync</span>
+          </button>
+
+          <div class="hidden md:flex items-center gap-2 px-3 py-1.5 rounded bg-light-surface-container-low border border-light-outline-variant">
+            <span class="material-symbols-outlined text-[16px] text-light-primary" aria-hidden="true">account_circle</span>
+            <span id="staff-email-label" data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface">Authenticating...</span>
+          </div>
+
+          <button id="btn-sign-out" type="button" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant hover:bg-light-surface-container-low focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary transition-colors duration-state-change">
+            <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant" aria-hidden="true">logout</span>
+            <span data-design-text-token="label-md" class="font-label text-label-md">Sign out</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col gap-6">
+
+      <!-- Page Title & Timezone Context -->
+      <section class="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2 mb-1">
+            <svg class="w-4 h-4 text-light-primary shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 2a2 2 0 0 1 2 2v4.536l3.928-2.268a2 2 0 1 1 2 3.464L16 12l3.928 2.268a2 2 0 1 1-2 3.464L14 15.464V20a2 2 0 1 1-4 0v-4.536l-3.928 2.268a2 2 0 1 1-2-3.464L8 12 4.072 9.732a2 2 0 1 1 2-3.464L10 8.536V4a2 2 0 0 1 2-2z"></path>
+            </svg>
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-primary">Outpatient Appointment Queue</span>
+          </div>
+          <h1 data-design-text-token="display-lg" class="font-headline text-display-lg-mobile lg:text-display-lg text-light-on-surface">
+            Appointments &amp; Audit Trail
+          </h1>
+        </div>
+        <div class="flex items-center gap-2 text-light-on-surface-variant">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">schedule</span>
+          <span data-design-text-token="body-sm" class="font-body text-body-sm">Times shown in IST (UTC+05:30) · Hover timestamps for raw ISO</span>
+        </div>
+      </section>
+
+      <!-- API Error Banner (hidden by default) -->
+      <div id="api-error-banner" role="alert" hidden class="p-4 rounded-md bg-cancelled-container text-on-cancelled-container flex items-center justify-between gap-4">
+        <div class="flex items-center gap-2.5">
+          <span class="material-symbols-outlined text-[20px] shrink-0" aria-hidden="true">cloud_off</span>
+          <span id="api-error-text" class="font-body text-body-md">Unable to load appointments from MongoDB.</span>
+        </div>
+        <button id="btn-retry-fetch" type="button" class="px-3 py-1.5 rounded bg-cancelled text-on-cancelled font-label text-label-md hover:opacity-90">
+          Retry
+        </button>
+      </div>
+
+      <!-- Summary KPI Strip -->
+      <section aria-label="Appointment summary metrics" class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <button type="button" data-kpi-status="all" class="kpi-card text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 sm:p-5 hover:border-light-primary transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Total Appointments</span>
+            <span class="material-symbols-outlined text-[20px] text-light-primary" aria-hidden="true">calendar_month</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="kpi-total" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-light-on-surface tabular-nums">0</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">active view</span>
+          </div>
+        </button>
+
+        <button type="button" data-kpi-status="booked" class="kpi-card text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 sm:p-5 hover:border-booked transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Booked</span>
+            <span class="w-2.5 h-2.5 rounded-full bg-booked" aria-hidden="true"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="kpi-booked" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-booked tabular-nums">0</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">confirmed</span>
+          </div>
+        </button>
+
+        <button type="button" data-kpi-status="rescheduled" class="kpi-card text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 sm:p-5 hover:border-rescheduled transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Rescheduled</span>
+            <span class="w-2.5 h-2.5 rounded-full bg-rescheduled" aria-hidden="true"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="kpi-rescheduled" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-rescheduled tabular-nums">0</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">date moved</span>
+          </div>
+        </button>
+
+        <button type="button" data-kpi-status="cancelled" class="kpi-card text-left bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 sm:p-5 hover:border-cancelled transition-colors duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <span data-design-text-token="label-md" class="font-label text-label-md text-light-on-surface-variant">Cancelled</span>
+            <span class="w-2.5 h-2.5 rounded-full bg-cancelled" aria-hidden="true"></span>
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="kpi-cancelled" data-design-text-token="headline-lg" class="font-headline text-headline-lg text-cancelled tabular-nums">0</span>
+            <span data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant">caller / desk</span>
+          </div>
+        </button>
+      </section>
+
+      <!-- Filter Bar & Search -->
+      <section aria-label="Filters and search" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 sm:p-5 flex flex-col gap-4">
+        <!-- Top row: Search + Status Pills + Mobile/Tablet Filter Toggle + Reset -->
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <!-- Instant Search -->
+          <div class="relative flex-1 max-w-md">
+            <span class="material-symbols-outlined text-[18px] text-light-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true">search</span>
+            <input id="filter-search" type="search" placeholder="Search ID, ராகுல், phone, session, reason..." aria-label="Search appointments" class="w-full pl-9 pr-3.5 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-body-md text-light-on-surface placeholder:text-light-on-surface-variant focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+          </div>
+
+          <!-- Status Pills -->
+          <div class="flex flex-wrap items-center gap-2">
+            <div class="inline-flex flex-wrap items-center gap-1.5 bg-light-surface-container-low p-1 rounded border border-light-outline-variant" role="group" aria-label="Filter by status">
+              <button type="button" data-status-pill="all" class="status-pill px-3 py-1 rounded text-label-md font-label bg-light-primary text-light-on-primary transition-colors duration-state-change">All</button>
+              <button type="button" data-status-pill="booked" class="status-pill px-3 py-1 rounded text-label-md font-label text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change">booked</button>
+              <button type="button" data-status-pill="rescheduled" class="status-pill px-3 py-1 rounded text-label-md font-label text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change">rescheduled</button>
+              <button type="button" data-status-pill="cancelled" class="status-pill px-3 py-1 rounded text-label-md font-label text-light-on-surface-variant hover:text-light-on-surface transition-colors duration-state-change">cancelled</button>
+            </div>
+
+            <!-- Collapsible Advanced Filters toggle -->
+            <button id="toggle-advanced-filters" type="button" aria-expanded="true" class="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-label-md font-label text-light-on-surface hover:bg-light-surface-container-low">
+              <span class="material-symbols-outlined text-[16px]" aria-hidden="true">tune</span>
+              <span>Filters</span>
+            </button>
+
+            <button id="btn-reset-filters" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-light-surface-container-lowest text-light-on-surface border border-light-outline-variant hover:bg-light-surface-container-low transition-colors duration-state-change">
+              <span class="material-symbols-outlined text-[16px] text-light-on-surface-variant" aria-hidden="true">filter_alt_off</span>
+              <span data-design-text-token="label-md" class="font-label text-label-md">Reset Filters</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Secondary Filter Grid (Hospital, Booking Type, Date Pickers) -->
+        <div id="advanced-filters-panel" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 pt-3 border-t border-light-outline-variant">
+          <!-- Hospital -->
+          <label class="flex flex-col gap-1 lg:col-span-2">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Hospital</span>
+            <select id="filter-hospital" class="w-full px-3 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-body-sm text-light-on-surface focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+              <option value="all">All Hospitals</option>
+              <option value="Rahul Multi Speciality Hospital">Rahul Multi Speciality Hospital</option>
+              <option value="Apollo Care Center">Apollo Care Center</option>
+              <option value="Kauvery Clinic">Kauvery Clinic</option>
+            </select>
+          </label>
+
+          <!-- Booking Type -->
+          <label class="flex flex-col gap-1">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Booking Type</span>
+            <select id="filter-booking-type" class="w-full px-3 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-body-sm text-light-on-surface focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+              <option value="all">All Types</option>
+              <option value="self">self (is_third_party: false)</option>
+              <option value="third-party">third-party (is_third_party: true)</option>
+            </select>
+          </label>
+
+          <!-- Appointment Date -->
+          <label class="flex flex-col gap-1">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Appointment Date</span>
+            <input id="filter-appt-date" type="date" class="w-full px-2.5 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-body-sm text-light-on-surface tabular-nums focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+          </label>
+
+          <!-- Created Date -->
+          <label class="flex flex-col gap-1">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Created Date (created_at)</span>
+            <input id="filter-created-date" type="date" class="w-full px-2.5 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-body-sm text-light-on-surface tabular-nums focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+          </label>
+
+          <!-- Previous Appointment Date -->
+          <label class="flex flex-col gap-1">
+            <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Prev. Appointment Date</span>
+            <input id="filter-prev-date" type="date" class="w-full px-2.5 py-1.5 rounded border border-light-outline-variant bg-light-surface-container-lowest text-body-sm text-light-on-surface tabular-nums focus:border-light-primary focus:ring-2 focus:ring-light-primary/20 focus:outline-none">
+          </label>
+        </div>
+
+        <!-- Active Filter Chips Row -->
+        <div id="active-chips-row" hidden class="flex flex-wrap items-center gap-2 pt-2 border-t border-light-outline-variant">
+          <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">Active filters:</span>
+          <div id="active-chips-list" class="flex flex-wrap items-center gap-1.5"></div>
+        </div>
+      </section>
+
+      <!-- Skeleton Loader -->
+      <section id="skeleton-loader" aria-label="Loading appointments" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-5 flex flex-col gap-4">
+        <div class="animate-pulse flex flex-col gap-3">
+          <div class="h-4 bg-light-surface-container rounded w-1/4"></div>
+          <div class="h-10 bg-light-surface-container-low rounded w-full"></div>
+          <div class="h-10 bg-light-surface-container-low rounded w-full"></div>
+          <div class="h-10 bg-light-surface-container-low rounded w-full"></div>
+          <div class="h-10 bg-light-surface-container-low rounded w-full"></div>
+        </div>
+      </section>
+
+      <!-- Empty State (hidden by default) -->
+      <section id="empty-state" hidden class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-10 text-center flex flex-col items-center justify-center gap-3">
+        <div class="w-12 h-12 rounded-full bg-light-surface-container-low text-light-on-surface-variant inline-flex items-center justify-center">
+          <span class="material-symbols-outlined text-[24px]" aria-hidden="true">search_off</span>
+        </div>
+        <h2 data-design-text-token="title-lg" class="font-title text-title-lg text-light-on-surface">No appointments match these filters</h2>
+        <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant max-w-md text-pretty">
+          Try clearing one of the date pickers, switching the status pill back to All, or resetting your search query.
+        </p>
+        <button id="btn-empty-reset" type="button" class="mt-2 inline-flex items-center gap-1.5 px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container transition-colors duration-state-change">
+          <span data-design-text-token="label-lg" class="font-label text-label-lg">Reset all filters</span>
+        </button>
+      </section>
+
+      <!-- Desktop & Tablet Data Table -->
+      <section id="table-container" class="hidden">
+        <div data-component-id="table-interactive" data-component-type="table" data-component-variant="interactive" class="bg-light-surface-container-lowest border border-light-outline-variant rounded-md overflow-hidden">
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead class="bg-light-surface-container-low border-b border-light-outline-variant">
+                <tr>
+                  <th scope="col" class="px-4 py-3 text-light-on-surface-variant">
+                    <span data-design-text-token="label-md" class="font-label text-label-md">Appointment ID</span>
+                  </th>
+                  <th scope="col" class="px-4 py-3 text-light-on-surface-variant">
+                    <span data-design-text-token="label-md" class="font-label text-label-md">Patient</span>
+                  </th>
+                  <th scope="col" class="px-4 py-3 text-light-on-surface-variant">
+                    <span data-design-text-token="label-md" class="font-label text-label-md">Hospital &amp; Reason</span>
+                  </th>
+                  <th scope="col" class="px-4 py-3 text-light-on-surface-variant">
+                    <span data-design-text-token="label-md" class="font-label text-label-md">Booking</span>
+                  </th>
+                  <th scope="col" class="px-4 py-3 text-light-on-surface-variant">
+                    <span data-design-text-token="label-md" class="font-label text-label-md">Appt. Date</span>
+                  </th>
+                  <th scope="col" class="px-4 py-3 text-light-on-surface-variant">
+                    <span data-design-text-token="label-md" class="font-label text-label-md">Created At</span>
+                  </th>
+                  <th scope="col" class="px-4 py-3 text-light-on-surface-variant">
+                    <span data-design-text-token="label-md" class="font-label text-label-md">Status</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody id="appointments-tbody" class="divide-y divide-light-outline-variant">
+                <!-- Populated dynamically from MongoDB via n8n -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Mobile Card-Based Appointment List -->
+      <section id="mobile-cards-container" class="hidden md:hidden flex flex-col gap-3" aria-label="Appointments list">
+        <!-- Populated dynamically from MongoDB via n8n -->
+      </section>
+
+    </main>
+  </div>
+
+  <!-- Slide-Over Detail Drawer -->
+  <div id="detail-drawer-backdrop" hidden class="fixed inset-0 z-40 bg-light-scrim/40 transition-opacity duration-surface-enter"></div>
+  <aside id="detail-drawer" hidden role="dialog" aria-modal="true" aria-labelledby="drawer-title" class="fixed inset-y-0 right-0 z-50 w-full max-w-lg bg-light-surface-container-lowest border-l border-light-outline-variant shadow-xl flex flex-col">
+    <header class="px-6 py-4 border-b border-light-outline-variant flex items-center justify-between gap-4 bg-light-surface-container-low">
+      <div class="min-w-0">
+        <span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">MongoDB Document Record</span>
+        <h2 id="drawer-title" data-design-text-token="title-lg" class="font-title text-title-lg text-light-on-surface truncate">
+          Appointment Record
+        </h2>
+      </div>
+      <button id="close-drawer" data-component-id="button-icon" data-component-type="button" data-component-variant="icon" type="button" aria-label="Close detail drawer" class="inline-flex items-center justify-center w-9 h-9 rounded text-light-on-surface-variant hover:bg-light-surface-container hover:text-light-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">close</span>
+      </button>
+    </header>
+
+    <div id="drawer-body" class="flex-1 overflow-y-auto p-6 flex flex-col gap-6">
+      <!-- Populated by JS -->
+    </div>
+  </aside>
+
+  <!-- Automated Inactivity Logout Warning Modal (CarePulse Design System) -->
+  <div id="session-modal-backdrop" hidden class="fixed inset-0 z-50 bg-light-scrim/50 flex items-center justify-center p-4">
+    <div id="session-warning-modal" role="alertdialog" aria-modal="true" aria-labelledby="session-modal-title" class="w-full max-w-md bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-6 shadow-xl flex flex-col gap-4">
+      <div class="flex items-start gap-3">
+        <div class="w-10 h-10 rounded-full bg-warning-container text-on-warning-container inline-flex items-center justify-center shrink-0">
+          <span class="material-symbols-outlined text-[22px]" aria-hidden="true">timer</span>
+        </div>
+        <div>
+          <h2 id="session-modal-title" data-design-text-token="title-lg" class="font-title text-title-lg text-light-on-surface">
+            Session Expiring Soon
+          </h2>
+          <p data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface-variant mt-1">
+            For hospital data security, your session will automatically sign out in
+            <span id="session-modal-countdown" class="font-mono text-mono-md font-semibold text-warning tabular-nums">02:00</span>
+            due to inactivity.
+          </p>
+        </div>
+      </div>
+
+      <div class="flex flex-col sm:flex-row items-center justify-end gap-2.5 pt-2 border-t border-light-outline-variant">
+        <button id="btn-modal-logout" type="button" class="w-full sm:w-auto px-4 py-2 rounded border border-light-outline-variant bg-light-surface-container-lowest text-light-on-surface hover:bg-light-surface-container-low font-label text-label-md transition-colors duration-state-change">
+          Sign Out Now
+        </button>
+        <button id="btn-modal-stay" type="button" class="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded bg-light-primary text-light-on-primary hover:bg-light-primary-container font-label text-label-md transition-colors duration-state-change">
+          <span class="material-symbols-outlined text-[16px]" aria-hidden="true">refresh</span>
+          <span>Stay Signed In</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const BASE_PATH = (function () {
+        const p = window.location.pathname.replace(/\/+$/, '');
+        if (/\/(login|reset-password|dashboard)$/.test(p)) {
+          return p.replace(/\/(login|reset-password|dashboard)$/, '');
+        }
+        return p || '/webhook/carepulse';
+      })();
+
+      const IS_SANDBOXED = (window.origin === 'null');
+      const BOOTSTRAP = window.__CAREPULSE_BOOTSTRAP__ || null;
+
+      // Security & Session state (populated from server bootstrap or /api/auth/session & renewed automatically)
+      const sessionState = {
+        apiToken: (BOOTSTRAP && BOOTSTRAP.apiToken) || '',
+        csrfToken: (BOOTSTRAP && BOOTSTRAP.csrfToken) || '',
+        user: (BOOTSTRAP && BOOTSTRAP.user) || null,
+        idleTimeoutSec: (BOOTSTRAP && BOOTSTRAP.idleTimeoutSec) || 900,
+        idleExpiresAtMs: (BOOTSTRAP && BOOTSTRAP.idleExpiresAt) ? new Date(BOOTSTRAP.idleExpiresAt).getTime() : (Date.now() + 900000),
+        absoluteExpiresAtMs: (BOOTSTRAP && BOOTSTRAP.absoluteExpiresAt) ? new Date(BOOTSTRAP.absoluteExpiresAt).getTime() : (Date.now() + 28800000),
+        lastUserActivityMs: Date.now(),
+        lastServerRenewalMs: Date.now(),
+        warningVisible: false,
+        loggingOut: false
+      };
+
+      function authHeaders(extra) {
+        const h = Object.assign({ 'Accept': 'application/json' }, extra || {});
+        if (sessionState.apiToken) {
+          h['Authorization'] = 'Bearer ' + sessionState.apiToken;
+        }
+        return h;
+      }
+
+      const WARNING_LEAD_SEC = 120;      // Warn 2 minutes before automated logout
+      const RENEW_INTERVAL_MS = 180000;  // Background cookie/token renewal every 3 minutes while active
+
+      // Filter state (sent to n8n -> MongoDB backend)
+      const state = {
+        search: '',
+        status: 'all',
+        hospital: 'all',
+        bookingType: 'all',
+        apptDate: '',
+        createdDate: '',
+        prevDate: ''
+      };
+
+      let currentRows = [];
+      let searchDebounceTimer = null;
+      let activeAbortController = null;
+
+      // DOM refs
+      const tbody = document.getElementById('appointments-tbody');
+      const mobileContainer = document.getElementById('mobile-cards-container');
+      const tableContainer = document.getElementById('table-container');
+      const emptyState = document.getElementById('empty-state');
+      const skeletonLoader = document.getElementById('skeleton-loader');
+      const chipsRow = document.getElementById('active-chips-row');
+      const chipsList = document.getElementById('active-chips-list');
+      const apiErrorBanner = document.getElementById('api-error-banner');
+      const apiErrorText = document.getElementById('api-error-text');
+      const staffEmailLabel = document.getElementById('staff-email-label');
+      const sessionTimerPill = document.getElementById('session-timer-pill');
+      const sessionTimerText = document.getElementById('session-timer-text');
+      const sessionModalBackdrop = document.getElementById('session-modal-backdrop');
+      const sessionModalCountdown = document.getElementById('session-modal-countdown');
+      const dbStatusPill = document.getElementById('db-status-pill');
+      const dbStatusDot = document.getElementById('db-status-dot');
+      const dbStatusText = document.getElementById('db-status-text');
+
+      // Cross-tab auth synchronization (safely guarded for n8n 2.x sandboxed Origin: null)
+      let authChannel = null;
+      try {
+        if (typeof BroadcastChannel !== 'undefined' && !IS_SANDBOXED) {
+          authChannel = new BroadcastChannel('carepulse_auth');
+          authChannel.onmessage = function (ev) {
+            if (ev.data && ev.data.type === 'logout') {
+              redirectToLogin(ev.data.reason || 'signed_out');
+            } else if (ev.data && ev.data.type === 'renewed' && ev.data.idleExpiresAt) {
+              sessionState.idleExpiresAtMs = new Date(ev.data.idleExpiresAt).getTime();
+              if (ev.data.csrfToken) sessionState.csrfToken = ev.data.csrfToken;
+              hideWarningModal();
+            }
+          };
+        }
+      } catch (e) {
+        authChannel = null;
+      }
+      if (!IS_SANDBOXED) {
+        window.addEventListener('storage', function (ev) {
+          if (ev.key === 'carepulse_logout_event' && ev.newValue) {
+            redirectToLogin('signed_out');
+          }
+        });
+      }
+
+      function escapeHtml(value) {
+        if (value === null || value === undefined) return '';
+        return String(value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function redirectToLogin(reason) {
+        if (sessionState.loggingOut) return;
+        sessionState.loggingOut = true;
+        const q = reason ? ('?reason=' + encodeURIComponent(reason)) : '';
+        window.location.replace(BASE_PATH + '/login' + q);
+      }
+
+      function broadcastLogout(reason) {
+        try {
+          if (authChannel) authChannel.postMessage({ type: 'logout', reason: reason });
+          if (!IS_SANDBOXED) localStorage.setItem('carepulse_logout_event', String(Date.now()));
+        } catch (e) {}
+      }
+
+      async function performLogout(reason) {
+        if (sessionState.loggingOut) return;
+        sessionState.loggingOut = true;
+        const r = reason || 'signed_out';
+
+        // In n8n 2.x sandboxed CSP (Origin: null), submit a top-level POST form so the browser
+        // clears the HttpOnly cookie and follows the 302 redirect back to /login.
+        if (IS_SANDBOXED) {
+          const f = document.createElement('form');
+          f.method = 'POST';
+          f.action = BASE_PATH + '/api/auth/logout';
+          f.style.display = 'none';
+          const i1 = document.createElement('input');
+          i1.type = 'hidden'; i1.name = 'reason'; i1.value = r;
+          const i2 = document.createElement('input');
+          i2.type = 'hidden'; i2.name = 'apiToken'; i2.value = sessionState.apiToken || '';
+          f.appendChild(i1);
+          f.appendChild(i2);
+          document.body.appendChild(f);
+          f.submit();
+          return;
+        }
+
+        try {
+          await fetch(BASE_PATH + '/api/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: authHeaders({
+              'Content-Type': 'application/json',
+              'X-CSRF-Token': sessionState.csrfToken || ''
+            }),
+            body: JSON.stringify({ reason: r })
+          });
+        } catch (e) {}
+        broadcastLogout(r);
+        window.location.replace(BASE_PATH + '/login?reason=' + encodeURIComponent(r));
+      }
+
+      function applySessionMetadata(meta) {
+        if (!meta) return;
+        if (meta.apiToken) sessionState.apiToken = meta.apiToken;
+        if (meta.csrfToken) sessionState.csrfToken = meta.csrfToken;
+        if (meta.idleTimeoutSec) sessionState.idleTimeoutSec = meta.idleTimeoutSec;
+        if (meta.idleExpiresAt) sessionState.idleExpiresAtMs = new Date(meta.idleExpiresAt).getTime();
+        if (meta.absoluteExpiresAt) sessionState.absoluteExpiresAtMs = new Date(meta.absoluteExpiresAt).getTime();
+        sessionState.lastServerRenewalMs = Date.now();
+        if (meta.user && meta.user.email) {
+          sessionState.user = meta.user;
+          staffEmailLabel.textContent = meta.user.email;
+        }
+        sessionTimerPill.hidden = false;
+      }
+
+      async function verifySessionOnLoad() {
+        if (BOOTSTRAP && BOOTSTRAP.authenticated) {
+          applySessionMetadata(BOOTSTRAP);
+          return true;
+        }
+        try {
+          const res = await fetch(BASE_PATH + '/api/auth/session', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: authHeaders()
+          });
+          if (res.status === 401) {
+            redirectToLogin('session_expired');
+            return false;
+          }
+          const data = await res.json();
+          if (!data || !data.authenticated) {
+            redirectToLogin('session_expired');
+            return false;
+          }
+          applySessionMetadata(data);
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      async function renewSessionCookie() {
+        if (sessionState.loggingOut) return false;
+        try {
+          const res = await fetch(BASE_PATH + '/api/auth/refresh', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: authHeaders({
+              'Content-Type': 'application/json',
+              'X-CSRF-Token': sessionState.csrfToken || ''
+            }),
+            body: JSON.stringify({})
+          });
+          if (res.status === 401) {
+            redirectToLogin('session_expired');
+            return false;
+          }
+          const data = await res.json().catch(function () { return {}; });
+          if (data && data.ok) {
+            applySessionMetadata(data);
+            hideWarningModal();
+            try {
+              if (authChannel) {
+                authChannel.postMessage({
+                  type: 'renewed',
+                  idleExpiresAt: data.idleExpiresAt,
+                  csrfToken: data.csrfToken
+                });
+              }
+            } catch (e) {}
+            return true;
+          }
+        } catch (e) {}
+        return false;
+      }
+
+      function showWarningModal() {
+        if (!sessionState.warningVisible) {
+          sessionState.warningVisible = true;
+          sessionModalBackdrop.hidden = false;
+        }
+      }
+
+      function hideWarningModal() {
+        if (sessionState.warningVisible) {
+          sessionState.warningVisible = false;
+          sessionModalBackdrop.hidden = true;
+        }
+      }
+
+      function formatMMSS(totalSeconds) {
+        const clamped = Math.max(0, Math.floor(totalSeconds));
+        const m = String(Math.floor(clamped / 60)).padStart(2, '0');
+        const s = String(clamped % 60).padStart(2, '0');
+        return m + ':' + s;
+      }
+
+      // Track user activity for sliding cookie renewal (only when warning modal isn't open)
+      let activityThrottle = 0;
+      function recordActivity() {
+        const now = Date.now();
+        if (now - activityThrottle < 1000) return;
+        activityThrottle = now;
+        if (!sessionState.warningVisible) {
+          sessionState.lastUserActivityMs = now;
+        }
+      }
+      ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'].forEach(function (ev) {
+        window.addEventListener(ev, recordActivity, { passive: true });
+      });
+
+      // 1-second session watchdog: handles background renewal, warning modal, and automated logout
+      setInterval(function () {
+        if (sessionState.loggingOut) return;
+        const now = Date.now();
+        const effectiveExpiry = Math.min(sessionState.idleExpiresAtMs, sessionState.absoluteExpiresAtMs);
+        const remainingSec = Math.ceil((effectiveExpiry - now) / 1000);
+
+        sessionTimerText.textContent = formatMMSS(remainingSec);
+
+        // If user has been active recently and it's time for background cookie renewal, renew transparently
+        const recentlyActive = (now - sessionState.lastUserActivityMs) < 120000;
+        const dueForRenewal = (now - sessionState.lastServerRenewalMs) >= RENEW_INTERVAL_MS;
+        if (recentlyActive && dueForRenewal && !sessionState.warningVisible && remainingSec > 0) {
+          sessionState.lastServerRenewalMs = now;
+          renewSessionCookie();
+        }
+
+        if (remainingSec <= 0) {
+          performLogout('idle_timeout');
+          return;
+        }
+
+        if (remainingSec <= WARNING_LEAD_SEC) {
+          sessionModalCountdown.textContent = formatMMSS(remainingSec);
+          showWarningModal();
+        }
+      }, 1000);
+
+      document.getElementById('btn-modal-stay').addEventListener('click', function () {
+        sessionState.lastUserActivityMs = Date.now();
+        renewSessionCookie();
+      });
+      document.getElementById('btn-modal-logout').addEventListener('click', function () {
+        performLogout('signed_out');
+      });
+      document.getElementById('btn-sign-out').addEventListener('click', function () {
+        performLogout('signed_out');
+      });
+
+      // Formatting & Badge Helpers (XSS-safe)
+      function formatLocalIST(iso) {
+        if (!iso) return '—';
+        try {
+          const d = new Date(iso);
+          if (isNaN(d.getTime())) return escapeHtml(iso);
+          return d.toLocaleString('en-IN', {
+            timeZone: 'Asia/Kolkata',
+            day: '2-digit',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: true
+          });
+        } catch (e) {
+          return escapeHtml(iso);
+        }
+      }
+
+      function statusBadgeHtml(status) {
+        if (status === 'booked') {
+          return '<span data-component-id="badge-booked" data-component-type="badge" data-component-variant="success" role="status" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-booked-container text-on-booked-container"><span class="w-1.5 h-1.5 rounded-full bg-booked" aria-hidden="true"></span><span data-design-text-token="label-sm" class="font-label text-label-sm">booked</span></span>';
+        }
+        if (status === 'rescheduled') {
+          return '<span data-component-id="badge-rescheduled" data-component-type="badge" data-component-variant="status" role="status" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rescheduled-container text-on-rescheduled-container"><span class="w-1.5 h-1.5 rounded-full bg-rescheduled" aria-hidden="true"></span><span data-design-text-token="label-sm" class="font-label text-label-sm">rescheduled</span></span>';
+        }
+        return '<span data-component-id="badge-cancelled" data-component-type="badge" data-component-variant="error" role="status" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cancelled-container text-on-cancelled-container"><span class="w-1.5 h-1.5 rounded-full bg-cancelled" aria-hidden="true"></span><span data-design-text-token="label-sm" class="font-label text-label-sm">' + escapeHtml(status || 'cancelled') + '</span></span>';
+      }
+
+      function bookingBadgeHtml(item) {
+        if (item.is_third_party) {
+          return '<span data-component-id="badge-third-party" data-component-type="badge" data-component-variant="warning" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-warning-container text-on-warning-container"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">group</span><span data-design-text-token="label-sm" class="font-label text-label-sm">' + escapeHtml(item.booking_for || 'third-party') + '</span></span>';
+        }
+        return '<span data-component-id="badge-self" data-component-type="badge" data-component-variant="status" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-light-surface-container text-light-on-surface-variant"><span class="material-symbols-outlined text-[14px]" aria-hidden="true">person</span><span data-design-text-token="label-sm" class="font-label text-label-sm">self</span></span>';
+      }
+
+      function setDbLiveStatus(isLive, label) {
+        if (isLive) {
+          dbStatusPill.className = 'hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-booked-container text-on-booked-container';
+          dbStatusDot.className = 'w-1.5 h-1.5 rounded-full bg-booked';
+          dbStatusText.textContent = label || 'MongoDB Live';
+        } else {
+          dbStatusPill.className = 'hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-cancelled-container text-on-cancelled-container';
+          dbStatusDot.className = 'w-1.5 h-1.5 rounded-full bg-cancelled';
+          dbStatusText.textContent = label || 'Sync Error';
+        }
+      }
+
+      function updateHospitalDropdown(hospitals) {
+        if (!Array.isArray(hospitals) || hospitals.length === 0) return;
+        const select = document.getElementById('filter-hospital');
+        const currentVal = state.hospital;
+        const existing = new Set(['all']);
+        const merged = [];
+        hospitals.forEach(function (h) {
+          if (h && !existing.has(h)) {
+            existing.add(h);
+            merged.push(h);
+          }
+        });
+        if (currentVal !== 'all' && !existing.has(currentVal)) {
+          merged.push(currentVal);
+        }
+        select.innerHTML = '<option value="all">All Hospitals</option>';
+        merged.sort().forEach(function (h) {
+          const opt = document.createElement('option');
+          opt.value = h;
+          opt.textContent = h;
+          select.appendChild(opt);
+        });
+        select.value = currentVal;
+      }
+
+      function renderChips() {
+        const chips = [];
+        if (state.search) chips.push({ key: 'search', label: 'Search: "' + state.search + '"' });
+        if (state.status !== 'all') chips.push({ key: 'status', label: 'Status: ' + state.status });
+        if (state.hospital !== 'all') chips.push({ key: 'hospital', label: 'Hospital: ' + state.hospital });
+        if (state.bookingType !== 'all') chips.push({ key: 'bookingType', label: 'Booking: ' + state.bookingType });
+        if (state.apptDate) chips.push({ key: 'apptDate', label: 'Appt Date: ' + state.apptDate });
+        if (state.createdDate) chips.push({ key: 'createdDate', label: 'Created: ' + state.createdDate });
+        if (state.prevDate) chips.push({ key: 'prevDate', label: 'Prev Date: ' + state.prevDate });
+
+        chipsList.innerHTML = '';
+        if (chips.length === 0) {
+          chipsRow.hidden = true;
+          return;
+        }
+        chipsRow.hidden = false;
+        chips.forEach(function (c) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-light-secondary-container text-light-on-secondary-container text-label-sm font-label hover:opacity-90';
+          const textSpan = document.createElement('span');
+          textSpan.textContent = c.label;
+          const iconSpan = document.createElement('span');
+          iconSpan.className = 'material-symbols-outlined text-[14px]';
+          iconSpan.setAttribute('aria-hidden', 'true');
+          iconSpan.textContent = 'close';
+          btn.appendChild(textSpan);
+          btn.appendChild(iconSpan);
+          btn.addEventListener('click', function () {
+            if (c.key === 'search') { state.search = ''; document.getElementById('filter-search').value = ''; }
+            if (c.key === 'status') { state.status = 'all'; updateStatusPills(); }
+            if (c.key === 'hospital') { state.hospital = 'all'; document.getElementById('filter-hospital').value = 'all'; }
+            if (c.key === 'bookingType') { state.bookingType = 'all'; document.getElementById('filter-booking-type').value = 'all'; }
+            if (c.key === 'apptDate') { state.apptDate = ''; document.getElementById('filter-appt-date').value = ''; }
+            if (c.key === 'createdDate') { state.createdDate = ''; document.getElementById('filter-created-date').value = ''; }
+            if (c.key === 'prevDate') { state.prevDate = ''; document.getElementById('filter-prev-date').value = ''; }
+            fetchAppointments();
+          });
+          chipsList.appendChild(btn);
+        });
+      }
+
+      function renderRows(rows, summary) {
+        currentRows = rows;
+        const s = summary || {
+          total: rows.length,
+          booked: rows.filter(function (r) { return r.status === 'booked'; }).length,
+          rescheduled: rows.filter(function (r) { return r.status === 'rescheduled'; }).length,
+          cancelled: rows.filter(function (r) { return r.status === 'cancelled'; }).length
+        };
+
+        document.getElementById('kpi-total').textContent = String(s.total);
+        document.getElementById('kpi-booked').textContent = String(s.booked);
+        document.getElementById('kpi-rescheduled').textContent = String(s.rescheduled);
+        document.getElementById('kpi-cancelled').textContent = String(s.cancelled);
+
+        renderChips();
+        skeletonLoader.hidden = true;
+
+        if (rows.length === 0) {
+          tableContainer.classList.add('hidden');
+          tableContainer.classList.remove('md:block');
+          mobileContainer.classList.add('hidden');
+          emptyState.hidden = false;
+          return;
+        }
+
+        emptyState.hidden = true;
+        tableContainer.classList.add('hidden', 'md:block');
+        mobileContainer.classList.remove('hidden');
+
+        // Render Desktop/Tablet Table
+        tbody.innerHTML = '';
+        rows.forEach(function (item) {
+          const tr = document.createElement('tr');
+          tr.className = 'hover:bg-light-surface-container-low/70 transition-colors duration-state-change cursor-pointer';
+          tr.tabIndex = 0;
+          tr.setAttribute('role', 'button');
+          tr.setAttribute('aria-label', 'Inspect appointment ' + (item.appointment_id || ''));
+          const prevDateHtml = item.previous_appointment_date
+            ? '<div class="font-body text-body-sm text-light-on-surface-variant line-through tabular-nums">Prev: ' + escapeHtml(item.previous_appointment_date) + '</div>'
+            : '';
+
+          tr.innerHTML =
+            '<td class="px-4 py-3.5 align-top">' +
+              '<div data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface tabular-nums">' + escapeHtml(item.appointment_id) + '</div>' +
+              '<div data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums mt-0.5">' + escapeHtml(item.session_id) + '</div>' +
+            '</td>' +
+            '<td class="px-4 py-3.5 align-top">' +
+              '<div data-design-text-token="body-md" class="font-body text-body-md font-medium text-light-on-surface">' + escapeHtml(item.patient_name) + ' <span class="text-light-on-surface-variant font-normal tabular-nums">(' + escapeHtml(item.patient_age) + ')</span></div>' +
+              '<div data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant tabular-nums mt-0.5">' + escapeHtml(item.phone_number) + '</div>' +
+            '</td>' +
+            '<td class="px-4 py-3.5 align-top">' +
+              '<div data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface">' + escapeHtml(item.hospital) + '</div>' +
+              '<div data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant mt-0.5">' + escapeHtml(item.reason_for_consultation) + '</div>' +
+            '</td>' +
+            '<td class="px-4 py-3.5 align-top">' + bookingBadgeHtml(item) + '</td>' +
+            '<td class="px-4 py-3.5 align-top">' +
+              '<div data-design-text-token="body-md" class="font-body text-body-md text-light-on-surface tabular-nums">' + escapeHtml(item.appointment_date) + '</div>' +
+              prevDateHtml +
+            '</td>' +
+            '<td class="px-4 py-3.5 align-top">' +
+              '<span title="' + escapeHtml(item.created_at) + '" data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface-variant tabular-nums underline decoration-dotted decoration-light-outline-variant">' + formatLocalIST(item.created_at) + '</span>' +
+            '</td>' +
+            '<td class="px-4 py-3.5 align-top">' + statusBadgeHtml(item.status) + '</td>';
+
+          tr.addEventListener('click', function () { openDrawer(item); });
+          tr.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDrawer(item); }
+          });
+          tbody.appendChild(tr);
+        });
+
+        // Render Mobile Cards
+        mobileContainer.innerHTML = '';
+        rows.forEach(function (item) {
+          const card = document.createElement('article');
+          card.className = 'bg-light-surface-container-lowest border border-light-outline-variant rounded-md p-4 flex flex-col gap-3';
+          card.innerHTML =
+            '<div class="flex items-start justify-between gap-2">' +
+              '<div>' +
+                '<h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">' + escapeHtml(item.patient_name) + ' <span class="text-light-on-surface-variant font-normal tabular-nums">· ' + escapeHtml(item.patient_age) + '</span></h3>' +
+                '<p data-design-text-token="mono-sm" class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">' + escapeHtml(item.appointment_id) + '</p>' +
+              '</div>' +
+              statusBadgeHtml(item.status) +
+            '</div>' +
+            '<div class="flex flex-wrap items-center gap-2 text-body-sm text-light-on-surface-variant">' +
+              bookingBadgeHtml(item) +
+              '<span class="tabular-nums">' + escapeHtml(item.appointment_date) + '</span>' +
+              '<span>·</span>' +
+              '<span class="tabular-nums">' + escapeHtml(item.phone_number) + '</span>' +
+            '</div>' +
+            '<p data-design-text-token="body-sm" class="font-body text-body-sm text-light-on-surface">' + escapeHtml(item.hospital) + ' — ' + escapeHtml(item.reason_for_consultation) + '</p>' +
+            '<div class="flex items-center justify-between pt-2 border-t border-light-outline-variant">' +
+              '<span title="' + escapeHtml(item.created_at) + '" class="text-body-sm text-light-on-surface-variant tabular-nums">' + formatLocalIST(item.created_at) + '</span>' +
+              '<button type="button" class="inspect-btn inline-flex items-center gap-1 text-label-md font-label text-light-primary">' +
+                '<span>Inspect record</span>' +
+                '<span class="material-symbols-outlined text-[16px]" aria-hidden="true">chevron_right</span>' +
+              '</button>' +
+            '</div>';
+
+          card.querySelector('.inspect-btn').addEventListener('click', function () { openDrawer(item); });
+          mobileContainer.appendChild(card);
+        });
+      }
+
+      async function fetchAppointments(showSkeleton) {
+        if (activeAbortController) activeAbortController.abort();
+        activeAbortController = new AbortController();
+
+        apiErrorBanner.hidden = true;
+        if (showSkeleton !== false) {
+          skeletonLoader.hidden = false;
+          tableContainer.classList.add('hidden');
+          tableContainer.classList.remove('md:block');
+          mobileContainer.classList.add('hidden');
+          emptyState.hidden = true;
+        }
+
+        const qs = new URLSearchParams();
+        if (state.search.trim()) qs.set('search', state.search.trim());
+        if (state.status !== 'all') qs.set('status', state.status);
+        if (state.hospital !== 'all') qs.set('hospital', state.hospital);
+        if (state.bookingType !== 'all') qs.set('bookingType', state.bookingType);
+        if (state.apptDate) qs.set('apptDate', state.apptDate);
+        if (state.createdDate) qs.set('createdDate', state.createdDate);
+        if (state.prevDate) qs.set('prevDate', state.prevDate);
+
+        try {
+          const url = BASE_PATH + '/api/appointments' + (qs.toString() ? ('?' + qs.toString()) : '');
+          const res = await fetch(url, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: authHeaders(),
+            signal: activeAbortController.signal
+          });
+
+          if (res.status === 401) {
+            redirectToLogin('session_expired');
+            return;
+          }
+
+          const data = await res.json().catch(function () { return null; });
+          if (!res.ok || !data || !data.ok) {
+            throw new Error((data && data.error) || 'Failed to query appointments from MongoDB.');
+          }
+
+          if (data.session) {
+            applySessionMetadata(data.session);
+          }
+          if (data.hospitals) {
+            updateHospitalDropdown(data.hospitals);
+          }
+
+          setDbLiveStatus(true, 'MongoDB Live');
+          renderRows(data.appointments || [], data.summary);
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+          skeletonLoader.hidden = true;
+          setDbLiveStatus(false, 'Sync Error');
+          apiErrorText.textContent = (err && err.message) || 'Unable to load appointments from MongoDB.';
+          apiErrorBanner.hidden = false;
+        }
+      }
+
+      // Slide-over Detail Drawer
+      const drawer = document.getElementById('detail-drawer');
+      const backdrop = document.getElementById('detail-drawer-backdrop');
+      const drawerTitle = document.getElementById('drawer-title');
+      const drawerBody = document.getElementById('drawer-body');
+
+      function fieldRow(label, value, isMono) {
+        const val = value === null || value === undefined || value === '' ? '—' : escapeHtml(value);
+        const cls = isMono ? 'font-mono text-mono-sm tabular-nums' : 'font-body text-body-md';
+        return '<div class="flex flex-col gap-0.5">' +
+          '<span data-design-text-token="label-sm" class="font-label text-label-sm text-light-on-surface-variant">' + escapeHtml(label) + '</span>' +
+          '<span class="' + cls + ' text-light-on-surface break-all">' + val + '</span>' +
+        '</div>';
+      }
+
+      function openDrawer(item) {
+        drawerTitle.textContent = item.appointment_id || 'Appointment Record';
+        const cancelSection = (item.status === 'cancelled' || item.cancellation_reason)
+          ? '<section class="p-4 rounded-md bg-cancelled-container text-on-cancelled-container flex flex-col gap-2">' +
+              '<div class="flex items-center gap-2">' +
+                '<span class="material-symbols-outlined text-[18px]" aria-hidden="true">cancel</span>' +
+                '<h3 data-design-text-token="title-md" class="font-title text-title-md">Cancellation Info</h3>' +
+              '</div>' +
+              '<div class="grid grid-cols-1 gap-2">' +
+                '<div><span class="font-label text-label-sm opacity-80 block">cancellation_reason</span><span class="font-body text-body-md font-medium">' + escapeHtml(item.cancellation_reason || '—') + '</span></div>' +
+                '<div><span class="font-label text-label-sm opacity-80 block">cancelled_at</span><span class="font-mono text-mono-sm tabular-nums">' + escapeHtml(item.cancelled_at || '—') + '</span></div>' +
+              '</div>' +
+            '</section>'
+          : '';
+
+        drawerBody.innerHTML =
+          '<div class="flex items-center justify-between gap-2">' +
+            statusBadgeHtml(item.status) +
+            bookingBadgeHtml(item) +
+          '</div>' +
+          cancelSection +
+          '<section class="bg-light-surface-container-low rounded-md p-4 flex flex-col gap-3">' +
+            '<h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Identifiers</h3>' +
+            '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">' +
+              fieldRow('appointment_id', item.appointment_id, true) +
+              fieldRow('session_id', item.session_id, true) +
+            '</div>' +
+          '</section>' +
+          '<section class="bg-light-surface-container-low rounded-md p-4 flex flex-col gap-3">' +
+            '<h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Patient &amp; Booking</h3>' +
+            '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">' +
+              fieldRow('patient_name', item.patient_name, false) +
+              fieldRow('patient_age', item.patient_age, false) +
+              fieldRow('phone_number', item.phone_number, true) +
+              fieldRow('phone_digit_style', item.phone_digit_style, true) +
+              fieldRow('booking_for', item.booking_for, false) +
+              fieldRow('is_third_party', String(Boolean(item.is_third_party)), true) +
+            '</div>' +
+            fieldRow('hospital', item.hospital, false) +
+            fieldRow('reason_for_consultation', item.reason_for_consultation, false) +
+          '</section>' +
+          '<section class="bg-light-surface-container-low rounded-md p-4 flex flex-col gap-3">' +
+            '<h3 data-design-text-token="title-md" class="font-title text-title-md text-light-on-surface">Dates &amp; Audit Trail</h3>' +
+            '<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">' +
+              fieldRow('appointment_date', item.appointment_date, true) +
+              fieldRow('previous_appointment_date', item.previous_appointment_date, true) +
+              fieldRow('requested_at', item.requested_at, true) +
+              fieldRow('created_at', item.created_at, true) +
+              fieldRow('updated_at', item.updated_at, true) +
+              fieldRow('cancelled_at', item.cancelled_at, true) +
+            '</div>' +
+          '</section>';
+
+        backdrop.hidden = false;
+        drawer.hidden = false;
+      }
+
+      function closeDrawer() {
+        drawer.hidden = true;
+        backdrop.hidden = true;
+      }
+
+      document.getElementById('close-drawer').addEventListener('click', closeDrawer);
+      backdrop.addEventListener('click', closeDrawer);
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && !drawer.hidden) closeDrawer();
+      });
+
+      function updateStatusPills() {
+        document.querySelectorAll('.status-pill').forEach(function (btn) {
+          const active = btn.dataset.statusPill === state.status;
+          btn.className = 'status-pill px-3 py-1 rounded text-label-md font-label transition-colors duration-state-change ' +
+            (active ? 'bg-light-primary text-light-on-primary' : 'text-light-on-surface-variant hover:text-light-on-surface');
+        });
+      }
+
+      document.querySelectorAll('.status-pill').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          state.status = btn.dataset.statusPill;
+          updateStatusPills();
+          fetchAppointments();
+        });
+      });
+
+      document.querySelectorAll('.kpi-card').forEach(function (card) {
+        card.addEventListener('click', function () {
+          state.status = card.dataset.kpiStatus;
+          updateStatusPills();
+          fetchAppointments();
+        });
+      });
+
+      document.getElementById('filter-search').addEventListener('input', function (e) {
+        state.search = e.target.value;
+        if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = setTimeout(function () {
+          fetchAppointments(false);
+        }, 280);
+      });
+      document.getElementById('filter-hospital').addEventListener('change', function (e) {
+        state.hospital = e.target.value;
+        fetchAppointments();
+      });
+      document.getElementById('filter-booking-type').addEventListener('change', function (e) {
+        state.bookingType = e.target.value;
+        fetchAppointments();
+      });
+      document.getElementById('filter-appt-date').addEventListener('change', function (e) {
+        state.apptDate = e.target.value;
+        fetchAppointments();
+      });
+      document.getElementById('filter-created-date').addEventListener('change', function (e) {
+        state.createdDate = e.target.value;
+        fetchAppointments();
+      });
+      document.getElementById('filter-prev-date').addEventListener('change', function (e) {
+        state.prevDate = e.target.value;
+        fetchAppointments();
+      });
+
+      function resetAll() {
+        state.search = '';
+        state.status = 'all';
+        state.hospital = 'all';
+        state.bookingType = 'all';
+        state.apptDate = '';
+        state.createdDate = '';
+        state.prevDate = '';
+        document.getElementById('filter-search').value = '';
+        document.getElementById('filter-hospital').value = 'all';
+        document.getElementById('filter-booking-type').value = 'all';
+        document.getElementById('filter-appt-date').value = '';
+        document.getElementById('filter-created-date').value = '';
+        document.getElementById('filter-prev-date').value = '';
+        updateStatusPills();
+        fetchAppointments();
+      }
+
+      document.getElementById('btn-reset-filters').addEventListener('click', resetAll);
+      document.getElementById('btn-empty-reset').addEventListener('click', resetAll);
+      document.getElementById('btn-retry-fetch').addEventListener('click', function () { fetchAppointments(true); });
+      document.getElementById('btn-sync').addEventListener('click', function () { fetchAppointments(true); });
+
+      document.getElementById('toggle-advanced-filters').addEventListener('click', function () {
+        const panel = document.getElementById('advanced-filters-panel');
+        const isHidden = panel.classList.toggle('hidden');
+        this.setAttribute('aria-expanded', String(!isHidden));
+      });
+
+      // Boot sequence: verify session cookie first, then load live filtered MongoDB data
+      (async function init() {
+        const authed = await verifySessionOnLoad();
+        if (authed) {
+          fetchAppointments(true);
+        }
+      })();
+    })();
+  </script>
+
+
+</body></html>
