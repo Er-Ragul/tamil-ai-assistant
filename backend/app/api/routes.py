@@ -6,8 +6,11 @@ import asyncio
 import json
 import logging
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
+from dotenv import dotenv_values
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -21,6 +24,7 @@ from app.config import (
     get_settings,
     reload_env_settings,
 )
+from app.config.settings import PROJECT_ENV_FILE, update_env_file_keys
 from app.models.manager import get_model_manager
 from app.models.registry import LLM_MODEL_PRESETS, MODEL_SPECS
 from app.services.conversation_memory import build_hospital_memory_state
@@ -73,6 +77,87 @@ class LedgerLoginRequest(BaseModel):
 
 class LedgerConfigUpdateRequest(BaseModel):
     config: Dict[str, Any]
+
+
+class LedgerEndpointsUpdateRequest(BaseModel):
+    endpoints: Dict[str, str]
+
+
+APPOINTMENT_ENDPOINT_SPECS: List[Dict[str, str]] = [
+    {
+        "key": "BOOKING_API_URL",
+        "tool_name": "book_appointment",
+        "label": "Book Appointment URL",
+        "description": "HTTP POST webhook used to create or update a verified hospital appointment.",
+        "default_path": "/webhook/book-appointment",
+    },
+    {
+        "key": "CHECK_APPOINTMENT_API_URL",
+        "tool_name": "check_appointment",
+        "label": "Check / Lookup Appointment URL",
+        "description": "HTTP POST webhook used to look up existing appointments by 10-digit phone number.",
+        "default_path": "/webhook/check-appointment",
+    },
+    {
+        "key": "RESCHEDULE_APPOINTMENT_API_URL",
+        "tool_name": "reschedule_appointment",
+        "label": "Reschedule Appointment URL",
+        "description": "HTTP POST webhook used to move an existing appointment to a new date.",
+        "default_path": "/webhook/reschedule-appointment",
+    },
+    {
+        "key": "CANCEL_APPOINTMENT_API_URL",
+        "tool_name": "cancel_appointment",
+        "label": "Cancel Appointment URL",
+        "description": "HTTP POST webhook used to cancel an existing verified appointment.",
+        "default_path": "/webhook/cancel-appointment",
+    },
+    {
+        "key": "REVOKE_CANCELLATION_API_URL",
+        "tool_name": "revoke_cancellation",
+        "label": "Revoke Cancellation URL",
+        "description": "HTTP POST webhook used to restore a previously cancelled appointment back to booked.",
+        "default_path": "/webhook/revoke-cancellation",
+    },
+]
+_ALLOWED_APPOINTMENT_ENDPOINT_KEYS = frozenset(spec["key"] for spec in APPOINTMENT_ENDPOINT_SPECS)
+
+
+def _get_ledger_env_file() -> Path:
+    return PROJECT_ENV_FILE
+
+
+def _read_live_appointment_endpoints(env_path: Path) -> Dict[str, str]:
+    raw_env = dotenv_values(env_path) if env_path.is_file() else {}
+    out: Dict[str, str] = {}
+    for spec in APPOINTMENT_ENDPOINT_SPECS:
+        k = spec["key"]
+        val = raw_env.get(k)
+        out[k] = str(val).strip() if val is not None else ""
+    return out
+
+
+def _validate_appointment_endpoints(endpoints: Dict[str, str]) -> Dict[str, str]:
+    if not isinstance(endpoints, dict) or not endpoints:
+        raise ValueError("`endpoints` must be a non-empty object.")
+    cleaned: Dict[str, str] = {}
+    for raw_key, raw_val in endpoints.items():
+        key = str(raw_key).strip().upper()
+        if key not in _ALLOWED_APPOINTMENT_ENDPOINT_KEYS:
+            raise ValueError(
+                f"Unsupported endpoint key '{raw_key}'. Allowed keys: {', '.join(s['key'] for s in APPOINTMENT_ENDPOINT_SPECS)}."
+            )
+        val = str(raw_val or "").strip()
+        if any(ch in val for ch in ("\r", "\n", "\x00")):
+            raise ValueError(f"Invalid control character in '{key}'.")
+        if val:
+            parsed = urlparse(val)
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+                raise ValueError(
+                    f"'{key}' must be a valid http:// or https:// URL (or empty to disable). Got: {val!r}"
+                )
+        cleaned[key] = val
+    return cleaned
 
 
 def _get_live_ledger_auth_config() -> tuple[str, str, int]:
@@ -218,6 +303,53 @@ async def save_ledger_states_config(
         "config": saved,
         "active_persona": reg.get_active_persona(),
         "file_path": str(path),
+        "updated_at": updated_at,
+    }
+
+
+@router.get("/ledger/endpoints")
+async def get_ledger_appointment_endpoints(request: Request) -> Dict[str, Any]:
+    """Return the 5 appointment webhook URLs configured in `.env` for authenticated `/ledger` editing."""
+    _require_ledger_session(request)
+    env_path = _get_ledger_env_file()
+    endpoints = _read_live_appointment_endpoints(env_path)
+    updated_at = env_path.stat().st_mtime if env_path.is_file() else 0.0
+    return {
+        "ok": True,
+        "endpoints": endpoints,
+        "specs": APPOINTMENT_ENDPOINT_SPECS,
+        "env_file": str(env_path),
+        "updated_at": updated_at,
+    }
+
+
+@router.put("/ledger/endpoints")
+async def save_ledger_appointment_endpoints(
+    body: LedgerEndpointsUpdateRequest,
+    request: Request,
+) -> Dict[str, Any]:
+    """Validate and persistently update the appointment webhook URLs in `.env` with immediate hot-reload."""
+    _require_ledger_session(request)
+    try:
+        validated = _validate_appointment_endpoints(body.endpoints)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    env_path = _get_ledger_env_file()
+    try:
+        update_env_file_keys(validated, env_path=env_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to update .env: {exc}") from exc
+
+    endpoints = _read_live_appointment_endpoints(env_path)
+    updated_at = env_path.stat().st_mtime if env_path.is_file() else time.time()
+    return {
+        "ok": True,
+        "endpoints": endpoints,
+        "specs": APPOINTMENT_ENDPOINT_SPECS,
+        "env_file": str(env_path),
         "updated_at": updated_at,
     }
 

@@ -208,6 +208,66 @@ _env_reload_mtime: float = -1.0
 _env_reload_cached: Optional[Settings] = None
 
 
+def invalidate_env_settings_cache() -> None:
+    """Clear cached `.env` settings so the next read reloads directly from disk."""
+    global _env_reload_mtime, _env_reload_cached
+    with _env_reload_lock:
+        _env_reload_mtime = -1.0
+        _env_reload_cached = None
+    get_settings.cache_clear()
+
+
+def update_env_file_keys(
+    updates: Dict[str, str],
+    env_path: Optional[Path] = None,
+) -> Path:
+    """Atomically upsert selected `KEY=VALUE` entries in `.env` while preserving comments and other keys."""
+    import os as _os
+    import re as _re
+
+    target = env_path or PROJECT_ENV_FILE
+    clean_updates: Dict[str, str] = {}
+    for raw_k, raw_v in updates.items():
+        k = str(raw_k).strip()
+        v = str(raw_v).strip()
+        if not k or not _re.match(r"^[A-Z][A-Z0-9_]*$", k):
+            raise ValueError(f"Invalid environment variable key: {raw_k!r}")
+        if any(ch in v for ch in ("\r", "\n", "\x00")):
+            raise ValueError(f"Value for {k} contains invalid control characters.")
+        clean_updates[k] = v
+
+    with _env_reload_lock:
+        existing_lines = target.read_text(encoding="utf-8").splitlines() if target.is_file() else []
+        remaining = dict(clean_updates)
+        out_lines: List[str] = []
+
+        for line in existing_lines:
+            matched_key: Optional[str] = None
+            stripped = line.lstrip()
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                cand_key = stripped.split("=", 1)[0].strip()
+                if cand_key in remaining:
+                    matched_key = cand_key
+            if matched_key is not None:
+                out_lines.append(f"{matched_key}={remaining.pop(matched_key)}")
+            else:
+                out_lines.append(line)
+
+        if remaining:
+            if out_lines and out_lines[-1].strip():
+                out_lines.append("")
+            for k, v in remaining.items():
+                out_lines.append(f"{k}={v}")
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_suffix(target.suffix + ".tmp")
+        tmp_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        _os.replace(tmp_path, target)
+
+        invalidate_env_settings_cache()
+        return target
+
+
 def reload_env_settings(env_path: Optional[Path] = None) -> Settings:
     """Hot-reload Settings directly from the project's `.env` file on disk.
 

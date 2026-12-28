@@ -316,3 +316,60 @@ export async function saveLedgerConfig(config: StatesConfigDocument): Promise<Le
   }
   return data;
 }
+
+export interface AppointmentEndpointSpec {
+  key: string;
+  tool_name: string;
+  label: string;
+  description: string;
+  default_path: string;
+}
+
+export interface LedgerEndpointsResponse {
+  ok: boolean;
+  endpoints: Record<string, string>;
+  specs: AppointmentEndpointSpec[];
+  env_file: string;
+  updated_at: number;
+}
+
+export async function fetchLedgerEndpoints(): Promise<LedgerEndpointsResponse> {
+  const res = await fetch("/api/ledger/endpoints", {
+    method: "GET",
+    credentials: "same-origin",
+    headers: ledgerHeaders(),
+  });
+  if (res.status === 401) {
+    setStoredLedgerToken("");
+    throw new Error("UNAUTHORIZED");
+  }
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(
+      typeof data.detail === "string" ? data.detail : `Failed to load appointment endpoints (HTTP ${res.status})`
+    );
+  }
+  return data;
+}
+
+export async function saveLedgerEndpoints(
+  endpoints: Record<string, string>
+): Promise<LedgerEndpointsResponse> {
+  const res = await fetch("/api/ledger/endpoints", {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: ledgerHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ endpoints }),
+  });
+  if (res.status === 401) {
+    setStoredLedgerToken("");
+    throw new Error("UNAUTHORIZED");
+  }
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(
+      typeof data.detail === "string" ? data.detail : `Failed to save appointment endpoints (HTTP ${res.status})`
+    );
+  }
+  return data;
+}

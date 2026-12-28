@@ -20,11 +20,16 @@ import {
   GitBranch,
   Loader2,
   Clock,
+  Link2,
+  Globe,
 } from "lucide-react";
 import {
   fetchLedgerConfig,
+  fetchLedgerEndpoints,
   ledgerLogout,
   saveLedgerConfig,
+  saveLedgerEndpoints,
+  type AppointmentEndpointSpec,
   type DoctorEntry,
   type PersonaConfigEntry,
   type StateEntry,
@@ -36,7 +41,7 @@ interface LedgerPageProps {
   onUnauthenticated: () => void;
 }
 
-type LedgerTab = "states" | "doctors" | "settings" | "json";
+type LedgerTab = "states" | "doctors" | "endpoints" | "settings" | "json";
 
 const DEFAULT_NEW_STATE: StateEntry = {
   description: "",
@@ -196,17 +201,44 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
   const [rawJsonText, setRawJsonText] = useState("");
   const [rawJsonError, setRawJsonError] = useState<string | null>(null);
 
+  // Appointment Webhook URLs (.env) editor state
+  const [endpoints, setEndpoints] = useState<Record<string, string>>({});
+  const [endpointSpecs, setEndpointSpecs] = useState<AppointmentEndpointSpec[]>([]);
+  const [envFilePath, setEnvFilePath] = useState(".env");
+  const [endpointsDirty, setEndpointsDirty] = useState(false);
+  const [savingEndpoints, setSavingEndpoints] = useState(false);
+  const [baseUrlDraft, setBaseUrlDraft] = useState("");
+
+  const extractOrigin = (urlStr: string): string => {
+    try {
+      const parsed = new URL(urlStr.trim());
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.origin;
+      }
+    } catch {
+      // ignore invalid URL
+    }
+    return "";
+  };
+
   const loadConfig = useCallback(async () => {
     setLoading(true);
     setStatusBanner(null);
     try {
-      const res = await fetchLedgerConfig();
+      const [res, epRes] = await Promise.all([fetchLedgerConfig(), fetchLedgerEndpoints()]);
       setConfig(res.config);
       setFilePath(res.file_path);
       setActiveEnvPersona(res.active_persona);
       setRawJsonText(JSON.stringify(res.config, null, 2));
       setRawJsonError(null);
       setDirty(false);
+
+      setEndpoints(epRes.endpoints);
+      setEndpointSpecs(epRes.specs);
+      setEnvFilePath(epRes.env_file);
+      setEndpointsDirty(false);
+      const firstUrl = Object.values(epRes.endpoints).find((u) => Boolean(u && u.trim())) || "";
+      setBaseUrlDraft(extractOrigin(firstUrl) || "http://127.0.0.1:5678");
 
       const personaKeys = Object.keys(res.config.personas || {});
       setSelectedPersona((prev) => {
@@ -222,7 +254,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
       }
       setStatusBanner({
         kind: "error",
-        text: err instanceof Error ? err.message : "Failed to load states_config.json",
+        text: err instanceof Error ? err.message : "Failed to load ledger configuration",
       });
     } finally {
       setLoading(false);
@@ -244,19 +276,37 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
     });
   }, []);
 
-  const handleSave = async (overrideDoc?: StatesConfigDocument) => {
-    const docToSave = overrideDoc || config;
-    if (!docToSave) return;
-    setSaving(true);
+  const isEndpointUrlValid = (val: string): boolean => {
+    const trimmed = val.trim();
+    if (!trimmed) return true;
+    try {
+      const parsed = new URL(trimmed);
+      return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.host);
+    } catch {
+      return false;
+    }
+  };
+
+  const handleSaveEndpoints = async () => {
+    const invalidSpec = endpointSpecs.find((s) => !isEndpointUrlValid(endpoints[s.key] || ""));
+    if (invalidSpec) {
+      setStatusBanner({
+        kind: "error",
+        text: `${invalidSpec.key} must be a valid http:// or https:// URL (or empty to disable).`,
+      });
+      return;
+    }
+    setSavingEndpoints(true);
     setStatusBanner(null);
     try {
-      const res = await saveLedgerConfig(docToSave);
-      setConfig(res.config);
-      setRawJsonText(JSON.stringify(res.config, null, 2));
-      setDirty(false);
+      const epRes = await saveLedgerEndpoints(endpoints);
+      setEndpoints(epRes.endpoints);
+      setEndpointSpecs(epRes.specs);
+      setEnvFilePath(epRes.env_file);
+      setEndpointsDirty(false);
       setStatusBanner({
         kind: "success",
-        text: "Saved persistently to states_config.json and hot-reloaded live AI.",
+        text: "Updated appointment webhook URLs in .env — hot-reloaded live AI immediately.",
       });
     } catch (err) {
       if (err instanceof Error && err.message === "UNAUTHORIZED") {
@@ -266,7 +316,92 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
       }
       setStatusBanner({
         kind: "error",
-        text: err instanceof Error ? err.message : "Failed to save states_config.json",
+        text: err instanceof Error ? err.message : "Failed to update appointment URLs in .env",
+      });
+    } finally {
+      setSavingEndpoints(false);
+    }
+  };
+
+  const handleApplyBaseUrlToAll = () => {
+    const cleanedBase = baseUrlDraft.trim().replace(/\/+$/, "");
+    if (!cleanedBase || !isEndpointUrlValid(cleanedBase)) {
+      setStatusBanner({
+        kind: "error",
+        text: "Enter a valid base URL starting with http:// or https:// (e.g. http://192.168.1.8:5678).",
+      });
+      return;
+    }
+    const nextEndpoints: Record<string, string> = {};
+    for (const spec of endpointSpecs) {
+      const current = (endpoints[spec.key] || "").trim();
+      let pathSuffix = spec.default_path;
+      if (current) {
+        try {
+          const parsed = new URL(current);
+          if (parsed.pathname && parsed.pathname !== "/") {
+            pathSuffix = `${parsed.pathname}${parsed.search}`;
+          }
+        } catch {
+          // fall back to spec.default_path
+        }
+      }
+      nextEndpoints[spec.key] = `${cleanedBase}${pathSuffix.startsWith("/") ? pathSuffix : `/${pathSuffix}`}`;
+    }
+    setEndpoints(nextEndpoints);
+    setEndpointsDirty(true);
+    setStatusBanner(null);
+  };
+
+  const handleSave = async (overrideDoc?: StatesConfigDocument) => {
+    const docToSave = overrideDoc || config;
+    if (!docToSave) return;
+    const shouldSaveStates = Boolean(overrideDoc) || dirty || !endpointsDirty;
+    const shouldSaveEndpoints = !overrideDoc && endpointsDirty;
+
+    if (shouldSaveEndpoints) {
+      const invalidSpec = endpointSpecs.find((s) => !isEndpointUrlValid(endpoints[s.key] || ""));
+      if (invalidSpec) {
+        setStatusBanner({
+          kind: "error",
+          text: `${invalidSpec.key} must be a valid http:// or https:// URL (or empty to disable).`,
+        });
+        return;
+      }
+    }
+
+    setSaving(true);
+    setStatusBanner(null);
+    try {
+      if (shouldSaveStates) {
+        const res = await saveLedgerConfig(docToSave);
+        setConfig(res.config);
+        setRawJsonText(JSON.stringify(res.config, null, 2));
+        setDirty(false);
+      }
+      if (shouldSaveEndpoints) {
+        const epRes = await saveLedgerEndpoints(endpoints);
+        setEndpoints(epRes.endpoints);
+        setEndpointSpecs(epRes.specs);
+        setEnvFilePath(epRes.env_file);
+        setEndpointsDirty(false);
+      }
+      const msg =
+        shouldSaveStates && shouldSaveEndpoints
+          ? "Saved states_config.json and updated appointment URLs in .env — hot-reloaded live AI."
+          : shouldSaveEndpoints
+            ? "Updated appointment webhook URLs in .env — hot-reloaded live AI immediately."
+            : "Saved persistently to states_config.json and hot-reloaded live AI.";
+      setStatusBanner({ kind: "success", text: msg });
+    } catch (err) {
+      if (err instanceof Error && err.message === "UNAUTHORIZED") {
+        onUnauthenticated();
+        onNavigate("/login");
+        return;
+      }
+      setStatusBanner({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to save changes",
       });
     } finally {
       setSaving(false);
@@ -625,6 +760,8 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
   const availableDoctorsCount = (currentPersona?.doctors || []).filter((d) => d.available !== false).length;
   const totalStates = Object.keys(currentPersona?.states || {}).length;
   const totalAliases = Object.keys(config?.persona_aliases || {}).length;
+  const configuredEndpointsCount = endpointSpecs.filter((s) => Boolean((endpoints[s.key] || "").trim())).length;
+  const hasAnyUnsavedChanges = dirty || endpointsDirty;
 
   return (
     <div className="ledger-page">
@@ -636,9 +773,9 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
               <path d="M12 2a2 2 0 0 1 2 2v4.536l3.928-2.268a2 2 0 1 1 2 3.464L16 12l3.928 2.268a2 2 0 1 1-2 3.464L14 15.464V20a2 2 0 1 1-4 0v-4.536l-3.928 2.268a2 2 0 1 1-2-3.464L8 12 4.072 9.732a2 2 0 1 1 2-3.464L10 8.536V4a2 2 0 0 1 2-2z" />
             </svg>
             <span className="cp-brand-title">State Ledger</span>
-            <span className={`cp-pill hide-sm ${dirty ? "cp-pill-warning" : "cp-pill-booked"}`}>
+            <span className={`cp-pill hide-sm ${hasAnyUnsavedChanges ? "cp-pill-warning" : "cp-pill-booked"}`}>
               <span className="cp-pill-dot" aria-hidden="true" />
-              <span>{dirty ? "Unsaved Changes" : "states_config.json Live"}</span>
+              <span>{hasAnyUnsavedChanges ? "Unsaved Changes" : "Live Sync"}</span>
             </span>
           </div>
 
@@ -834,6 +971,14 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                   >
                     <Stethoscope size={14} />
                     <span>Doctors ({totalDoctors})</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`pill-tab ${activeTab === "endpoints" ? "active" : ""}`}
+                    onClick={() => setActiveTab("endpoints")}
+                  >
+                    <Link2 size={14} />
+                    <span>Appointment URLs ({configuredEndpointsCount}/{endpointSpecs.length || 5})</span>
                   </button>
                   <button
                     type="button"
@@ -1171,7 +1316,180 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
               </section>
             )}
 
-            {/* ================= TAB 3: PERSONA & GLOBAL SETTINGS ================= */}
+            {/* ================= TAB 3: APPOINTMENT WEBHOOK ENDPOINTS (.env) ================= */}
+            {activeTab === "endpoints" && (
+              <section className="cp-card" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+                <div className="ledger-toolbar-row" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>
+                      Appointment Webhook Endpoints (<span className="mono-text">.env</span>)
+                    </h2>
+                    <div style={{ fontSize: 12, color: "var(--on-surface-variant)", marginTop: 4 }}>
+                      Target file: <code className="mono-text">{envFilePath}</code> — updates are saved directly to{" "}
+                      <code className="mono-text">.env</code> and hot-reloaded immediately without restarting the server.
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span
+                      className={`cp-pill ${
+                        endpointsDirty
+                          ? "cp-pill-warning"
+                          : configuredEndpointsCount === endpointSpecs.length
+                            ? "cp-pill-booked"
+                            : "cp-pill-neutral"
+                      }`}
+                    >
+                      <span className="cp-pill-dot" aria-hidden="true" />
+                      <span>
+                        {endpointsDirty
+                          ? "Unsaved URL Changes"
+                          : `${configuredEndpointsCount}/${endpointSpecs.length} Configured`}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="cp-btn cp-btn-primary"
+                      onClick={() => void handleSaveEndpoints()}
+                      disabled={savingEndpoints || saving}
+                    >
+                      {savingEndpoints ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
+                      <span>{savingEndpoints ? "Updating .env..." : "Save URLs to .env"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick Base Host / Origin Updater */}
+                <div
+                  style={{
+                    padding: "12px 14px",
+                    background: "var(--surface-low)",
+                    borderRadius: "var(--radius-default)",
+                    border: "1px solid var(--outline-variant)",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 10,
+                    alignItems: "flex-end",
+                  }}
+                >
+                  <label className="cp-field" style={{ flex: "1 1 280px", margin: 0 }}>
+                    <span className="cp-label" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <Globe size={13} />
+                      <span>Quick Update Base Host / Port (updates all 5 URLs, preserving paths)</span>
+                    </span>
+                    <input
+                      type="url"
+                      className="cp-input mono-text"
+                      placeholder="http://192.168.1.8:5678"
+                      value={baseUrlDraft}
+                      onChange={(e) => setBaseUrlDraft(e.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="cp-btn cp-btn-secondary"
+                    onClick={handleApplyBaseUrlToAll}
+                  >
+                    <Link2 size={14} />
+                    <span>Apply Base URL to All</span>
+                  </button>
+                </div>
+
+                {/* Individual Appointment Endpoint Inputs */}
+                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                  {endpointSpecs.map((spec) => {
+                    const value = endpoints[spec.key] ?? "";
+                    const trimmed = value.trim();
+                    const valid = isEndpointUrlValid(value);
+                    return (
+                      <div
+                        key={spec.key}
+                        style={{
+                          padding: "14px 16px",
+                          background: "var(--surface-lowest)",
+                          borderRadius: "var(--radius-default)",
+                          border: `1px solid ${!valid ? "var(--cancelled)" : "var(--outline-variant)"}`,
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: 8,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 8,
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <strong style={{ fontSize: 14 }}>{spec.label}</strong>
+                            <span className="cp-pill cp-pill-neutral mono-text" style={{ fontSize: 11 }}>
+                              {spec.key}
+                            </span>
+                            <span className="cp-pill cp-pill-rescheduled mono-text" style={{ fontSize: 11 }}>
+                              {spec.tool_name}
+                            </span>
+                          </div>
+                          <span
+                            className={`cp-pill ${
+                              !valid ? "cp-pill-cancelled" : trimmed ? "cp-pill-booked" : "cp-pill-neutral"
+                            }`}
+                          >
+                            <span className="cp-pill-dot" aria-hidden="true" />
+                            <span>{!valid ? "Invalid URL" : trimmed ? "Active" : "Empty / Disabled"}</span>
+                          </span>
+                        </div>
+
+                        <div style={{ fontSize: 12, color: "var(--on-surface-variant)" }}>{spec.description}</div>
+
+                        <input
+                          type="url"
+                          className="cp-input mono-text"
+                          aria-label={spec.label}
+                          placeholder={`http://127.0.0.1:5678${spec.default_path}`}
+                          value={value}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            setEndpoints((prev) => ({ ...prev, [spec.key]: nextVal }));
+                            setEndpointsDirty(true);
+                          }}
+                        />
+
+                        {!valid && (
+                          <div style={{ fontSize: 12, color: "var(--cancelled)" }}>
+                            Enter a valid URL starting with <code>http://</code> or <code>https://</code> (or leave empty).
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, paddingTop: 4 }}>
+                  <button
+                    type="button"
+                    className="cp-btn cp-btn-secondary"
+                    onClick={() => void loadConfig()}
+                    disabled={loading || savingEndpoints}
+                  >
+                    <RefreshCw size={14} />
+                    <span>Reload from .env</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="cp-btn cp-btn-primary"
+                    onClick={() => void handleSaveEndpoints()}
+                    disabled={savingEndpoints || saving}
+                  >
+                    {savingEndpoints ? <Loader2 size={15} className="spin" /> : <Save size={15} />}
+                    <span>{savingEndpoints ? "Updating .env..." : "Save URLs to .env"}</span>
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* ================= TAB 4: PERSONA & GLOBAL SETTINGS ================= */}
             {activeTab === "settings" && currentPersona && (
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 20 }}>
                 {/* Selected Persona Settings */}

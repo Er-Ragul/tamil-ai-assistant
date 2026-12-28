@@ -142,3 +142,94 @@ def test_ledger_api_auth_gate_and_persistent_states_config_save(tmp_path: Path) 
         out = client.post("/api/ledger/logout")
         assert out.status_code == 200
         assert client.get("/api/ledger/config").status_code == 401
+
+
+def test_ledger_appointment_endpoints_auth_validation_and_env_persistence(tmp_path: Path) -> None:
+    """Verify /api/ledger/endpoints reads, validates, and atomically updates appointment URLs in `.env`."""
+    from app.config.settings import reload_env_settings
+
+    tmp_env = tmp_path / ".env"
+    tmp_env.write_text(
+        "# Hospital Voice AI config\n"
+        'AI_TITLE="Ragul Multi Speciality Hospital"\n'
+        "BOOKING_API_URL=http://127.0.0.1:5678/webhook/book-appointment\n"
+        "CHECK_APPOINTMENT_API_URL=http://127.0.0.1:5678/webhook/check-appointment\n"
+        "RESCHEDULE_APPOINTMENT_API_URL=http://127.0.0.1:5678/webhook/reschedule-appointment\n"
+        "CANCEL_APPOINTMENT_API_URL=http://127.0.0.1:5678/webhook/cancel-appointment\n"
+        "REVOKE_CANCELLATION_API_URL=http://127.0.0.1:5678/webhook/revoke-cancellation\n"
+        "TOOL_API_SECRET=keep_this_secret_intact\n",
+        encoding="utf-8",
+    )
+
+    pw_hash = hash_ledger_password("EndpointPass#2026", iterations=50_000)
+    app = create_app()
+    with (
+        patch("app.api.routes._get_live_ledger_auth_config", return_value=(pw_hash, "test-secret", 3600)),
+        patch("app.api.routes._get_ledger_env_file", return_value=tmp_env),
+        TestClient(app) as client,
+    ):
+        # 1. Unauthenticated requests rejected with 401
+        assert client.get("/api/ledger/endpoints").status_code == 401
+        assert client.put("/api/ledger/endpoints", json={"endpoints": {"BOOKING_API_URL": ""}}).status_code == 401
+
+        # 2. Authenticate
+        login = client.post("/api/ledger/login", json={"password": "EndpointPass#2026"})
+        assert login.status_code == 200
+
+        # 3. Read current 5 appointment endpoints
+        r_get = client.get("/api/ledger/endpoints")
+        assert r_get.status_code == 200
+        body = r_get.json()
+        assert body["ok"] is True
+        assert len(body["specs"]) == 5
+        assert body["endpoints"]["BOOKING_API_URL"] == "http://127.0.0.1:5678/webhook/book-appointment"
+        assert body["endpoints"]["REVOKE_CANCELLATION_API_URL"] == "http://127.0.0.1:5678/webhook/revoke-cancellation"
+
+        # 4. Update all 5 appointment URLs -> persisted cleanly in .env while preserving comments & secrets
+        new_urls = {
+            "BOOKING_API_URL": "https://clinic.local:8443/webhook/book-appointment",
+            "CHECK_APPOINTMENT_API_URL": "https://clinic.local:8443/webhook/check-appointment",
+            "RESCHEDULE_APPOINTMENT_API_URL": "https://clinic.local:8443/webhook/reschedule-appointment",
+            "CANCEL_APPOINTMENT_API_URL": "https://clinic.local:8443/webhook/cancel-appointment",
+            "REVOKE_CANCELLATION_API_URL": "",
+        }
+        r_put = client.put("/api/ledger/endpoints", json={"endpoints": new_urls})
+        assert r_put.status_code == 200
+        assert r_put.json()["endpoints"] == new_urls
+
+        raw_disk = tmp_env.read_text(encoding="utf-8")
+        assert "# Hospital Voice AI config" in raw_disk
+        assert 'AI_TITLE="Ragul Multi Speciality Hospital"' in raw_disk
+        assert "TOOL_API_SECRET=keep_this_secret_intact" in raw_disk
+        assert "BOOKING_API_URL=https://clinic.local:8443/webhook/book-appointment" in raw_disk
+        assert "REVOKE_CANCELLATION_API_URL=\n" in raw_disk
+
+        # Hot-reload verification from updated .env
+        reloaded = reload_env_settings(tmp_env)
+        assert reloaded.booking_api_url == "https://clinic.local:8443/webhook/book-appointment"
+        assert reloaded.check_appointment_api_url == "https://clinic.local:8443/webhook/check-appointment"
+        assert reloaded.revoke_cancellation_api_url == ""
+
+        # 5. Reject non-allowlisted keys, invalid URL schemes, and newline injection with 400
+        assert (
+            client.put(
+                "/api/ledger/endpoints",
+                json={"endpoints": {"TOOL_API_SECRET": "hacked"}},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put(
+                "/api/ledger/endpoints",
+                json={"endpoints": {"BOOKING_API_URL": "ftp://invalid.local/book"}},
+            ).status_code
+            == 400
+        )
+        assert (
+            client.put(
+                "/api/ledger/endpoints",
+                json={"endpoints": {"BOOKING_API_URL": "http://127.0.0.1:5678/book\nTOOL_API_SECRET=evil"}},
+            ).status_code
+            == 400
+        )
+
