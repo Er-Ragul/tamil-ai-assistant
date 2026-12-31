@@ -13,7 +13,8 @@
       "enabled_tools": [
         "get_system_metrics",
         "request_command_execution",
-        "check_email"
+        "check_email",
+        "send_email"
       ],
       "tools": {
         "get_system_metrics": {
@@ -25,13 +26,12 @@
             "type": "function",
             "function": {
               "name": "get_system_metrics",
-              "description": "AUTONOMOUS READ-ONLY tool. Immediately fetch live local system metrics (date, time, CPU usage, RAM usage, disk space) without asking user confirmation.",
+              "description": "Fetch live date, time, CPU, RAM, or disk space immediately. Do not use for GPU/files/folders.",
               "parameters": {
                 "type": "object",
                 "properties": {
                   "metrics": {
                     "type": "array",
-                    "description": "Subset of metrics to fetch: any of 'date', 'time', 'cpu', 'ram', 'disk', or ['all'].",
                     "items": {
                       "type": "string",
                       "enum": [
@@ -45,8 +45,7 @@
                     }
                   },
                   "path": {
-                    "type": "string",
-                    "description": "Optional mount/directory path for disk space lookup (defaults to '/')."
+                    "type": "string"
                   }
                 },
                 "required": [
@@ -65,17 +64,15 @@
             "type": "function",
             "function": {
               "name": "request_command_execution",
-              "description": "HUMAN-IN-THE-LOOP tool. Formulate an exact Linux shell command for system commands, directory/file operations, or package installations and request explicit user approval. NEVER executes the command until the user explicitly consents.",
+              "description": "Propose a Linux command for files/folders, hardware (lspci/lsusb), or packages for user approval.",
               "parameters": {
                 "type": "object",
                 "properties": {
                   "command": {
-                    "type": "string",
-                    "description": "The exact Linux shell command to propose to the user for approval (e.g., 'mkdir -p /tmp/demo' or 'sudo apt-get install -y htop')."
+                    "type": "string"
                   },
                   "action_summary": {
-                    "type": "string",
-                    "description": "Short, clear description of what the command will do."
+                    "type": "string"
                   },
                   "category": {
                     "type": "string",
@@ -83,8 +80,7 @@
                       "system_command",
                       "directory_operation",
                       "package_installation"
-                    ],
-                    "description": "Type of operation being requested."
+                    ]
                   }
                 },
                 "required": [
@@ -105,25 +101,29 @@
           "execution_mode": "autonomous_read_only",
           "requires_approval": false,
           "enabled": true,
-          "endpoint_url": "http://127.0.0.1:5678/webhook-test/ai-check-email",
+          "endpoint_url": "http://127.0.0.1:5678/webhook/ai-check-email",
           "http_method": "POST",
           "auth_header": "Authorization",
           "auth_token": "",
           "timeout_seconds": 15.0,
           "trigger_keywords": [
-            "email",
-            "emails",
-            "mail",
-            "mails",
-            "gmail",
-            "inbox",
-            "unread email",
-            "unread mail",
             "check email",
             "check mail",
-            "மெயில்",
-            "இமெயில்",
-            "மெயில்ஸ்",
+            "check emails",
+            "check mails",
+            "check gmail",
+            "unread email",
+            "unread mail",
+            "unread emails",
+            "recent email",
+            "latest email",
+            "new email",
+            "inbox",
+            "மெயில் செக்",
+            "இமெயில் செக்",
+            "மெயில் வந்திருக்கா",
+            "இமெயில் வந்திருக்கா",
+            "படிக்காத மெயில்",
             "இன்பாக்ஸ்"
           ],
           "default_params": {
@@ -137,31 +137,88 @@
             "type": "function",
             "function": {
               "name": "check_email",
-              "description": "Check recent or unread emails from the user's inbox via n8n webhook using the standard JSON contract v1.0.",
+              "description": "Check received or unread emails in inbox via n8n. Never call when drafting or sending an email.",
               "parameters": {
                 "type": "object",
                 "properties": {
                   "folder": {
-                    "type": "string",
-                    "description": "Mail folder to check (INBOX, SENT, SPAM). Default INBOX."
+                    "type": "string"
                   },
                   "unread_only": {
-                    "type": "boolean",
-                    "description": "Whether to return only unread emails. Default true."
+                    "type": "boolean"
                   },
                   "limit": {
-                    "type": "integer",
-                    "description": "Maximum number of emails to fetch (1 to 20). Default 5."
+                    "type": "integer"
                   },
                   "sender": {
-                    "type": "string",
-                    "description": "Optional sender name or email filter."
+                    "type": "string"
                   },
                   "query": {
-                    "type": "string",
-                    "description": "Optional search keyword or subject filter."
+                    "type": "string"
                   }
                 }
+              }
+            }
+          }
+        },
+        "send_email": {
+          "handler": "n8n_webhook",
+          "display_name": "Send Email",
+          "channel": "email",
+          "action": "send",
+          "description": "Send an email with To, optional Cc, optional Bcc, subject, and body via n8n Gmail webhook AFTER the user confirms the drafted content and provides recipient addresses.",
+          "execution_mode": "autonomous_read_only",
+          "requires_approval": false,
+          "enabled": true,
+          "endpoint_url": "http://127.0.0.1:5678/webhook/ai-send-email",
+          "http_method": "POST",
+          "auth_header": "Authorization",
+          "auth_token": "",
+          "timeout_seconds": 20.0,
+          "trigger_keywords": [
+            "send email",
+            "send mail",
+            "send this email",
+            "send the email",
+            "மெயில் அனுப்பு",
+            "இமெயில் அனுப்பு"
+          ],
+          "default_params": {
+            "to": "",
+            "cc": "",
+            "bcc": "",
+            "subject": "",
+            "body": ""
+          },
+          "schema": {
+            "type": "function",
+            "function": {
+              "name": "send_email",
+              "description": "Send email via n8n once user confirmed the draft and gave the To address. Cc and Bcc are optional (pass '' if only To is provided).",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "to": {
+                    "type": "string"
+                  },
+                  "cc": {
+                    "type": "string"
+                  },
+                  "bcc": {
+                    "type": "string"
+                  },
+                  "subject": {
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "to",
+                  "subject",
+                  "body"
+                ]
               }
             }
           }

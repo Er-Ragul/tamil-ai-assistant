@@ -805,31 +805,67 @@ class NLPStateProcessor:
                 latency_ms=elapsed_ms,
             )
 
-        # Conversational NLP persona (GENERAL_ASSISTANT, TAMIL_TUTOR, or any custom persona in states_config.json)
-        if top is not None and top.score >= 0.50:
-            chosen_state = top.state
-            confidence = min(1.0, top.score)
-            matched_via = "nlp_keyword" if top.matched_keywords else "nlp_ngram"
-        else:
-            # Pick the persona's default chat/fallback state if defined
-            chosen_state = (
-                "General Chat"
-                if "General Chat" in defn.states
-                else (next(iter(defn.states.keys())) if defn.states else "General Chat")
-            )
-            confidence = 0.50
-            matched_via = "nlp_default"
+        # Conversational NLP persona (GENERAL_ASSISTANT or any custom conversational persona in states_config.json)
+        # Keep NLP middleware minimal & non-intrusive so the LLM thinks naturally on its own!
+        _TOOL_OR_SPECIAL_STATES = frozenset({
+            "Email Check",
+            "System Metrics",
+            "Command Approval Request",
+            "Creator Inquiry",
+            "Nickname Inquiry",
+            "Audio Check",
+        })
+        _LIGHTWEIGHT_CONTEXT_STATES = frozenset({
+            "Creator Inquiry",
+            "Nickname Inquiry",
+            "Audio Check",
+            "Greeting",
+        })
+        _TASK_OR_QUERY_CUE_RE = re.compile(
+            r"\b(?:draft|write|compose|check|send|explain|help|tell|show|create|delete|install|run|how|what|why|when|where|email|mail|cpu|ram|disk|folder|file|code)\b|"
+            r"எழுது|எழுதி|எழுத|டிராஃப்ட்|செக்|அனுப்பு|சொல்லு|பண்ணு|கொடு|குடு|என்ன|எப்படி|ஏன்|எவ்வளவு|எவ்ளோ|\?",
+            re.IGNORECASE,
+        )
+
+        chosen_state = (
+            "General Chat"
+            if "General Chat" in defn.states
+            else (next(iter(defn.states.keys())) if defn.states else "General Chat")
+        )
+        confidence = 0.50
+        matched_via = "nlp_default"
+
+        for cand in candidates:
+            if cand.score < 0.55:
+                continue
+            # Never hijack multi-word task/question utterances (e.g. "Hello, ஒரு email draft பண்ணு") as Greeting
+            if cand.state == "Greeting":
+                if len(txt.split()) > 4 or _TASK_OR_QUERY_CUE_RE.search(txt):
+                    continue
+            # Tool & specialized states require an explicit keyword/regex hit (never weak n-gram guesses)
+            if cand.state in _TOOL_OR_SPECIAL_STATES and not cand.matched_keywords:
+                continue
+            chosen_state = cand.state
+            confidence = min(1.0, cand.score)
+            matched_via = "nlp_keyword" if cand.matched_keywords else "nlp_ngram"
+            break
 
         s_def = defn.states.get(chosen_state)
         intent = s_def.intent if s_def else "chat"
         decision = s_def.decision if s_def else "keep"
-        focused_ctx = self.build_focused_llm_context(
-            defn=defn,
-            state_name=chosen_state,
-            intent=intent,
-            decision=decision,
-            prior_booking=None,
-            ai_title=ai_title,
+        # Minimize NLP prompt injection: ONLY attach a focused hint for lightweight identity/greeting states.
+        # For General Chat (and any turn that falls through to the LLM), let the LLM reason freely from the user's raw text!
+        focused_ctx = (
+            self.build_focused_llm_context(
+                defn=defn,
+                state_name=chosen_state,
+                intent=intent,
+                decision=decision,
+                prior_booking=None,
+                ai_title=ai_title,
+            )
+            if chosen_state in _LIGHTWEIGHT_CONTEXT_STATES
+            else ""
         )
         from app.config.settings import reload_env_settings
 

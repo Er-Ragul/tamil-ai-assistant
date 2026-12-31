@@ -427,6 +427,7 @@ class WsVoiceSession:
                                 emotion_id=emotion_id,
                                 length_scale=length_scale,
                                 phone_lang="en",
+                                force_lang="ta",
                             )
                         )
                     )
@@ -568,6 +569,7 @@ class WsVoiceSession:
                                 emotion_id=emotion_id,
                                 length_scale=length_scale,
                                 phone_lang="en",
+                                force_lang="ta",
                                 cancel_check=cancel_event.is_set,
                             )
                         )
@@ -885,19 +887,14 @@ class WsVoiceSession:
                     phone_digit_style=self.phone_digit_style,
                     reset=is_new_session,
                 )
-            elif settings.nlp_state_processor_enabled:
-                nlp_state_ctx, _ = await llm.resolve_turn_state(user_text)
-                metrics["nlp_state_ms"] = nlp_state_ctx.latency_ms
-                metrics["nlp_detected_state"] = nlp_state_ctx.detected_state
-                metrics["nlp_processor"] = nlp_state_ctx.matched_via
-
             sys_ops_result: Optional[Dict[str, Any]] = None
             if mem_state is None:
-                sys_ops_result = await llm.handle_system_ops_turn(
+                # GENERAL_ASSISTANT: Zero NLP middleware! Only run the deterministic Python HITL approval gate
+                # when a staged command or write-mode n8n webhook is waiting for explicit Yes/Cancel consent.
+                sys_ops_result = await llm.handle_pending_hitl_approval_turn(
                     user_text,
                     session_id=self.session_id,
-                    history=history,
-                    nlp_state_name=(nlp_state_ctx.detected_state if nlp_state_ctx is not None else None),
+                    has_screen=True,
                 )
                 if cancel_event.is_set():
                     return
@@ -961,6 +958,7 @@ class WsVoiceSession:
                                     emotion_id=emotion_id,
                                     length_scale=length_scale,
                                     phone_lang="en",
+                                    force_lang="ta",
                                     cancel_check=cancel_event.is_set,
                                 ):
                                     if cancel_event.is_set():
@@ -1259,49 +1257,145 @@ class WsVoiceSession:
                         if tts_worker_task is not None:
                             await tts_worker_task
                             tts_worker_task = None
-                elif mem_state is None and llm.tools_registry.has_remote_webhook_tools():
+                elif mem_state is None:
+                    # Single-pass native Gemma 4 E2B streaming with all permitted tools
+                    # (get_system_metrics, request_command_execution, check_email, and all /features n8n webhooks).
+                    # Normal chat/drafting streams straight to Ninada TTS; native tool calls execute/stage cleanly!
+                    tool_call_ev: Optional[Dict[str, Any]] = None
                     async with queue.acquire("llm"):
-                        if cancel_event.is_set():
-                            return
-                        dyn_res = await llm.run_dynamic_persona_tool_turn(
+                        async for ev in llm.stream_chat_with_tools(
                             user_text,
                             history=history,
-                            session_id=self.session_id,
                             temperature=temperature,
                             max_tokens=max_tokens,
-                        )
+                            cancel_event=cancel_event,
+                        ):
+                            if cancel_event.is_set():
+                                return
+                            if ev["type"] == "delta":
+                                tok = ev["token"]
+                                await self.send_event({
+                                    "type": "llm_delta",
+                                    "turn_id": turn_id,
+                                    "token": tok,
+                                    "first_token_ms": ev["first_token_ms"],
+                                })
+                                if overlap_llm_tts:
+                                    stream_buf += tok
+                                    ready_sents, stream_buf = _extract_continuous_sentences(
+                                        stream_buf,
+                                        is_first=(sentences_enqueued == 0),
+                                    )
+                                    for sent in ready_sents:
+                                        cleaned_sent = llm.clean_streaming_chunk(sent)
+                                        if cleaned_sent:
+                                            sentence_q.put_nowait(cleaned_sent)
+                                            sentences_enqueued += 1
+                            elif ev["type"] == "tool_call":
+                                tool_call_ev = ev
+                                metrics["llm_first_token_ms"] = ev["first_token_ms"]
+                                metrics["llm_completion_ms"] = ev["completion_ms"]
+                                metrics["llm_tool_call"] = ev["name"]
+                            elif ev["type"] == "done":
+                                raw_llm_text = ev["text"]
+                                reply_text = raw_llm_text
+                                metrics["llm_first_token_ms"] = ev["first_token_ms"]
+                                metrics["llm_completion_ms"] = ev["completion_ms"]
+
                     if cancel_event.is_set():
                         return
-                    if dyn_res is not None:
-                        reply_text, dyn_tool = dyn_res
-                        if dyn_tool is not None:
-                            booking_tool_result_log = dyn_tool.to_log_dict()
-                            metrics["booking_api_ms"] = round(dyn_tool.duration_ms, 2)
-                            metrics["booking_api_status"] = dyn_tool.status
-                            metrics["booking_api_action"] = dyn_tool.action
+
+                    if tool_call_ev is not None:
+                        sys_ops_result = await llm.execute_llm_tool_call(
+                            str(tool_call_ev["name"]),
+                            dict(tool_call_ev.get("arguments") or {}),
+                            user_text=user_text,
+                            session_id=self.session_id,
+                            has_screen=True,
+                            history=history,
+                        )
+                        if cancel_event.is_set():
+                            return
+                        if sys_ops_result is not None:
+                            kind = str(sys_ops_result.get("kind") or "")
+                            reply_text = str(sys_ops_result.get("reply_text") or "").strip()
+                            spoken_tts_text = str(sys_ops_result.get("spoken_text") or reply_text).strip()
+                            metrics["execution_mode"] = str(sys_ops_result.get("execution_mode") or "")
+                            metrics["system_ops_kind"] = kind
+                            ev_payload = sys_ops_result.get("event_payload") or {}
+
+                            if kind == "system_metrics":
+                                await self.send_event({
+                                    "type": "system_tool_result",
+                                    "turn_id": turn_id,
+                                    "result": ev_payload,
+                                })
+                            elif kind == "command_approval_request":
+                                await self.send_event({
+                                    "type": "command_approval_request",
+                                    "turn_id": turn_id,
+                                    "approval": ev_payload,
+                                })
+                            elif kind == "n8n_webhook_result":
+                                await self.send_event({
+                                    "type": "n8n_tool_result",
+                                    "turn_id": turn_id,
+                                    "result": ev_payload,
+                                })
+
                             await self.send_event({
-                                "type": "booking_tool_result",
+                                "type": "llm_delta",
                                 "turn_id": turn_id,
-                                "result": booking_tool_result_log,
+                                "token": reply_text,
+                                "first_token_ms": metrics.get("llm_first_token_ms", 0.0),
                             })
-                        t_dyn_ms = round((time.perf_counter() - t_e2e_start) * 1000.0, 1)
-                        metrics["llm_first_token_ms"] = t_dyn_ms
-                        metrics["llm_completion_ms"] = t_dyn_ms
-                        await self.send_event({
-                            "type": "llm_delta",
-                            "turn_id": turn_id,
-                            "token": reply_text,
-                            "first_token_ms": t_dyn_ms,
-                        })
+                            await self.send_event({
+                                "type": "llm_done",
+                                "turn_id": turn_id,
+                                "text": reply_text,
+                                "metrics": metrics,
+                            })
+                            if stream_backend_tts and spoken_tts_text:
+                                sentence_q.put_nowait(spoken_tts_text)
+                                sentences_enqueued += 1
+                                sentence_q.put_nowait(None)
+                                if tts_worker_task is not None:
+                                    await tts_worker_task
+                                    tts_worker_task = None
+                        else:
+                            reply_text = "சாரிங்க, அந்த action இப்போ run பண்ண முடியல. கொஞ்சம் தெளிவா சொல்லுங்க."
+                            await self.send_event({
+                                "type": "llm_done",
+                                "turn_id": turn_id,
+                                "text": reply_text,
+                                "metrics": metrics,
+                            })
+                            if stream_backend_tts:
+                                sentence_q.put_nowait(reply_text)
+                                sentences_enqueued += 1
+                                sentence_q.put_nowait(None)
+                                if tts_worker_task is not None:
+                                    await tts_worker_task
+                                    tts_worker_task = None
+                    else:
                         await self.send_event({
                             "type": "llm_done",
                             "turn_id": turn_id,
                             "text": reply_text,
                             "metrics": metrics,
                         })
-                        if stream_backend_tts and reply_text:
-                            sentence_q.put_nowait(reply_text)
-                            sentences_enqueued += 1
+                        if stream_backend_tts:
+                            if overlap_llm_tts:
+                                leftover = llm.clean_streaming_chunk(stream_buf)
+                                if leftover:
+                                    sentence_q.put_nowait(leftover)
+                                    sentences_enqueued += 1
+                                elif sentences_enqueued == 0 and reply_text:
+                                    sentence_q.put_nowait(reply_text)
+                                    sentences_enqueued += 1
+                            elif reply_text:
+                                sentence_q.put_nowait(reply_text)
+                                sentences_enqueued += 1
                             sentence_q.put_nowait(None)
                             if tts_worker_task is not None:
                                 await tts_worker_task
@@ -1498,6 +1592,7 @@ class WsVoiceSession:
                         emotion_id=emotion_id,
                         length_scale=length_scale,
                         phone_lang="en",
+                        force_lang="ta",
                     )
                 if cancel_event.is_set():
                     return
@@ -1622,6 +1717,7 @@ class WsVoiceSession:
                     speaker_id=speaker_id,
                     emotion_id=emotion_id,
                     length_scale=length_scale,
+                    force_lang="ta",
                 )
             if cancel_event.is_set():
                 return
@@ -1814,6 +1910,7 @@ class WsVoiceSession:
                                 emotion_id=emotion_id,
                                 length_scale=length_scale,
                                 phone_lang="en",
+                                force_lang="ta",
                                 cancel_check=cancel_event.is_set,
                             )
                         )

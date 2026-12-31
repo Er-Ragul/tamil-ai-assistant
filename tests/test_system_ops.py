@@ -195,12 +195,32 @@ def test_websocket_autonomous_metrics_and_hitl_approval_flow(tmp_path: Path) -> 
     app = create_app()
     target_dir = tmp_path / "ws_hitl_dir"
 
+    async def _fake_stream_chat_with_tools(self, user_text: str, **kwargs):
+        if "CPU" in user_text:
+            yield {
+                "type": "tool_call",
+                "name": "get_system_metrics",
+                "arguments": {"metrics": ["cpu", "ram", "disk"]},
+                "first_token_ms": 12.0,
+                "completion_ms": 15.0,
+            }
+        else:
+            yield {
+                "type": "tool_call",
+                "name": "request_command_execution",
+                "arguments": {
+                    "command": f"mkdir -p {target_dir}",
+                    "action_summary": f"Create directory {target_dir}",
+                    "category": "directory_operation",
+                },
+                "first_token_ms": 12.0,
+                "completion_ms": 18.0,
+            }
+
     with (
         patch(
-            "app.services.llm_service.LlamaCppLLMService.formulate_system_command",
-            new=AsyncMock(
-                return_value=(f"mkdir -p {target_dir}", f"Create directory {target_dir}", "directory_operation")
-            ),
+            "app.services.llm_service.LlamaCppLLMService.stream_chat_with_tools",
+            new=_fake_stream_chat_with_tools,
         ),
         TestClient(app) as client,
         client.websocket_connect("/ws/conversation") as ws,
@@ -274,41 +294,54 @@ def test_conversation_logging_writes_jsonl_on_ws_and_http_chat(tmp_path: Path) -
     import json
     from app.services import conversation_logger
 
+    async def _fake_metrics_stream(self, user_text: str, **kwargs):
+        metrics = ["time"] if "time" in user_text.lower() else ["cpu"]
+        yield {
+            "type": "tool_call",
+            "name": "get_system_metrics",
+            "arguments": {"metrics": metrics},
+            "first_token_ms": 10.0,
+            "completion_ms": 12.0,
+        }
+
     fake_settings = Settings(_env_file=None, log_conversation_text=True)
-    with patch.object(type(fake_settings), "project_root", new=tmp_path):
-        with patch.object(conversation_logger, "_live_settings", return_value=fake_settings):
-            app = create_app()
-            with TestClient(app) as client:
-                h = client.get("/api/health").json()
-                assert h["log_conversation_text"] is True
-                assert h["conversation_log_file"] == str(tmp_path / "logs" / "conversations.jsonl")
+    with (
+        patch.object(type(fake_settings), "project_root", new=tmp_path),
+        patch.object(conversation_logger, "_live_settings", return_value=fake_settings),
+        patch("app.services.llm_service.LlamaCppLLMService.stream_chat_with_tools", new=_fake_metrics_stream),
+    ):
+        app = create_app()
+        with TestClient(app) as client:
+            h = client.get("/api/health").json()
+            assert h["log_conversation_text"] is True
+            assert h["conversation_log_file"] == str(tmp_path / "logs" / "conversations.jsonl")
 
-                # 1. HTTP /api/chat (autonomous metrics)
-                r = client.post("/api/chat", json={"message": "What is the current time?", "stream": False})
-                assert r.status_code == 200
+            # 1. HTTP /api/chat (autonomous metrics via native tool call)
+            r = client.post("/api/chat", json={"message": "What is the current time?", "stream": False})
+            assert r.status_code == 200
 
-                # 2. WebSocket turn with voice_playback=False (previously skipped logging!)
-                with client.websocket_connect("/ws/conversation") as ws:
-                    ws.receive_json()
-                    ws.send_json({
-                        "type": "text_message",
-                        "turn_id": "t-log-check",
-                        "text": "CPU usage சொல்லு",
-                        "history": [],
-                        "settings": {"voice_playback": False},
-                    })
-                    while ws.receive_json().get("type") != "turn_complete":
-                        pass
+            # 2. WebSocket turn with voice_playback=False (previously skipped logging!)
+            with client.websocket_connect("/ws/conversation") as ws:
+                ws.receive_json()
+                ws.send_json({
+                    "type": "text_message",
+                    "turn_id": "t-log-check",
+                    "text": "CPU usage சொல்லு",
+                    "history": [],
+                    "settings": {"voice_playback": False},
+                })
+                while ws.receive_json().get("type") != "turn_complete":
+                    pass
 
-            log_file = tmp_path / "logs" / "conversations.jsonl"
-            assert log_file.is_file()
-            lines = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
-            events = [row["event"] for row in lines]
-            assert "http_chat" in events
-            assert "turn_complete" in events
-            ws_row = next(row for row in lines if row["event"] == "turn_complete")
-            assert ws_row["user_text"] == "CPU usage சொல்லு"
-            assert ws_row["assistant_text"]
+        log_file = tmp_path / "logs" / "conversations.jsonl"
+        assert log_file.is_file()
+        lines = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        events = [row["event"] for row in lines]
+        assert "http_chat" in events
+        assert "turn_complete" in events
+        ws_row = next(row for row in lines if row["event"] == "turn_complete")
+        assert ws_row["user_text"] == "CPU usage சொல்லு"
+        assert ws_row["assistant_text"]
 
 
 def test_real_live_log_regression_routing_and_tts_normalization() -> None:

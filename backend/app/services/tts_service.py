@@ -54,6 +54,10 @@ from app.services.tamil_normalizer import (
     format_phone_digits_for_tamil_tts,
     split_into_prosody_clauses,
 )
+from app.services.tanglish_phonetics import (
+    TANGLISH_LEXICON,
+    transliterate_english_word_for_ninada,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -462,8 +466,7 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "tomorrow": "டுமாரோ",
     "yesterday": "எஸ்டர்டே",
     "today": "டுடே",
-    "am": "ஏ எம்",
-    "pm": "பி எம்",
+    "am": "ஆம்",
     "ok": "ஓகே",
     "okay": "ஓகே",
     "bye": "பாய்",
@@ -1052,18 +1055,21 @@ def fuse_tamil_sandhi(stem_ta: str, suffix_ta: str) -> str:
     return f"{stem}{suf}"
 
 
+_GRANTHA_EN_CLUSTER_RE = re.compile(r"[ஸஷஜஹ]|ஃப")
+
+
 def _effective_clause_length_scale(clause_text: str, base_ls: float, lang: str = "ta") -> float:
-    """Apply a gentle pacing cushion on Tanglish-dense, numeric, and bilingual English clauses for crisp articulation."""
+    """Apply a gentle pacing cushion on Tanglish-dense, English-heavy, and numeric Tamil clauses for crisp articulation."""
     if lang != "ta":
-        # Give Indian English clauses a subtle +0.04 steadiness cushion so email subjects never sound rushed
         return max(0.55, min(1.8, base_ls + 0.04))
     hits = _TANGLISH_LOANWORD_RE.findall(clause_text)
     num_hits = _NUMERIC_WORD_RE.findall(clause_text)
-    if not hits and not num_hits:
+    en_cluster_hits = _GRANTHA_EN_CLUSTER_RE.findall(clause_text)
+    if not hits and not num_hits and len(en_cluster_hits) < 3:
         return max(0.55, min(1.8, base_ls))
     tanglish_bonus = 0.0
-    if hits:
-        tanglish_bonus = 0.06 if (len(hits) >= 2 or _LONG_TANGLISH_RE.search(clause_text)) else 0.03
+    if hits or len(en_cluster_hits) >= 3:
+        tanglish_bonus = 0.06 if (len(hits) >= 2 or len(en_cluster_hits) >= 5 or _LONG_TANGLISH_RE.search(clause_text)) else 0.04
     num_bonus = 0.0
     if num_hits:
         # Phone numbers (4+ numeric words) get extra steady pacing; ages/dates/times get a calm cushion too
@@ -1195,6 +1201,15 @@ def expand_numbers_to_english_for_ninada(text: str, *, phone_lang: str = "en") -
 
     s = _TIME_RE.sub(_repl_time, s)
 
+    # 2b. Hour-only AM/PM times ('8 AM', '9 PM', '8 AM-ல') — ONLY after a number so 'I am' stays 'ஐ ஆம்'!
+    def _repl_hour_ampm(m: re.Match[str]) -> str:
+        hh = int(m.group(1))
+        ampm_raw = m.group(2).lower().replace(".", "")
+        tag = "ஏ எம்" if ampm_raw == "am" else "பி எம்"
+        return f" {_en_int_to_ta(hh)} {tag} "
+
+    s = re.sub(r"(?<!\d)(\d{1,2})\s*(a\.?m\.?|p\.?m\.?)(?=-|[^\w]|$)", _repl_hour_ampm, s, flags=re.IGNORECASE)
+
     # 3. Percentages (25%, 98.6%)
     s = _PERCENT_RE.sub(lambda m: f" {_en_decimal_to_ta(m.group(1))} பர்சன்ட் ", s)
 
@@ -1291,47 +1306,10 @@ _SHORT_EN_INTERJECTIONS = frozenset({
 })
 
 
-def _transliterate_en_token_for_ninada(word: str) -> str:
-    """Convert an English word into natural, Ninada-friendly Tamil phonetics."""
-    clean = word.strip().strip("'’")
-    if not clean:
-        return ""
+def _fallback_rule_transliterate_en_token(clean: str) -> str:
+    """Rule-based fallback transliterator for coined words / Indian proper nouns absent from CMUdict."""
     low = clean.lower()
-    if low in _NINADA_EN_TO_TA:
-        return _NINADA_EN_TO_TA[low]
-
-    # Handle hyphenated English compounds preserving original case ('No-IP' -> 'No', 'IP' -> 'நோ ஐ பி')
-    if "-" in clean:
-        parts = [_transliterate_en_token_for_ninada(p) for p in clean.split("-") if p]
-        return " ".join(p for p in parts if p)
-
-    # Handle English possessives ("doctor's" -> "டாக்டர்ஸ்", "Year's" -> "இயர்ஸ்")
-    if low.endswith("'s") or low.endswith("’s"):
-        base = _transliterate_en_token_for_ninada(clean[:-2])
-        return f"{base}ஸ்" if base else ""
-
-    # Split unseen CamelCase brand names ('SendGrid' -> 'Send Grid', 'MailChimp' -> 'Mail Chimp')
-    if re.search(r"[a-z][A-Z]", clean):
-        camel_parts = re.sub(r"([a-z])([A-Z])", r"\1 \2", clean).split()
-        if len(camel_parts) > 1:
-            return " ".join(_transliterate_en_token_for_ninada(p) for p in camel_parts if p)
-
-    # Short all-caps acronyms (2-5 letters like 'MRI', 'ICU', 'OPD', 'SMS', 'SSL', 'HDFC') -> pronounce letter by letter
-    if clean.isupper() and (
-        (2 <= len(clean) <= 4 and low not in _NINADA_EN_TO_TA)
-        or clean in _EN_ACRONYMS_FOR_SPEECH
-    ):
-        letter_map = {
-            "a": "ஏ", "b": "பி", "c": "சி", "d": "டி", "e": "இ", "f": "எஃப்", "g": "ஜி",
-            "h": "எச்", "i": "ஐ", "j": "ஜே", "k": "கே", "l": "எல்", "m": "எம்", "n": "என்",
-            "o": "ஓ", "p": "பி", "q": "க்யூ", "r": "ஆர்", "s": "எஸ்", "t": "டி", "u": "யூ",
-            "v": "வி", "w": "டபிள்யூ", "x": "எக்ஸ்", "y": "ஒய்", "z": "இசட்",
-        }
-        return " ".join(letter_map.get(ch, "") for ch in low if ch in letter_map)
-
-    # English-aware phonetic rewrite rules before syllable transliteration so unseen medical & English words sound natural
     ph = low
-    # Common medical & English suffixes
     suffix_ta = ""
     for suf, ta_suf in (
         ("tional", "ஷனல்"),
@@ -1370,8 +1348,6 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
             suffix_ta = ta_suf
             break
 
-    # Magic-'e' long-vowel preservation before trimming silent trailing 'e'
-    # e.g. 'sale' -> 'seel', 'rate' -> 'reet', 'site' -> 'sait', 'code' -> 'kood', 'rule' -> 'ruul'
     if len(ph) >= 4 and ph.endswith("e") and ph[-2] not in "aeiou":
         m_magic = re.match(r"^(.*?)([aiou])([bcdfghjklmnpqrstvwxyz])e$", ph)
         if m_magic and (not m_magic.group(1) or m_magic.group(1)[-1] not in "aeiou"):
@@ -1380,10 +1356,8 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
         else:
             ph = ph[:-1]
 
-    # Normalize English spelling patterns to closer Tamil phonetic letters
     if ph.startswith("ps") and len(ph) > 3:
         ph = ph[1:]
-    # Soft 'c' before e/i/y -> 's' (e.g. 'devices' -> 'devises', 'service' -> 'servis')
     ph = re.sub(r"c(?=[eiy])", "s", ph)
     ph = ph.replace("ck", "k").replace("igh", "ai")
     ph = ph.replace("ph", "f").replace("wh", "v").replace("qu", "kuv").replace("x", "ks")
@@ -1391,25 +1365,30 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
     ph = ph.replace("ee", "ii").replace("oo", "uu")
     if len(ph) >= 3 and ph.endswith("y") and ph[-2] not in "aeiou":
         ph = ph[:-1] + "i"
-    ph = re.sub(r"([bcdfghjklmnpqrstvwxyz])\1+", r"\1", ph)  # collapse doubled English consonants
+    ph = re.sub(r"([bcdfghjklmnpqrstvwxyz])\1+", r"\1", ph)
 
     stem_ta = _replace_latin_match(re.match(r".*", ph))  # type: ignore[arg-type]
-    # English 's' (not 'ch'/'sh') sounds like Tamil Grantha 'ஸ' rather than palatal 'ச' (e.g. status -> ஸ்டேட்டஸ், NOT ச்டடுச்)
     if "ch" not in ph and "sh" not in ph:
         stem_ta = stem_ta.replace("ச", "ஸ")
-    # Attach vowel-sign suffix like 'ீஸ்' cleanly to a pulli-ending consonant ('பாலிஸி' / 'பாலிஸ்' + 'ீஸ்' -> 'பாலிஸீஸ்')
     if suffix_ta == "ீஸ்" and stem_ta.endswith(_TA_PULLI) and len(stem_ta) >= 2:
         stem_ta = stem_ta[:-1]
-    # Upgrade leading 'ப' to 'ஃப' when English word started with 'f'/'ph' (single Aytham only!)
     if low.startswith(("f", "ph")) and stem_ta.startswith("ப") and "ஃ" not in stem_ta:
         stem_ta = "ஃ" + stem_ta
 
     combined = f"{stem_ta}{suffix_ta}"
-    # Guard against accidental double Aytham inside one word (slurs Ninada VITS)
     if combined.count("ஃ") > 1:
         first_idx = combined.find("ஃ")
         combined = combined[: first_idx + 1] + combined[first_idx + 1 :].replace("ஃ", "")
     return combined
+
+
+def _transliterate_en_token_for_ninada(word: str) -> str:
+    """Convert any English/Tanglish word into natural Ninada Tamil phonetics via curated lexicon + 126K CMUdict ARPAbet."""
+    return transliterate_english_word_for_ninada(
+        word,
+        extra_lexicon=_NINADA_EN_TO_TA,
+        fallback_fn=_fallback_rule_transliterate_en_token,
+    )
 
 
 def _normalize_english_clause(text: str) -> str:
@@ -1701,6 +1680,9 @@ class NinadaTTSService:
         s = re.sub(r"[\u0900-\u097F\u0980-\u0B7F\u0C00-\u0D7F]+", " ", s)
         # Expand brand/tool tokens containing digits like 'n8n' before number expansion turns 8 into 'eight'
         s = re.sub(r"\bn8n\b", "என் எய்ட் என்", s, flags=re.IGNORECASE)
+        # Clean home tilde paths ('~/demo' -> 'home demo') & filenames ('ragul.txt' -> 'ragul dot txt')
+        s = re.sub(r"~/", "home ", s)
+        s = re.sub(r"\b([A-Za-z][A-Za-z0-9_-]{1,24})\.([A-Za-z]{2,4})\b", r"\1 டாட் \2", s)
 
         # 1. Expand common honorifics/titles & person initials ('Dr. S. Kumar', 'V. பானு', 'V.Banu')
         s = re.sub(r"\bdr\.?\s+", "டாக்டர் ", s, flags=re.IGNORECASE)
@@ -1846,18 +1828,20 @@ class NinadaTTSService:
         *,
         max_clause_chars: int = 210,
         phone_lang: str = "en",
+        force_lang: Optional[str] = None,
     ) -> List[Tuple[str, float, str]]:
         """Split text into `(normalized_clause, pause_after_s, lang)` tuples for smooth Ninada streaming.
 
-        Routes pure English utterances AND standalone substantive English lines inside bilingual replies
-        (such as English email subjects) natively to Ninada's Indian English specialist (`en_female` / `en`),
-        while keeping Tamil & Tanglish sentences in one consistent Tamil voice (`ta_female` / `ta`).
+        Keeps ALL clauses of Tamil, Tanglish, and mixed Tamil+English utterances (including email subjects,
+        drafts, and code-switched replies) in ONE single consistent Tamil voice (`ta_female` / `ta`) so
+        the speaker voice NEVER changes mid-reply! Pass `force_lang="ta"` in voice assistant sessions to
+        lock every streamed sentence to the Tamil speaker even when an individual sentence is pure English.
         """
         if not text or not text.strip():
             return []
 
         stripped = text.strip()
-        utterance_lang = self._detect_clause_lang(stripped)
+        utterance_lang = force_lang if force_lang in ("ta", "en") else self._detect_clause_lang(stripped)
         if utterance_lang == "en":
             parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", stripped) if p.strip()]
             out_en: List[Tuple[str, float, str]] = []
@@ -1867,33 +1851,23 @@ class NinadaTTSService:
                     out_en.append((norm, 0.20, "en"))
             return out_en
 
-        # Bilingual multi-line mode: if the utterance contains standalone substantive English lines
-        # (e.g., structured email subjects), route those lines natively to Ninada Indian English (`en`)!
+        # Multi-line structured replies (e.g. emails): preserve crisp 0.22s pause after sender intro
+        # and calm 0.36s pause after each item while staying 100% in ONE consistent Tamil voice (`ta`)!
         raw_lines = [ln.strip() for ln in re.split(r"\n+", stripped) if ln.strip()]
-        has_en_lines = len(raw_lines) > 1 and any(self._is_substantive_english_line(ln) for ln in raw_lines)
-
         normalized: List[Tuple[str, float, str]] = []
-        if has_en_lines:
+        if len(raw_lines) > 1:
             for idx, ln in enumerate(raw_lines):
                 next_is_en = (idx + 1 < len(raw_lines)) and self._is_substantive_english_line(raw_lines[idx + 1])
-                if self._is_substantive_english_line(ln):
-                    en_parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", ln) if p.strip()]
-                    for j, p in enumerate(en_parts):
-                        norm = self.normalize_clause(p, lang="en", phone_lang=phone_lang)
-                        if norm:
-                            pause = 0.36 if j == len(en_parts) - 1 else 0.20
-                            normalized.append((norm, pause, "en"))
-                else:
-                    # Crisp 0.20s breath before an English email subject, calm 0.32s pause otherwise
-                    trail_pause = 0.20 if next_is_en else 0.32
-                    normalized.extend(
-                        self._split_tamil_segment(
-                            ln,
-                            max_clause_chars=max_clause_chars,
-                            phone_lang=phone_lang,
-                            trailing_pause_override=trail_pause,
-                        )
+                this_is_en = self._is_substantive_english_line(ln)
+                trail_pause = 0.22 if next_is_en else (0.36 if this_is_en else 0.32)
+                normalized.extend(
+                    self._split_tamil_segment(
+                        ln,
+                        max_clause_chars=max_clause_chars,
+                        phone_lang=phone_lang,
+                        trailing_pause_override=trail_pause,
                     )
+                )
         else:
             normalized = self._split_tamil_segment(
                 stripped,
@@ -2092,6 +2066,7 @@ class NinadaTTSService:
         emotion_id: Optional[int] = None,
         length_scale: Optional[float] = None,
         phone_lang: str = "en",
+        force_lang: Optional[str] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Iterator[Tuple[np.ndarray, int, float]]:
         """Stream 24 kHz float32 audio slices clause-by-clause using Ninada v5.1.2 ONNX."""
@@ -2108,7 +2083,12 @@ class NinadaTTSService:
             if not self.is_loaded:
                 self.load(download_if_missing=True)
 
-            clauses = self.split_into_tts_clauses(text.strip(), max_clause_chars=210, phone_lang=phone_lang)
+            clauses = self.split_into_tts_clauses(
+                text.strip(),
+                max_clause_chars=210,
+                phone_lang=phone_lang,
+                force_lang=force_lang,
+            )
             if not clauses:
                 raise TTSServiceError("Input text contains no synthesizable characters after normalization.")
 
@@ -2160,6 +2140,7 @@ class NinadaTTSService:
         emotion_id: Optional[int] = None,
         length_scale: Optional[float] = None,
         phone_lang: str = "en",
+        force_lang: Optional[str] = None,
         is_continuation: bool = False,
     ) -> Tuple[np.ndarray, int, float, str]:
         """Generate 24 kHz float32 Tamil / Tanglish / Indian English speech waveform via Ninada v5.1.2 ONNX."""
@@ -2178,7 +2159,10 @@ class NinadaTTSService:
 
             stripped_input = text.strip()
             normalized_clauses = self.split_into_tts_clauses(
-                stripped_input, max_clause_chars=210, phone_lang=phone_lang
+                stripped_input,
+                max_clause_chars=210,
+                phone_lang=phone_lang,
+                force_lang=force_lang,
             )
             if not normalized_clauses:
                 raise TTSServiceError(
@@ -2237,6 +2221,7 @@ class NinadaTTSService:
         emotion_id: Optional[int] = None,
         length_scale: Optional[float] = None,
         phone_lang: str = "en",
+        force_lang: Optional[str] = None,
         is_continuation: bool = False,
     ) -> TTSResult:
         _, _, sid_val, emo_val = self._resolve_voice_and_tier(speaker_id, emotion_id)
@@ -2247,6 +2232,7 @@ class NinadaTTSService:
             emotion_id=emo_val,
             length_scale=length_scale,
             phone_lang=phone_lang,
+            force_lang=force_lang,
             is_continuation=is_continuation,
         )
         wav_bytes = encode_wav_bytes(waveform, sample_rate=sr)

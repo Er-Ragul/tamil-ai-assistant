@@ -404,16 +404,20 @@ def test_bilingual_email_reading_routes_english_subjects_and_fixes_tamil_phoneti
     _, spoken = format_n8n_result_for_speech(res)
     clauses = tts.split_into_tts_clauses(spoken, phone_lang="ta")
 
-    # Opening + 3 emails (Tamil intro + English subject each) + closing = 8 clauses
+    # Opening + 3 emails (Tamil intro + phonetically transliterated subject each) + closing = 8 clauses
+    # ALL clauses MUST stay in ONE consistent Tamil voice (`ta`) — never switching mid-reply to `en.onnx`!
     assert len(clauses) == 8
-    assert clauses[0][2] == "ta" and "இமெயில்ஸ்" in clauses[0][0]
-    assert clauses[1][2] == "ta" and "கூகுள் பிளே" in clauses[1][0]
-    assert clauses[2][2] == "en" and "Quarterly reminder about Google Play terms and policies" in clauses[2][0]
-    assert clauses[3][2] == "ta" and "ட்ரூகாலர்" in clauses[3][0]
-    assert clauses[4][2] == "en" and "True caller protection up to date" in clauses[4][0]
-    assert clauses[5][2] == "ta" and "நோ ஐ பி" in clauses[5][0]
-    assert clauses[6][2] == "en" and "S S L" in clauses[6][0]
-    assert clauses[7][2] == "ta" and "இமெயில்ஸ்" in clauses[7][0]
+    assert all(lang == "ta" for _, _, lang in clauses)
+    assert "இமெயில்ஸ்" in clauses[0][0]
+    assert "கூகுள் பிளே" in clauses[1][0]
+    assert "குவார்ட்டர்லி" in clauses[2][0] and "பாலிசீஸ்" in clauses[2][0]
+    assert "ட்ரூகாலர்" in clauses[3][0]
+    assert "ட்ரூகாலர்" in clauses[4][0] and "ப்ரொடெக்ஷன்" in clauses[4][0]
+    assert "நோ ஐ பி" in clauses[5][0]
+    assert "எஸ் எஸ் எல்" in clauses[6][0] and "சேல்" in clauses[6][0]
+    assert "இமெயில்ஸ்" in clauses[7][0]
+    for c_text, _, _ in clauses:
+        assert not any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in c_text), f"Latin leak: {c_text}"
 
     # Single-word English greeting inside Tamil utterance still merges into Tamil voice (never jarring switch)
     greet_clauses = tts.split_into_tts_clauses("Hello! நான் இரண்யகசிபு.")
@@ -430,12 +434,100 @@ def test_bilingual_email_reading_routes_english_subjects_and_fixes_tamil_phoneti
     assert "சேல்" in norm_ta
     assert not any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in norm_ta)
 
-    # Synthesize real male bilingual email speech and verify clean audio energy
-    audio_res = tts.synthesize_wav(spoken, speaker_id=1, emotion_id=1, phone_lang="ta")
+    # Synthesize real male single-voice email speech and verify clean audio energy
+    audio_res = tts.synthesize_wav(spoken, speaker_id=1, emotion_id=1, phone_lang="ta", force_lang="ta")
     assert audio_res.sample_rate == 24000
     assert audio_res.duration_s > 8.0
     wav, _ = sf.read(io.BytesIO(audio_res.wav_bytes), dtype="float32")
     assert float(np.sqrt(np.mean(np.square(wav)))) > 0.08
+
+
+def test_tanglish_cmudict_phonetics_and_single_voice_lock() -> None:
+    import re
+    from app.services.tanglish_phonetics import transliterate_english_word_for_ninada
+
+    tts = NinadaTTSService()
+    tts.load(download_if_missing=False)
+
+    # 1. Pure-English streamed sentences MUST stay locked to `ta` when `force_lang="ta"`
+    draft = (
+        "Subject: Sick Leave Request.\n"
+        "Dear Manager,\n"
+        "I am writing to inform you that I will be unable to come to office today due to fever."
+    )
+    draft_clauses = tts.split_into_tts_clauses(draft, force_lang="ta")
+    assert len(draft_clauses) >= 3
+    assert all(lang == "ta" for _, _, lang in draft_clauses)
+    joined = " ".join(c[0] for c in draft_clauses)
+    assert "சப்ஜெக்ட்" in joined
+    assert "டியர் மேனேஜர்" in joined
+    assert "ஐ ஆம் ரைட்டிங்" in joined
+    assert "அனேபிள்" in joined
+    assert "ஆஃபீஸ்" in joined
+    assert not re.search(r"[A-Za-z]", joined)
+    assert not re.search(r"்[அஆஇஈஉஊஎஏஐஒஓஔ]", joined)
+
+    # 2. "I am" vs "8 AM" / "10:30 PM" disambiguation
+    norm_iam = tts.normalize_clause("I am fine, thank you.", lang="ta")
+    assert "ஐ ஆம் ஃபைன்" in norm_iam
+    assert "ஏ எம்" not in norm_iam
+
+    norm_time = tts.normalize_clause("Meeting 8 AM-க்கு start ஆகும், 10:30 PM வரைக்கும் இருக்கும்.", lang="ta")
+    assert "எய்ட் ஏ எமுக்கு" in norm_time
+    assert "டென் தர்ட்டி பி எம்" in norm_time
+
+    # 3. Silent-letter, CMUdict & curated Tanglish words pronounce naturally without Latin/split-vowel bugs
+    expected_words = {
+        "knowledge": "நாலஜ்",
+        "island": "ஐலன்ட்",
+        "listen": "லிஸன்",
+        "honest": "ஆனஸ்ட்",
+        "receipt": "ரிஸீட்",
+        "thought": "தாட்",
+        "through": "த்ரூ",
+        "international": "இன்டர்னேஷனல்",
+        "professional": "ப்ரஃபெஷனல்",
+        "anniversary": "அனிவர்சரி",
+        "airport": "ஏர்போர்ட்",
+        "biryani": "பிரியாணி",
+        "DocuSign": "டாக்யுசைன்",
+        "SendGrid": "சென்ட்கிரிட்",
+        "March": "மார்ச்",
+        "January": "ஜனவரி",
+        "IT": "ஐ டி",
+        "it": "இட்",
+        "don't": "டோன்ட்",
+        "can't": "கான்ட்",
+        "I'm": "ஐயம்",
+        "it's": "இட்ஸ்",
+        "you're": "யூவர்",
+        "didn't": "டிடன்ட்",
+    }
+    for word, expected_ta in expected_words.items():
+        got = transliterate_english_word_for_ninada(word)
+        assert got == expected_ta, f"{word}: expected {expected_ta!r}, got {got!r}"
+        assert "ஃஃ" not in got
+        assert not re.search(r"்[அஆஇஈஉஊஎஏஐஒஓஔ]", got)
+
+    # 4. Path & extension cleanup ("~/demo/ragul.xd")
+    norm_path = tts.normalize_clause("~/demo/ragul.xd file-ல Hello World content add பண்ணிட்டேன்.", lang="ta")
+    assert "ஹோம்" in norm_path and "டெமோ" in norm_path and "டாட் எக்ஸ் டி" in norm_path
+    assert "ஹலோ வேர்ல்ட்" in norm_path
+    assert not re.search(r"[A-Za-z]", norm_path)
+
+    # 5. Real Ninada Male & Female synthesis with `force_lang="ta"`
+    for spk in (1, 0):
+        res = tts.synthesize_wav(
+            "Python-ல list comprehension என்பது concise-ஆவும் readable-ஆவும் list create பண்ற ஒரு smart way.",
+            speaker_id=spk,
+            emotion_id=1,
+            force_lang="ta",
+        )
+        assert res.sample_rate == 24000
+        assert res.duration_s > 2.5
+        wav, _ = sf.read(io.BytesIO(res.wav_bytes), dtype="float32")
+        assert float(np.sqrt(np.mean(np.square(wav)))) > 0.08
+
 
 
 

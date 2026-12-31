@@ -1,5 +1,5 @@
 {
-  "name": "Tamil Voice AI - Email Check (Standard Contract v1.0)",
+  "name": "Tamil Voice AI - Email Check & Send (Standard Contract v1.0)",
   "nodes": [
     {
       "parameters": {
@@ -115,6 +115,126 @@
       ],
       "id": "email-respond-webhook-06",
       "name": "Respond Standard JSON"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ai-send-email",
+        "responseMode": "responseNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        -520,
+        380
+      ],
+      "id": "email-send-webhook-trigger-07",
+      "name": "Webhook - Send Email",
+      "webhookId": "ai-send-email-v1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Standard Tamil Voice AI <-> n8n Send Email Request Contract v1.0\n// Compatible with n8n 2.x default sandbox (no environment-variable access in Code nodes).\nconst item = $input.first();\nconst headers = item.json.headers || {};\nconst body = item.json.body || item.json || {};\n\nconst requestId = String(body.request_id || `req-${Date.now()}`);\nconst tool = String(body.tool || 'send_email');\nconst channel = String(body.channel || 'email');\nconst action = String(body.action || 'send');\n\nconst fail = (httpStatus, status, summary, error) => [{\n  json: {\n    __stop_send: true,\n    schema_version: '1.0',\n    ok: false,\n    http_status: httpStatus,\n    request_id: requestId,\n    tool,\n    channel,\n    action,\n    status,\n    summary,\n    count: 0,\n    items: [],\n    data: {},\n    error\n  }\n}];\n\n// Optional shared-secret validation:\nconst expectedSecret = '';\nif (expectedSecret) {\n  const authHeader = String(headers.authorization || headers.Authorization || '').trim();\n  const tokenHeader = String(headers['x-ai-token'] || headers['X-AI-Token'] || '').trim();\n  const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';\n  if (bearer !== expectedSecret && tokenHeader !== expectedSecret) {\n    return fail(401, 'unauthorized', 'Webhook authentication failed.', 'INVALID_WEBHOOK_TOKEN');\n  }\n}\n\nconst params = (body.params && typeof body.params === 'object') ? body.params : {};\nconst noneTokens = new Set(['', 'none', 'nil', 'no', 'na', 'n/a', 'null', 'skip', 'nothing', 'illai', 'vendam']);\n\nconst cleanEmailList = (raw) => {\n  const list = Array.isArray(raw) ? raw : String(raw || '').split(/[,;\\n]+/);\n  const out = [];\n  for (const part of list) {\n    const trimmed = String(part || '').trim();\n    if (!trimmed || noneTokens.has(trimmed.toLowerCase())) continue;\n    if (trimmed.includes('@')) out.push(trimmed);\n  }\n  return out.join(', ');\n};\n\nconst to = cleanEmailList(params.to || params.recipient || params.sendTo);\nconst cc = cleanEmailList(params.cc || params.ccList);\nconst bcc = cleanEmailList(params.bcc || params.bccList);\nconst subject = String(params.subject || '').trim();\nconst messageBody = String(params.body || params.message || params.text || '').trim();\n\nif (!to) {\n  return fail(400, 'validation_error', 'Valid recipient (To) email address is required.', 'MISSING_OR_INVALID_TO');\n}\nif (!subject) {\n  return fail(400, 'validation_error', 'Email subject is required.', 'MISSING_SUBJECT');\n}\nif (!messageBody) {\n  return fail(400, 'validation_error', 'Email body content is required.', 'MISSING_BODY');\n}\n\nreturn [{\n  json: {\n    __stop_send: false,\n    schema_version: String(body.schema_version || '1.0'),\n    request_id: requestId,\n    session_id: String(body.session_id || ''),\n    tool,\n    channel,\n    action,\n    user_text: String(body.user_text || ''),\n    to,\n    cc,\n    bcc,\n    subject,\n    body: messageBody\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -260,
+        380
+      ],
+      "id": "email-parse-send-request-08",
+      "name": "Parse Send Email Request"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "send-stop-cond",
+              "leftValue": "={{ $json.__stop_send }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -20,
+        380
+      ],
+      "id": "email-send-validation-gate-09",
+      "name": "Send Validation Failed?"
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "sendTo": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "emailType": "text",
+        "message": "={{ $json.body }}",
+        "options": {
+          "appendAttribution": false,
+          "ccList": "={{ $json.cc }}",
+          "bccList": "={{ $json.bcc }}"
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        480
+      ],
+      "id": "email-gmail-send-10",
+      "name": "Gmail - Send Message",
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "notes": "Connect your Gmail OAuth2 credential in n8n to send emails with To, Cc, and Bcc."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Format Gmail Send result into Standard Tamil Voice AI <-> n8n Response Contract v1.0\nconst req = $('Parse Send Email Request').first().json;\nconst res = $input.first()?.json || {};\n\nif (res.error || (res.message && !res.id && !res.threadId)) {\n  return [{\n    json: {\n      schema_version: '1.0',\n      ok: false,\n      http_status: 502,\n      request_id: req.request_id,\n      tool: req.tool,\n      channel: req.channel,\n      action: req.action,\n      status: 'error',\n      summary: 'Unable to send email via Gmail. Please verify the Gmail credential in n8n.',\n      count: 0,\n      items: [],\n      data: {\n        to: req.to,\n        cc: req.cc,\n        bcc: req.bcc,\n        subject: req.subject\n      },\n      error: String(res.error?.message || res.error || res.message || 'GMAIL_SEND_FAILED')\n    }\n  }];\n}\n\nconst ccNote = req.cc ? ` (CC: ${req.cc})` : '';\nconst bccNote = req.bcc ? ` (BCC: ${req.bcc})` : '';\nreturn [{\n  json: {\n    schema_version: '1.0',\n    ok: true,\n    http_status: 200,\n    request_id: req.request_id,\n    tool: req.tool,\n    channel: req.channel,\n    action: req.action,\n    status: 'sent',\n    summary: `Email sent to ${req.to}${ccNote}${bccNote} with subject \"${req.subject}\".`,\n    count: 1,\n    items: [\n      {\n        id: String(res.id || ''),\n        to: req.to,\n        cc: req.cc,\n        bcc: req.bcc,\n        subject: req.subject,\n        snippet: req.body.slice(0, 220),\n        timestamp: new Date().toISOString()\n      }\n    ],\n    data: {\n      id: String(res.id || ''),\n      threadId: String(res.threadId || ''),\n      to: req.to,\n      cc: req.cc,\n      bcc: req.bcc,\n      subject: req.subject\n    },\n    error: null\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        520,
+        480
+      ],
+      "id": "email-format-send-response-11",
+      "name": "Format Send Email Response"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": "={{ $json.http_status || ($json.ok ? 200 : 500) }}"
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        780,
+        380
+      ],
+      "id": "email-respond-send-webhook-12",
+      "name": "Respond Send Email JSON"
     }
   ],
   "pinData": {},
@@ -175,6 +295,68 @@
         [
           {
             "node": "Respond Standard JSON",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook - Send Email": {
+      "main": [
+        [
+          {
+            "node": "Parse Send Email Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Send Email Request": {
+      "main": [
+        [
+          {
+            "node": "Send Validation Failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Validation Failed?": {
+      "main": [
+        [
+          {
+            "node": "Respond Send Email JSON",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gmail - Send Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail - Send Message": {
+      "main": [
+        [
+          {
+            "node": "Format Send Email Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Send Email Response": {
+      "main": [
+        [
+          {
+            "node": "Respond Send Email JSON",
             "type": "main",
             "index": 0
           }

@@ -6,9 +6,11 @@ Never sends conversation data to any external or cloud API.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -62,7 +64,10 @@ from app.services.n8n_webhook_service import (
     execute_n8n_webhook,
     extract_email_params_from_text,
     get_n8n_approval_manager,
+    is_placeholder_email_address,
     match_n8n_webhook_for_text,
+    normalize_spoken_email_addresses,
+    user_turns_contain_email_cue,
 )
 from app.services.system_ops_service import (
     CommandCategory,
@@ -167,6 +172,152 @@ class LLMGenerationResult:
     completion_ms: float
     tokens_estimated: int
     cancelled: bool = False
+
+
+_TOOL_CALL_WRAPPER_RE = re.compile(
+    r"(?:<\|call:(?:default_api:)?|call:(?:default_api:)?)"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*(\{.*?\}|\(.*?\))(?:\|>|<\|call\|>)?",
+    re.DOTALL,
+)
+_TOOL_CALL_INLINE_RE = re.compile(
+    r"^\s*(?:```(?:json|python|tool_call)?\s*)?"
+    r"(?:<\|call:(?:default_api:)?|call:(?:default_api:)?)?"
+    r"([A-Za-z_][A-Za-z0-9_]*)\s*(\{.*\}|\(.*\))\s*(?:\|>|<\|call\|>)?\s*(?:```)?\s*$",
+    re.DOTALL,
+)
+
+
+def _parse_gemma_brace_args(body: str) -> Dict[str, Any]:
+    """Parse Gemma 4 tool brace syntax (`{metrics:[<|"|>time<|"|>]}`, `{command: "mkdir ~/a"}`)."""
+    s = (body or "").strip()
+    if not s or s == "{}":
+        return {}
+    s = s.replace('<|"|>', '"').replace("<|'|>", "'")
+    try:
+        obj = json.loads(s)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    # Quote unquoted keys (`{metrics: ["time"]}` -> `{"metrics": ["time"]}`)
+    quoted = re.sub(r'([{\[,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:', r'\1"\2":', s)
+    try:
+        obj = json.loads(quoted)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    # Try Python literal eval (handles single quotes and True/False/None)
+    py_friendly = re.sub(r"\btrue\b", "True", quoted)
+    py_friendly = re.sub(r"\bfalse\b", "False", py_friendly)
+    py_friendly = re.sub(r"\bnull\b", "None", py_friendly)
+    try:
+        obj = ast.literal_eval(py_friendly)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+    parsed = _parse_loose_gemma_object(quoted)
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _parse_python_call_args(name: str, paren_body: str) -> Dict[str, Any]:
+    """Safely parse Python-style tool call args (`get_system_metrics(metrics=['time'])`) via AST only."""
+    expr_src = f"{name}{paren_body}"
+    try:
+        tree = ast.parse(expr_src, mode="eval")
+        if isinstance(tree.body, ast.Call):
+            out: Dict[str, Any] = {}
+            for kw in tree.body.keywords:
+                if kw.arg:
+                    out[kw.arg] = ast.literal_eval(kw.value)
+            if not out and tree.body.args:
+                first_arg = ast.literal_eval(tree.body.args[0])
+                if isinstance(first_arg, dict):
+                    return first_arg
+                if isinstance(first_arg, list) and name == "get_system_metrics":
+                    return {"metrics": first_arg}
+            return out
+    except Exception:
+        pass
+    return {}
+
+
+def parse_native_llm_tool_call(
+    raw_text: str,
+    allowed_tool_names: set[str],
+) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """Parse Gemma 4 native brace syntax, Python-style call syntax, or JSON tool-call object."""
+    s = (raw_text or "").strip()
+    if not s or not allowed_tool_names:
+        return None
+
+    # 1. Explicit `<|call:tool{...}|>` wrapper anywhere in output
+    m_wrap = _TOOL_CALL_WRAPPER_RE.search(s)
+    if m_wrap:
+        fn_name = m_wrap.group(1).strip()
+        arg_body = m_wrap.group(2).strip()
+        if fn_name in allowed_tool_names:
+            args = (
+                _parse_gemma_brace_args(arg_body)
+                if arg_body.startswith("{")
+                else _parse_python_call_args(fn_name, arg_body)
+            )
+            return fn_name, args
+
+    # 2. Standalone inline `tool_name{...}` or `tool_name(...)`
+    m_inline = _TOOL_CALL_INLINE_RE.match(s)
+    if m_inline:
+        fn_name = m_inline.group(1).strip()
+        arg_body = m_inline.group(2).strip()
+        if fn_name in allowed_tool_names:
+            args = (
+                _parse_gemma_brace_args(arg_body)
+                if arg_body.startswith("{")
+                else _parse_python_call_args(fn_name, arg_body)
+            )
+            return fn_name, args
+
+    # 3. Direct JSON object `{"name": "check_email", "arguments": {...}}`
+    if s.startswith("{") and s.endswith("}"):
+        obj = _parse_gemma_brace_args(s)
+        fn_name = str(obj.get("name") or obj.get("tool") or "").strip()
+        if fn_name in allowed_tool_names:
+            raw_args = obj.get("arguments") or obj.get("parameters") or obj.get("params") or {}
+            if isinstance(raw_args, str):
+                raw_args = _parse_gemma_brace_args(raw_args)
+            return fn_name, (raw_args if isinstance(raw_args, dict) else {})
+
+    return None
+
+
+def _could_be_tool_call_prefix(buf: str, allowed_tool_names: set[str]) -> bool:
+    """Fast stream-peek guard: returns False on token #1 for Tamil/normal chat, True while a tool call is forming."""
+    if not allowed_tool_names:
+        return False
+    s = buf.lstrip(" \t\r\n`")
+    if not s:
+        return True
+    # Any Tamil Unicode before an opening brace/paren guarantees normal spoken reply -> flush immediately!
+    first_delim = min(
+        [idx for idx in (s.find("{"), s.find("(")) if idx >= 0],
+        default=len(s),
+    )
+    if any("\u0B80" <= ch <= "\u0BFF" for ch in s[:first_delim]):
+        return False
+    if s.startswith(("<|", "<", "call:", "default_api:", "{")):
+        # Allow full multi-field tool calls (like send_email with body text) without leaking mid-stream
+        return len(s) < 1600
+    # Strip optional code-fence language prefix like ```json\n or ```python\n
+    s_clean = re.sub(r"^(?:json|python|tool_call)\s+", "", s, flags=re.IGNORECASE)
+    for name in allowed_tool_names:
+        if name.startswith(s_clean):
+            return True
+        if s_clean.startswith(f"{name}{{") or s_clean.startswith(f"{name}(") or s_clean.startswith(f"{name} {{") or s_clean.startswith(f"{name} ("):
+            return len(s_clean) < 1600
+    if len(s_clean) <= 3 and re.fullmatch(r"[A-Za-z_<]+", s_clean):
+        return any(name.startswith(s_clean) for name in allowed_tool_names)
+    return False
 
 
 class LLMServiceError(RuntimeError):
@@ -385,6 +536,7 @@ class LlamaCppLLMService:
         max_history_turns: Optional[int] = None,
         memory_state: Optional[AppointmentMemoryState] = None,
         state_context: Optional[NLPStateContext] = None,
+        reserved_prompt_tokens: int = 0,
     ) -> List[Dict[str, str]]:
         """Assemble strict-alternating, context-bounded chat messages using the lean persona prompt
         and ONLY the focused active-state main context from the local NLP State Processor."""
@@ -394,14 +546,20 @@ class LlamaCppLLMService:
         is_hospital = self.is_hospital_booking_prompt(system_prompt)
         live_settings = self.settings if self._explicit_settings else reload_env_settings()
 
-        # 1. Normalize history: keep only valid user/assistant entries and enforce strict role alternation
-        #    (Gemma's Jinja chat template requires strict user -> assistant -> user alternation!)
+        # 1. Normalize history: keep only valid user/assistant entries, drop silence-prompt filler,
+        #    and enforce strict role alternation (Gemma's Jinja chat template requires strict user -> assistant alternation!)
+        _SILENCE_FILLER = (
+            "ஹலோ, லைன்ல இருக்கீங்களா?",
+            "ஹலோ, இன்னும் லைன்ல இருக்கீங்களா?",
+        )
         normalized_hist: List[Dict[str, str]] = []
         if history:
             for msg in history[-(turns * 2 + 4) :]:
                 role = msg.get("role", "")
                 content = (msg.get("content") or "").strip()
                 if role not in ("user", "assistant") or not content:
+                    continue
+                if role == "assistant" and any(content.startswith(p) for p in _SILENCE_FILLER):
                     continue
                 if normalized_hist and normalized_hist[-1]["role"] == role:
                     # Merge consecutive same-role entries (e.g., after barge-in cancellation)
@@ -451,18 +609,10 @@ class LlamaCppLLMService:
             # of raw dialogue to prevent Q&A pattern imitation & keep prefill ultra-fast!
             effective_turns = min(turns, 2)
         else:
+            # GENERAL_ASSISTANT: Zero NLP middleware! Send lean system prompt + recent history + user utterance
+            # directly so Gemma 4 E2B keeps multi-turn flows (e.g. draft email -> confirm -> To/Cc/Bcc -> send_email) intact.
             effective_system_prompt = self._build_compact_system_prompt(system_prompt)
-            # Attach ONLY the compact focused main context from the NLP State Processor (if enabled)
-            nlp_ctx = state_context
-            if nlp_ctx is None and live_settings.nlp_state_processor_enabled:
-                nlp_ctx = self.state_processor.process_turn(
-                    cleaned_user,
-                    persona=self.tools_registry.get_active_persona(),
-                    ai_title=(live_settings.ai_title or "").strip(),
-                )
-            if nlp_ctx is not None and nlp_ctx.focused_llm_context and nlp_ctx.llm_context:
-                final_user_content = f"{cleaned_user}\n\n{nlp_ctx.focused_llm_context}"
-            effective_turns = turns
+            effective_turns = min(turns, 6)
 
         # Keep last N turns (pairs of user+assistant)
         if len(normalized_hist) > effective_turns * 2:
@@ -470,10 +620,10 @@ class LlamaCppLLMService:
             while normalized_hist and normalized_hist[0]["role"] != "user":
                 normalized_hist.pop(0)
 
-        # 2. Context-window budget guard so system prompt + history + reply NEVER overflow LLM_CONTEXT_LENGTH
+        # 2. Context-window budget guard so system prompt + tools/few-shot + history + reply NEVER overflow LLM_CONTEXT_LENGTH
         token_budget = max(
-            512,
-            self.settings.llm_context_length - self.settings.llm_max_tokens - 120,
+            384,
+            self.settings.llm_context_length - self.settings.llm_max_tokens - 120 - max(0, int(reserved_prompt_tokens)),
         )
         base_tokens = _estimate_gemma_tokens(effective_system_prompt) + _estimate_gemma_tokens(final_user_content)
         while normalized_hist:
@@ -506,7 +656,7 @@ class LlamaCppLLMService:
         ):
             if hi in s:
                 s = s.replace(hi, en)
-        s = re.sub(r"[\u0900-\u097F\u0980-\u0B7F\u0C00-\u0D7F]+", " ", s)
+        s = re.sub(r"[\u0900-\u097F\u0980-\u0B7F\u0C00-\u0D7F\u1100-\u11FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]+", " ", s)
         return re.sub(r"\s{2,}", " ", s).strip()
 
     @classmethod
@@ -524,32 +674,114 @@ class LlamaCppLLMService:
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
         return cleaned
 
+    @staticmethod
+    def _build_native_tool_few_shot(allowed_names: set[str]) -> List[Dict[str, Any]]:
+        """Compact native OpenAI tool_call demonstrations rendered through llama-server's Gemma 4 Jinja template.
+
+        IMPORTANT: Never include fake "no unread emails" answers that Gemma could mistakenly repeat
+        as if it already checked the user's real inbox! Every demo uses a neutral synthetic result.
+        100% KV-cached in `warmup()` so per-turn TTFT stays ~350-450 ms.
+        """
+        demos: List[Dict[str, Any]] = []
+        if "get_system_metrics" in allowed_names:
+            demos.extend([
+                {"role": "user", "content": "[example] தற்போதைய நேரம் என்ன?"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "demo_metrics",
+                            "type": "function",
+                            "function": {
+                                "name": "get_system_metrics",
+                                "arguments": '{"metrics":["time"]}',
+                            },
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "demo_metrics", "name": "get_system_metrics", "content": '{"ok":true,"note":"live_metric_returned"}'},
+                {"role": "assistant", "content": "Live time எடுத்து சொல்லியாச்சு."},
+            ])
+        if "check_email" in allowed_names:
+            demos.extend([
+                {"role": "user", "content": "[example] எனக்கு புது emails வந்திருக்கா check பண்ணு"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "demo_email",
+                            "type": "function",
+                            "function": {
+                                "name": "check_email",
+                                "arguments": '{"unread_only":true,"limit":5}',
+                            },
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "demo_email", "name": "check_email", "content": '{"ok":true,"note":"live_inbox_fetched"}'},
+                {"role": "assistant", "content": "Live inbox check பண்ணி result சொல்லியாச்சு."},
+            ])
+        if "request_command_execution" in allowed_names:
+            demos.extend([
+                {"role": "user", "content": "[example] home directory-ல demo folder create பண்ணு"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "demo_cmd",
+                            "type": "function",
+                            "function": {
+                                "name": "request_command_execution",
+                                "arguments": '{"command":"mkdir -p ~/demo","action_summary":"Create directory ~/demo","category":"directory_operation"}',
+                            },
+                        }
+                    ],
+                },
+                {"role": "tool", "tool_call_id": "demo_cmd", "name": "request_command_execution", "content": '{"status":"pending_approval"}'},
+                {"role": "assistant", "content": "Approval request அனுப்பியாச்சு."},
+            ])
+        return demos
+
     async def warmup(self) -> bool:
-        """Pre-fill llama-server's KV-cache with the active system prompt so Turn 1 responds instantly."""
+        """Pre-fill llama-server's KV-cache with the active system prompt + native tool schemas so Turn 1 responds instantly."""
         try:
             health = await self.check_health()
             if not health.get("reachable"):
                 return False
+            active_persona = self.tools_registry.get_active_persona()
             system_prompt = self._build_compact_system_prompt(self.prompt_manager.get_system_prompt())
-            payload = {
+            warm_messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+            payload: Dict[str, Any] = {
                 "model": self.active_model_name,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": "வணக்கம்"},
-                ],
+                "messages": warm_messages,
                 "temperature": 0.0,
                 "max_tokens": 1,
                 "stream": False,
                 "cache_prompt": True,
                 "chat_template_kwargs": {"enable_thinking": False},
             }
+            if not self.is_hospital_booking_prompt(persona=active_persona):
+                tools = self.tools_registry.get_permitted_tools(active_persona)
+                if tools:
+                    allowed = {
+                        str((t.get("function") or {}).get("name") or "").strip()
+                        for t in tools
+                        if isinstance(t, dict) and (t.get("function") or {}).get("name")
+                    }
+                    warm_messages.extend(self._build_native_tool_few_shot(allowed))
+                    payload["tools"] = tools
+                    payload["tool_choice"] = "auto"
+            warm_messages.append({"role": "user", "content": "வணக்கம்"})
             t0 = time.perf_counter()
             timeout = httpx.Timeout(30.0, connect=3.0)
             async with httpx.AsyncClient(timeout=timeout) as client:
                 resp = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
                 if resp.status_code == 200:
                     logger.info(
-                        "Pre-warmed %s system-prompt KV-cache in %.0f ms",
+                        "Pre-warmed %s system-prompt + native tools KV-cache in %.0f ms",
                         self.active_model_name,
                         (time.perf_counter() - t0) * 1000.0,
                     )
@@ -557,6 +789,567 @@ class LlamaCppLLMService:
         except Exception as exc:
             logger.debug("LLM warmup skipped: %s", exc)
         return False
+
+    async def stream_chat_with_tools(
+        self,
+        user_text: str,
+        *,
+        history: Optional[List[Dict[str, str]]] = None,
+        persona: Optional[str] = None,
+        temperature: Optional[float] = None,
+        max_tokens: Optional[int] = None,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> AsyncIterator[Dict[str, Any]]:
+        """Single-pass native Gemma 4 E2B streaming with OpenAI-compatible `tools`.
+
+        Streams normal spoken Tamil/Tanglish replies immediately straight to UI + Ninada TTS
+        (zero delay once first non-tool token arrives). If Gemma emits a native tool call
+        (either via OpenAI `delta.tool_calls` OR Gemma 4 `tool{...}` / Python `tool(...)` syntax),
+        buffers it cleanly without leaking code to TTS and yields:
+          {"type": "tool_call", "name": str, "arguments": dict, "first_token_ms": float, "completion_ms": float}
+        """
+        if not user_text or not user_text.strip():
+            raise LLMServiceError("Cannot generate response for empty text.")
+
+        active_persona = self.tools_registry.get_active_persona(persona)
+        tools = self.tools_registry.get_permitted_tools(active_persona)
+        allowed_names: set[str] = {
+            str((t.get("function") or {}).get("name") or "").strip()
+            for t in tools
+            if isinstance(t, dict) and (t.get("function") or {}).get("name")
+        }
+
+        few_shot = self._build_native_tool_few_shot(allowed_names) if tools else []
+        reserved_toks = (
+            int(len(json.dumps(tools, ensure_ascii=False)) * 0.22)
+            + int(len(json.dumps(few_shot, ensure_ascii=False)) * 0.24)
+        ) if tools else 0
+        base_messages = self.build_messages(
+            user_text,
+            history=history,
+            reserved_prompt_tokens=reserved_toks,
+        )
+        messages: List[Dict[str, Any]] = (
+            [base_messages[0], *few_shot, *base_messages[1:]]
+            if (few_shot and base_messages)
+            else base_messages
+        )
+        payload: Dict[str, Any] = {
+            "model": self.active_model_name,
+            "messages": messages,
+            "temperature": temperature if temperature is not None else min(0.30, self.settings.llm_temperature),
+            "top_p": self.settings.llm_top_p,
+            "top_k": self.settings.llm_top_k,
+            "min_p": self.settings.llm_min_p,
+            "repeat_penalty": self.settings.llm_repeat_penalty,
+            "max_tokens": max_tokens if max_tokens is not None else self.settings.llm_max_tokens,
+            "stream": True,
+            "cache_prompt": True,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
+
+        t_start = time.perf_counter()
+        first_token_ms: Optional[float] = None
+        collected: List[str] = []
+        peek_buf = ""
+        streaming_text = not bool(allowed_names)
+        tc_acc: Dict[int, Dict[str, str]] = {}
+        cancelled = False
+
+        timeout = httpx.Timeout(self.settings.llama_cpp_timeout_seconds, connect=5.0)
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream(
+                    "POST",
+                    f"{self.base_url}/v1/chat/completions",
+                    json=payload,
+                ) as response:
+                    if response.status_code != 200:
+                        body = await response.aread()
+                        detail = body.decode("utf-8", errors="replace")[:400]
+                        raise LLMServiceError(
+                            f"llama.cpp returned HTTP {response.status_code}: {detail}"
+                        )
+
+                    async for line in response.aiter_lines():
+                        if cancel_event is not None and cancel_event.is_set():
+                            cancelled = True
+                            break
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+
+                        # 1. Native OpenAI `delta.tool_calls`
+                        raw_tcs = delta.get("tool_calls")
+                        if isinstance(raw_tcs, list) and raw_tcs:
+                            if first_token_ms is None:
+                                first_token_ms = (time.perf_counter() - t_start) * 1000.0
+                            streaming_text = False
+                            for tc in raw_tcs:
+                                idx = int(tc.get("index", 0))
+                                entry = tc_acc.setdefault(idx, {"name": "", "arguments": ""})
+                                fn = tc.get("function") or {}
+                                if fn.get("name"):
+                                    entry["name"] += str(fn["name"])
+                                if fn.get("arguments"):
+                                    entry["arguments"] += str(fn["arguments"])
+                            continue
+
+                        # 2. Content delta — peek briefly ONLY while prefix could be a Gemma/Python tool call
+                        token = delta.get("content")
+                        if not token:
+                            continue
+                        if first_token_ms is None:
+                            first_token_ms = (time.perf_counter() - t_start) * 1000.0
+                        collected.append(token)
+
+                        if tc_acc:
+                            continue
+
+                        if streaming_text:
+                            yield {
+                                "type": "delta",
+                                "token": token,
+                                "first_token_ms": round(first_token_ms, 2),
+                            }
+                        else:
+                            peek_buf += token
+                            if not _could_be_tool_call_prefix(peek_buf, allowed_names):
+                                streaming_text = True
+                                yield {
+                                    "type": "delta",
+                                    "token": peek_buf,
+                                    "first_token_ms": round(first_token_ms, 2),
+                                }
+                                peek_buf = ""
+        except httpx.ConnectError as exc:
+            raise LLMServiceError(
+                f"Cannot connect to local llama.cpp server at {self.base_url}. "
+                f"Start llama-server with {self.active_model_name} first."
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise LLMServiceError(
+                f"llama.cpp timed out after {self.settings.llama_cpp_timeout_seconds}s."
+            ) from exc
+
+        completion_ms = (time.perf_counter() - t_start) * 1000.0
+
+        if cancelled:
+            yield {
+                "type": "done",
+                "text": self.clean_response_text("".join(collected)),
+                "first_token_ms": round(first_token_ms or completion_ms, 2),
+                "completion_ms": round(completion_ms, 2),
+                "cancelled": True,
+            }
+            return
+
+        # Resolve native OpenAI `tool_calls` first
+        if tc_acc:
+            first_tc = tc_acc[min(tc_acc.keys())]
+            fn_name = first_tc["name"].strip()
+            raw_args = first_tc["arguments"].strip()
+            args_dict = _parse_gemma_brace_args(raw_args) if raw_args else {}
+            if fn_name in allowed_names:
+                logger.info("Gemma native OpenAI tool_call (%.1fms): %s(%s)", completion_ms, fn_name, args_dict)
+                yield {
+                    "type": "tool_call",
+                    "name": fn_name,
+                    "arguments": args_dict,
+                    "first_token_ms": round(first_token_ms or completion_ms, 2),
+                    "completion_ms": round(completion_ms, 2),
+                }
+                return
+
+        # Resolve Gemma 4 brace (`tool{...}`) or Python (`tool(...)`) inline tool call
+        full_raw = "".join(collected).strip()
+        parsed_inline = parse_native_llm_tool_call(full_raw, allowed_names)
+        if parsed_inline is not None:
+            fn_name, args_dict = parsed_inline
+            logger.info("Gemma native inline tool_call (%.1fms): %s(%s)", completion_ms, fn_name, args_dict)
+            yield {
+                "type": "tool_call",
+                "name": fn_name,
+                "arguments": args_dict,
+                "first_token_ms": round(first_token_ms or completion_ms, 2),
+                "completion_ms": round(completion_ms, 2),
+            }
+            return
+
+        # Flush any short buffered text that ended before exceeding the peek window
+        if peek_buf and not streaming_text:
+            yield {
+                "type": "delta",
+                "token": peek_buf,
+                "first_token_ms": round(first_token_ms or completion_ms, 2),
+            }
+
+        final_text = self.clean_response_text(full_raw)
+        if self.settings.log_conversation_text:
+            logger.info("LLM completed in %.1fms (ttft=%.1fms): %s", completion_ms, first_token_ms or 0.0, final_text)
+        yield {
+            "type": "done",
+            "text": final_text,
+            "first_token_ms": round(first_token_ms or completion_ms, 2),
+            "completion_ms": round(completion_ms, 2),
+            "cancelled": False,
+        }
+
+    async def handle_pending_hitl_approval_turn(
+        self,
+        user_text: str,
+        *,
+        session_id: str,
+        persona: Optional[str] = None,
+        has_screen: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """Deterministic Python Human-in-the-Loop approval gate (ONLY active when a command/webhook is pending).
+
+        Guarantees an unapproved shell command or write-mode n8n webhook can NEVER execute without
+        explicit user consent, while letting unrelated turns pass straight through to the LLM.
+        """
+        active_persona = self.tools_registry.get_active_persona(persona)
+        sys_ops = get_system_ops_manager()
+
+        pending = sys_ops.get_pending_approval(session_id)
+        if pending is not None:
+            decision = classify_approval_response(user_text)
+            if decision == "approve":
+                exec_res = await sys_ops.execute_approved_command(
+                    session_id,
+                    approval_id=pending.approval_id,
+                )
+                return {
+                    "kind": "command_executed",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": exec_res.display_summary or exec_res.spoken_summary,
+                    "spoken_text": exec_res.spoken_summary,
+                    "event_payload": exec_res.to_event_dict(),
+                    "approval_payload": {
+                        **pending.to_event_dict(),
+                        "status": "executed" if exec_res.ok else "failed",
+                        "exit_code": exec_res.exit_code,
+                        "stdout": exec_res.stdout,
+                        "stderr": exec_res.stderr,
+                    },
+                    "execution_result": exec_res,
+                }
+            if decision == "reject":
+                rejected = sys_ops.reject_pending_command(session_id, approval_id=pending.approval_id)
+                cmd_label = rejected.command if rejected else pending.command
+                return {
+                    "kind": "command_rejected",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": f"சரிங்க, `{cmd_label}` command-ஐ cancel பண்ணிட்டேன். எதுவும் execute ஆகல.",
+                    "spoken_text": "சரிங்க, அந்த command-ஐ cancel பண்ணிட்டேன். எதுவும் execute ஆகல.",
+                    "event_payload": {
+                        **(rejected.to_event_dict() if rejected else pending.to_event_dict()),
+                        "status": "rejected",
+                    },
+                }
+            if decision == "repeat":
+                return {
+                    "kind": "command_approval_request",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": format_approval_request_message(pending),
+                    "spoken_text": format_approval_spoken_message(pending, has_screen=has_screen),
+                    "event_payload": pending.to_event_dict(),
+                    "pending_approval": pending,
+                }
+
+        wh_mgr = get_n8n_approval_manager()
+        pending_wh = wh_mgr.get_pending(session_id)
+        if pending_wh is not None:
+            decision = classify_approval_response(user_text)
+            if decision == "approve":
+                consumed = wh_mgr.consume(session_id, approval_id=pending_wh.approval_id)
+                if consumed is not None:
+                    wh_res = await execute_n8n_webhook(
+                        consumed.webhook,
+                        user_text=consumed.user_text,
+                        params=consumed.params,
+                        session_id=session_id,
+                        persona=active_persona,
+                    )
+                    return {
+                        "kind": "n8n_webhook_result",
+                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                        "reply_text": wh_res.display_text,
+                        "spoken_text": wh_res.spoken_text,
+                        "event_payload": wh_res.to_event_dict(),
+                        "approval_payload": {
+                            **consumed.to_event_dict(),
+                            "status": "executed" if wh_res.ok else "failed",
+                        },
+                    }
+            elif decision == "reject":
+                rej_wh = wh_mgr.reject(session_id, approval_id=pending_wh.approval_id)
+                lbl = str((rej_wh or pending_wh).webhook.get("display_name") or "n8n action")
+                return {
+                    "kind": "command_rejected",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": f"சரிங்க, {lbl} cancel பண்ணிட்டேன். எதுவும் send ஆகல.",
+                    "spoken_text": f"சரிங்க, {lbl} cancel பண்ணிட்டேன். எதுவும் send ஆகல.",
+                    "event_payload": {
+                        **(rej_wh.to_event_dict() if rej_wh else pending_wh.to_event_dict()),
+                        "status": "rejected",
+                    },
+                }
+
+        return None
+
+    async def execute_llm_tool_call(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        *,
+        user_text: str,
+        session_id: str,
+        persona: Optional[str] = None,
+        has_screen: bool = True,
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Execute (autonomous read-only) or stage (HITL approval) a native tool call emitted by Gemma 4 E2B."""
+        active_persona = self.tools_registry.get_active_persona(persona)
+        if not self.tools_registry.is_tool_permitted(tool_name, active_persona):
+            logger.warning("Blocked unauthorized LLM tool call '%s' for persona '%s'", tool_name, active_persona)
+            return None
+
+        args = arguments if isinstance(arguments, dict) else {}
+
+        # 1. Autonomous Read-Only system metrics (date, time, CPU, RAM, disk)
+        if tool_name == "get_system_metrics":
+            raw_metrics = args.get("metrics")
+            if isinstance(raw_metrics, str):
+                req_keys = [m.strip() for m in raw_metrics.split(",") if m.strip()]
+            elif isinstance(raw_metrics, list):
+                req_keys = [str(m).strip() for m in raw_metrics if str(m).strip()]
+            else:
+                req_keys = ["all"]
+            disk_path = str(args.get("path") or "/").strip() or "/"
+            res = await asyncio.to_thread(fetch_system_metrics, req_keys, path=disk_path)
+            return {
+                "kind": "system_metrics",
+                "execution_mode": EXECUTION_MODE_AUTONOMOUS_READ_ONLY,
+                "reply_text": res.spoken_summary,
+                "spoken_text": res.spoken_summary,
+                "event_payload": res.to_event_dict(),
+                "metrics_result": res,
+            }
+
+        # 2. Human-in-the-Loop command execution (ALWAYS stage for explicit user approval — NEVER execute!)
+        if tool_name == "request_command_execution":
+            sys_ops = get_system_ops_manager()
+            ctx = sys_ops.get_context(session_id)
+            cmd = str(args.get("command") or "").strip()
+            if not cmd:
+                clarify = (
+                    "எந்த exact command இல்ல folder இல்ல package-க்கு action பண்ணணும்னு "
+                    "கொஞ்சம் தெளிவா சொல்லுங்க; உங்க approval வாங்காம நான் எதுவும் run பண்ண மாட்டேன்."
+                )
+                return {
+                    "kind": "command_clarification",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": clarify,
+                    "spoken_text": clarify,
+                    "event_payload": {"execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP, "status": "needs_clarification"},
+                }
+            # Expand `~` cleanly to the session's home directory and ensure `mkdir` uses `-p`
+            home_dir = ctx.home_dir or os.path.expanduser("~")
+            cmd = re.sub(r"(?<=\s)~(?=/|\s|$)", home_dir, cmd)
+            if re.match(r"^mkdir\s+(?!-p\b)", cmd):
+                cmd = re.sub(r"^mkdir\s+", "mkdir -p ", cmd, count=1)
+
+            summary = str(args.get("action_summary") or f"Execute {cmd}").strip()
+            raw_cat = str(args.get("category") or "system_command").strip().lower()
+            category: CommandCategory = (
+                raw_cat  # type: ignore[assignment]
+                if raw_cat in ("system_command", "directory_operation", "package_installation")
+                else "system_command"
+            )
+            staged = sys_ops.stage_command_approval(
+                session_id,
+                command=cmd,
+                action_summary=summary,
+                category=category,
+            )
+            return {
+                "kind": "command_approval_request",
+                "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                "reply_text": format_approval_request_message(staged),
+                "spoken_text": format_approval_spoken_message(staged, has_screen=has_screen),
+                "event_payload": staged.to_event_dict(),
+                "pending_approval": staged,
+            }
+
+        # 3. Any n8n webhook configured in `tools_config.json` / `/features` (check_email, send_whatsapp, send_telegram, custom)
+        wh = self.tools_registry.get_n8n_webhook(tool_name, persona=active_persona)
+        if wh is not None:
+            defaults = wh.get("default_params") if isinstance(wh.get("default_params"), dict) else {}
+            merged_params = {**defaults, **args}
+            # Normalize email params if check_email omitted optional values
+            if str(wh.get("channel") or "").lower() == "email" and str(wh.get("action") or "").lower() in ("check", "list", "search", "read"):
+                if "limit" in merged_params:
+                    try:
+                        merged_params["limit"] = max(1, min(20, int(merged_params["limit"])))
+                    except Exception:
+                        merged_params["limit"] = 5
+                if "unread_only" in merged_params and isinstance(merged_params["unread_only"], str):
+                    merged_params["unread_only"] = merged_params["unread_only"].strip().lower() not in ("false", "0", "no")
+
+            # Normalize & strictly validate `send_email` payloads before invoking n8n
+            if str(wh.get("channel") or "").lower() == "email" and str(wh.get("action") or "").lower() == "send":
+                to_clean, to_invalid = normalize_spoken_email_addresses(merged_params.get("to") or merged_params.get("recipient"))
+                cc_clean, cc_invalid = normalize_spoken_email_addresses(merged_params.get("cc"))
+                bcc_clean, bcc_invalid = normalize_spoken_email_addresses(merged_params.get("bcc"))
+                subj_clean = str(merged_params.get("subject") or "").strip()
+                body_clean = str(merged_params.get("body") or merged_params.get("message") or "").strip()
+
+                if not subj_clean or not body_clean:
+                    clarify = "முதல்ல email-க்கான subject மற்றும் content draft பண்ணி confirm பண்ணிக்கலாமா? என்ன விஷயம் எழுதணும்னு சொல்லுங்க."
+                    return {
+                        "kind": "command_clarification",
+                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                        "reply_text": clarify,
+                        "spoken_text": clarify,
+                        "event_payload": {"execution_mode": "validation", "status": "needs_draft"},
+                    }
+                if not to_clean:
+                    if to_invalid:
+                        clarify = (
+                            f"சாரிங்க, {', '.join(to_invalid)} சரியான email address மாதிரி தெரியல. "
+                            "To email address-ஐ தெளிவா சொல்லுங்க, அப்படியே Cc இல்ல Bcc இருந்தாலும் சொல்லுங்க."
+                        )
+                    else:
+                        clarify = "இந்த email-ஐ யாருக்கு அனுப்பணும்? To email address சொல்லுங்க, அப்படியே Cc இல்ல Bcc-ல யாரையாவது add பண்ணணுமா?"
+                    return {
+                        "kind": "command_clarification",
+                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                        "reply_text": clarify,
+                        "spoken_text": clarify,
+                        "event_payload": {"execution_mode": "validation", "status": "needs_recipient"},
+                    }
+                if cc_invalid or bcc_invalid:
+                    bad = ", ".join([*cc_invalid, *bcc_invalid])
+                    clarify = f"சாரிங்க, Cc இல்ல Bcc-ல சொன்ன {bad} சரியான email address மாதிரி தெரியல. மறுபடியும் தெளிவா சொல்லுங்க."
+                    return {
+                        "kind": "command_clarification",
+                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                        "reply_text": clarify,
+                        "spoken_text": clarify,
+                        "event_payload": {"execution_mode": "validation", "status": "invalid_cc_bcc"},
+                    }
+
+                # Anti-hallucination guard:
+                # 1. User MUST have spoken/typed an email address or domain cue (including Tamil+English STT like
+                #    "ராகுல் online 4 at gmail dot com") OR explicitly confirmed an address shown in history.
+                # 2. Block synthetic placeholder domains (user@example.com, a@b.com) unless literally typed by user.
+                user_utterances: List[str] = [user_text or ""]
+                if history:
+                    user_utterances.extend(
+                        str(m.get("content") or "")
+                        for m in history
+                        if isinstance(m, dict) and m.get("role") == "user"
+                    )
+                raw_user_blob_low = " ".join(user_utterances).lower()
+                has_email_cue = user_turns_contain_email_cue(user_utterances)
+                to_list = [addr.strip() for addr in to_clean.split(",") if addr.strip()]
+                has_unrequested_placeholder = any(
+                    is_placeholder_email_address(addr) and addr.lower() not in raw_user_blob_low
+                    for addr in to_list
+                )
+                if not has_email_cue or has_unrequested_placeholder:
+                    logger.warning(
+                        "Blocked send_email (has_email_cue=%s, placeholder=%s, to=%s)",
+                        has_email_cue,
+                        has_unrequested_placeholder,
+                        to_clean,
+                    )
+                    clarify = "கண்டிப்பாங்க! இந்த email-ஐ யாருக்கு அனுப்பணும்? To email address சொல்லுங்க; Cc இல்ல Bcc தேவைப்பட்டா அதையும் சொல்லுங்க."
+                    return {
+                        "kind": "command_clarification",
+                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                        "reply_text": clarify,
+                        "spoken_text": clarify,
+                        "event_payload": {"execution_mode": "validation", "status": "needs_recipient"},
+                    }
+                # Drop any placeholder CC/BCC that the user never typed
+                if cc_clean:
+                    cc_clean = ", ".join(
+                        a.strip()
+                        for a in cc_clean.split(",")
+                        if a.strip() and (not is_placeholder_email_address(a) or a.strip().lower() in raw_user_blob_low)
+                    )
+                if bcc_clean:
+                    bcc_clean = ", ".join(
+                        a.strip()
+                        for a in bcc_clean.split(",")
+                        if a.strip() and (not is_placeholder_email_address(a) or a.strip().lower() in raw_user_blob_low)
+                    )
+
+                merged_params = {
+                    **merged_params,
+                    "to": to_clean,
+                    "cc": cc_clean,
+                    "bcc": bcc_clean,
+                    "subject": subj_clean,
+                    "body": body_clean,
+                }
+
+            if str(wh.get("execution_mode") or "").lower() == EXECUTION_MODE_HUMAN_IN_THE_LOOP:
+                wh_mgr = get_n8n_approval_manager()
+                staged_wh = wh_mgr.stage(
+                    session_id,
+                    webhook=wh,
+                    params=merged_params,
+                    user_text=user_text,
+                    persona=active_persona,
+                )
+                d_name = str(wh.get("display_name") or wh.get("tool_name"))
+                return {
+                    "kind": "command_approval_request",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": (
+                        f"Approval தேவைங்க: {d_name} action-ஐ n8n webhook வழியா run பண்ணணும். "
+                        f"இதை proceed பண்ணட்டுமா? Approve பண்ண Yes சொல்லுங்க, இல்லனா Cancel சொல்லுங்க."
+                    ),
+                    "spoken_text": (
+                        f"Approval தேவைங்க. {d_name} run பண்ணட்டுமா? "
+                        f"Approve பண்ண Yes சொல்லுங்க, இல்லனா Cancel சொல்லுங்க."
+                    ),
+                    "event_payload": staged_wh.to_event_dict(),
+                }
+
+            wh_res = await execute_n8n_webhook(
+                wh,
+                user_text=user_text,
+                params=merged_params,
+                session_id=session_id,
+                persona=active_persona,
+            )
+            return {
+                "kind": "n8n_webhook_result",
+                "execution_mode": EXECUTION_MODE_AUTONOMOUS_READ_ONLY,
+                "reply_text": wh_res.display_text,
+                "spoken_text": wh_res.spoken_text,
+                "event_payload": wh_res.to_event_dict(),
+            }
+
+        return None
 
     async def stream_chat(
         self,

@@ -144,6 +144,9 @@ export interface N8nToolResultPayload {
     id?: string;
     from?: string;
     sender?: string;
+    to?: string;
+    cc?: string;
+    bcc?: string;
     subject?: string;
     title?: string;
     snippet?: string;
@@ -151,6 +154,7 @@ export interface N8nToolResultPayload {
     timestamp?: string;
     unread?: boolean;
   }>;
+  data?: Record<string, unknown>;
   duration_ms?: number;
   execution_mode?: string;
   error?: string | null;

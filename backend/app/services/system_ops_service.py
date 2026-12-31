@@ -540,11 +540,13 @@ _COMMAND_EXECUTION_PATTERNS = [
     ),
     # Package installation / removal / upgrade in English, Tanglish, or Tamil
     re.compile(
-        r"\b(install|uninstall|reinstall|upgrade|update|remove)\s+(the\s+|a\s+)?(package|packages|library|module|tool|app|software|\S+\s+package|\S+)\b",
+        r"\b(?:install|uninstall|reinstall)\s+(?:the\s+|a\s+)?(?:package|packages|library|module|tool|app|software|[A-Za-z0-9][A-Za-z0-9._+-]{1,32})\b|"
+        r"\b(?:upgrade|update|remove)\s+(?:the\s+|a\s+)?(?:package|packages|library|module|tool|app|software|system|apt|pip|npm)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(install|uninstall|apt|pip|npm|இன்ஸ்டால்|அன்இன்ஸ்டால்|அப்டேட்).{0,25}(பண்ணு|பண்ணுங்க|செய்|செய்யுங்க|package|பேக்கேஜ்)?",
+        r"(?:install|uninstall|apt(?:-get)?|pip3?|npm|இன்ஸ்டால்|அன்இன்ஸ்டால்).{0,25}(?:பண்ணு|பண்ணுங்க|செய்|செய்யுங்க|package|பேக்கேஜ்)|"
+        r"(?:package|பேக்கேஜ்|system|சிஸ்டம்).{0,18}(?:அப்டேட்|update|upgrade).{0,14}(?:பண்ணு|பண்ணுங்க|செய்|செய்யுங்க)",
         re.IGNORECASE,
     ),
     # Tamil/Tanglish command execution phrases
@@ -555,7 +557,10 @@ _COMMAND_EXECUTION_PATTERNS = [
 ]
 
 _NON_CMD_INSTALL_EXCLUSIONS = re.compile(
-    r"\b(what\s+is|explain|how\s+does|meaning\s+of|difference\s+between|tell\s+me\s+about)\b",
+    r"\b(?:what\s+is|explain|how\s+(?:does|to|do\s+i)|meaning\s+of|difference\s+between|tell\s+me\s+about|"
+    r"draft|compose|write\s+(?:an?\s+)?(?:email|mail|letter|message|note|essay|story|poem))\b|"
+    r"(?:email|mail|மெயில்|இமெயில்|லெட்டர்).{0,24}(?:draft|write|எழுது|எழுதி|எழுத|டிராஃப்ட்)|"
+    r"(?:எப்படி\s*(?:இன்ஸ்டால்|பண்ண|செய்ய))",
     re.IGNORECASE,
 )
 

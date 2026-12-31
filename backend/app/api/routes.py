@@ -676,10 +676,11 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                         return
 
                     if mem_state is None:
-                        sys_ops_res = await llm.handle_system_ops_turn(
+                        # 1. Deterministic Python HITL approval gate (only when a command/webhook is pending)
+                        sys_ops_res = await llm.handle_pending_hitl_approval_turn(
                             body.message,
                             session_id="http-chat",
-                            history=history,
+                            has_screen=True,
                         )
                         if sys_ops_res is not None:
                             s_reply = str(sys_ops_res.get("reply_text") or "").strip()
@@ -699,28 +700,58 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                             yield f"data: {json.dumps({'type': 'done', 'text': s_reply, 'system_ops': sys_ops_res.get('event_payload')}, ensure_ascii=False)}\n\n"
                             return
 
-                    if mem_state is None and llm.tools_registry.has_remote_webhook_tools():
-                        dyn = await llm.run_dynamic_persona_tool_turn(
+                        # 2. Single-pass native Gemma 4 E2B streaming with all permitted tools
+                        tool_call_ev = None
+                        async for ev in llm.stream_chat_with_tools(
                             body.message,
                             history=history,
                             temperature=body.temperature,
                             max_tokens=body.max_tokens,
-                        )
-                        if dyn is not None:
-                            dyn_reply, dyn_tool = dyn
-                            if dyn_tool is not None:
-                                yield f"data: {json.dumps({'type': 'booking_tool_result', 'result': dyn_tool.to_log_dict()}, ensure_ascii=False)}\n\n"
+                            cancel_event=cancel_event,
+                        ):
+                            if await request.is_disconnected():
+                                cancel_event.set()
+                                break
+                            if ev.get("type") == "tool_call":
+                                tool_call_ev = ev
+                                break
+                            if ev.get("type") == "done":
+                                log_conversation_event({
+                                    "event": "http_chat",
+                                    "session_id": "http-chat",
+                                    "persona": llm.tools_registry.get_active_persona(),
+                                    "llm_model": llm.active_model_name,
+                                    "user_text": body.message,
+                                    "assistant_text": str(ev.get("text") or ""),
+                                })
+                            yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+
+                        if tool_call_ev is not None:
+                            sys_ops_res = await llm.execute_llm_tool_call(
+                                str(tool_call_ev["name"]),
+                                dict(tool_call_ev.get("arguments") or {}),
+                                user_text=body.message,
+                                session_id="http-chat",
+                                has_screen=True,
+                                history=history,
+                            )
+                            s_reply = str((sys_ops_res or {}).get("reply_text") or "").strip()
+                            ev_payload = (sys_ops_res or {}).get("event_payload")
                             log_conversation_event({
                                 "event": "http_chat",
                                 "session_id": "http-chat",
                                 "persona": llm.tools_registry.get_active_persona(),
                                 "llm_model": llm.active_model_name,
                                 "user_text": body.message,
-                                "assistant_text": dyn_reply,
+                                "assistant_text": s_reply,
+                                "system_ops": {
+                                    "kind": (sys_ops_res or {}).get("kind"),
+                                    "execution_mode": (sys_ops_res or {}).get("execution_mode"),
+                                },
                             })
-                            yield f"data: {json.dumps({'type': 'delta', 'text': dyn_reply}, ensure_ascii=False)}\n\n"
-                            yield f"data: {json.dumps({'type': 'done', 'text': dyn_reply, 'tool': dyn_tool.to_log_dict() if dyn_tool else None}, ensure_ascii=False)}\n\n"
-                            return
+                            yield f"data: {json.dumps({'type': 'delta', 'text': s_reply}, ensure_ascii=False)}\n\n"
+                            yield f"data: {json.dumps({'type': 'done', 'text': s_reply, 'system_ops': ev_payload}, ensure_ascii=False)}\n\n"
+                        return
 
                     async for ev in llm.stream_chat(
                         body.message,
@@ -772,10 +803,11 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
         }
 
     if mem_state is None:
-        sys_ops_res = await llm.handle_system_ops_turn(
+        # 1. Deterministic Python HITL approval gate (only when a command/webhook is pending)
+        sys_ops_res = await llm.handle_pending_hitl_approval_turn(
             body.message,
             session_id="http-chat",
-            history=history,
+            has_screen=True,
         )
         if sys_ops_res is not None:
             s_reply = str(sys_ops_res.get("reply_text") or "").strip()
@@ -801,36 +833,88 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                 },
             }
 
-    if mem_state is None and llm.tools_registry.has_remote_webhook_tools():
+        # 2. Single-pass native Gemma 4 E2B call with all permitted tools
+        tool_call_ev = None
+        final_text = ""
+        first_ms = 0.0
+        comp_ms = 0.0
         async with queue.acquire("llm"):
             try:
-                dyn = await llm.run_dynamic_persona_tool_turn(
+                async for ev in llm.stream_chat_with_tools(
                     body.message,
                     history=history,
                     temperature=body.temperature,
                     max_tokens=body.max_tokens,
-                )
+                ):
+                    if ev.get("type") == "tool_call":
+                        tool_call_ev = ev
+                        first_ms = float(ev.get("first_token_ms") or 0.0)
+                        comp_ms = float(ev.get("completion_ms") or 0.0)
+                        break
+                    if ev.get("type") == "done":
+                        final_text = str(ev.get("text") or "")
+                        first_ms = float(ev.get("first_token_ms") or 0.0)
+                        comp_ms = float(ev.get("completion_ms") or 0.0)
             except LLMServiceError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
-        if dyn is not None:
-            dyn_reply, dyn_tool = dyn
+
+        if tool_call_ev is not None:
+            sys_ops_res = await llm.execute_llm_tool_call(
+                str(tool_call_ev["name"]),
+                dict(tool_call_ev.get("arguments") or {}),
+                user_text=body.message,
+                session_id="http-chat",
+                has_screen=True,
+                history=history,
+            )
+            s_reply = str((sys_ops_res or {}).get("reply_text") or "").strip()
             log_conversation_event({
                 "event": "http_chat",
                 "session_id": "http-chat",
                 "persona": llm.tools_registry.get_active_persona(),
                 "llm_model": llm.active_model_name,
                 "user_text": body.message,
-                "assistant_text": dyn_reply,
+                "assistant_text": s_reply,
+                "system_ops": {
+                    "kind": (sys_ops_res or {}).get("kind"),
+                    "execution_mode": (sys_ops_res or {}).get("execution_mode"),
+                },
             })
             return {
-                "reply": dyn_reply,
-                "tool": dyn_tool.to_log_dict() if dyn_tool else None,
+                "reply": s_reply,
+                "system_ops": (sys_ops_res or {}).get("event_payload"),
                 "persona": llm.tools_registry.get_active_persona(),
                 "model": llm.active_model_name,
                 "metrics": {
+                    "llm_first_token_ms": first_ms,
+                    "llm_completion_ms": comp_ms,
                     "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 },
             }
+
+        log_conversation_event({
+            "event": "http_chat",
+            "session_id": "http-chat",
+            "persona": llm.tools_registry.get_active_persona(),
+            "llm_model": llm.active_model_name,
+            "user_text": body.message,
+            "assistant_text": final_text,
+            "metrics": {
+                "llm_first_token_ms": first_ms,
+                "llm_completion_ms": comp_ms,
+                "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            },
+        })
+        return {
+            "reply": final_text,
+            "persona": llm.tools_registry.get_active_persona(),
+            "model": llm.active_model_name,
+            "metrics": {
+                "llm_first_token_ms": first_ms,
+                "llm_completion_ms": comp_ms,
+                "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            },
+        }
 
     async with queue.acquire("llm"):
         try:

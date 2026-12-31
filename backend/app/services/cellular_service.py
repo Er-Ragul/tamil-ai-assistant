@@ -545,6 +545,7 @@ class CellularCallSession:
                             emotion_id=settings.tts_emotion_id,
                             length_scale=settings.tts_length_scale,
                             phone_lang="en",
+                            force_lang="ta",
                             cancel_check=cancel_event.is_set,
                         ):
                             if cancel_event.is_set():
@@ -918,21 +919,52 @@ class CellularCallSession:
                     )
                     should_end_session = mem_state.action_code == "GOODBYE"
             else:
-                nlp_ctx_for_ops = None
-                if settings.nlp_state_processor_enabled:
-                    nlp_ctx_for_ops, _ = await llm.resolve_turn_state(user_text, persona=active_persona)
-                    metrics["nlp_state_ms"] = nlp_ctx_for_ops.latency_ms
-                    metrics["nlp_detected_state"] = nlp_ctx_for_ops.detected_state
-                    metrics["nlp_processor"] = nlp_ctx_for_ops.matched_via
-
-                sys_ops_res = await llm.handle_system_ops_turn(
+                # GENERAL_ASSISTANT: Zero NLP middleware!
+                # 1. Deterministic Python HITL approval gate (only when a command/webhook is pending)
+                sys_ops_res = await llm.handle_pending_hitl_approval_turn(
                     user_text,
                     session_id=self.call_id,
-                    history=self.history,
                     persona=active_persona,
-                    nlp_state_name=(nlp_ctx_for_ops.detected_state if nlp_ctx_for_ops is not None else None),
                     has_screen=False,
                 )
+
+                # 2. Single-pass native Gemma 4 E2B call with all permitted tools
+                if sys_ops_res is None:
+                    tool_call_ev: Optional[Dict[str, Any]] = None
+                    async with queue.acquire("llm"):
+                        if cancel_event.is_set():
+                            return
+                        async for ev in llm.stream_chat_with_tools(
+                            user_text,
+                            history=self.history,
+                            persona=active_persona,
+                            cancel_event=cancel_event,
+                        ):
+                            if cancel_event.is_set():
+                                return
+                            if ev["type"] == "tool_call":
+                                tool_call_ev = ev
+                                metrics["llm_first_token_ms"] = ev["first_token_ms"]
+                                metrics["llm_completion_ms"] = ev["completion_ms"]
+                                metrics["llm_tool_call"] = ev["name"]
+                            elif ev["type"] == "done":
+                                reply_text = str(ev.get("text") or "").strip()
+                                metrics["llm_first_token_ms"] = ev["first_token_ms"]
+                                metrics["llm_completion_ms"] = ev["completion_ms"]
+
+                    if tool_call_ev is not None:
+                        sys_ops_res = await llm.execute_llm_tool_call(
+                            str(tool_call_ev["name"]),
+                            dict(tool_call_ev.get("arguments") or {}),
+                            user_text=user_text,
+                            session_id=self.call_id,
+                            persona=active_persona,
+                            has_screen=False,
+                            history=self.history,
+                        )
+                    elif is_explicit_goodbye(user_text):
+                        should_end_session = True
+
                 if sys_ops_res is not None:
                     kind = str(sys_ops_res.get("kind") or "")
                     reply_text = str(sys_ops_res.get("spoken_text") or sys_ops_res.get("reply_text") or "").strip()
@@ -981,26 +1013,8 @@ class CellularCallSession:
                             "turn_id": turn_id,
                             "approval": ev_payload,
                         })
-                elif llm.tools_registry.has_remote_webhook_tools(persona=active_persona):
-                    async with queue.acquire("llm"):
-                        dyn = await llm.run_dynamic_persona_tool_turn(
-                            user_text,
-                            history=self.history,
-                            session_id=self.call_id,
-                        )
-                    if dyn is not None:
-                        reply_text, dyn_tool = dyn
-                        if dyn_tool is not None:
-                            tool_result_log = dyn_tool.to_log_dict()
-                    should_end_session = is_explicit_goodbye(user_text)
 
             if not reply_text:
-                nlp_ctx_for_llm = None
-                if not is_hospital and settings.nlp_state_processor_enabled:
-                    nlp_ctx_for_llm, _ = await llm.resolve_turn_state(user_text, persona=active_persona)
-                    metrics["nlp_state_ms"] = nlp_ctx_for_llm.latency_ms
-                    metrics["nlp_detected_state"] = nlp_ctx_for_llm.detected_state
-                    metrics["nlp_processor"] = nlp_ctx_for_llm.matched_via
                 async with queue.acquire("llm"):
                     if cancel_event.is_set():
                         return
@@ -1008,7 +1022,6 @@ class CellularCallSession:
                         user_text,
                         history=self.history,
                         memory_state=mem_state,
-                        state_context=nlp_ctx_for_llm,
                     )
                 reply_text = gen.text
                 metrics["llm_first_token_ms"] = gen.first_token_ms

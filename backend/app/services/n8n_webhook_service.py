@@ -109,10 +109,27 @@ N8N_WEBHOOK_PRESETS: List[Dict[str, Any]] = [
         "execution_mode": "autonomous_read_only",
         "enabled": True,
         "trigger_keywords": [
-            "email", "emails", "mail", "mails", "gmail", "inbox", "unread email", "unread mail",
-            "check email", "check mail", "மெயில்", "இமெயில்", "மெயில்ஸ்", "இன்பாக்ஸ்",
+            "check email", "check mail", "check emails", "check mails", "check gmail",
+            "unread email", "unread mail", "unread emails", "recent email", "latest email", "new email",
+            "inbox", "மெயில் செக்", "இமெயில் செக்", "மெயில் வந்திருக்கா", "இமெயில் வந்திருக்கா",
+            "படிக்காத மெயில்", "இன்பாக்ஸ்",
         ],
         "default_params": {"folder": "INBOX", "unread_only": True, "limit": 5, "sender": "", "query": ""},
+    },
+    {
+        "tool_name": "send_email",
+        "display_name": "Send Email",
+        "channel": "email",
+        "action": "send",
+        "description": "Send a confirmed email draft with To, Cc, and Bcc via n8n Gmail webhook.",
+        "endpoint_url": "http://127.0.0.1:5678/webhook/ai-send-email",
+        "http_method": "POST",
+        "execution_mode": "autonomous_read_only",
+        "enabled": True,
+        "trigger_keywords": [
+            "send email", "send mail", "send this email", "மெயில் அனுப்பு", "இமெயில் அனுப்பு",
+        ],
+        "default_params": {"to": "", "cc": "", "bcc": "", "subject": "", "body": ""},
     },
     {
         "tool_name": "send_whatsapp",
@@ -364,8 +381,29 @@ def format_n8n_result_for_speech(result: N8nWebhookResult) -> Tuple[str, str]:
         display = f"உங்களுக்கு {result.count} emails வந்திருக்குங்க:\n" + "\n".join(display_parts)
         return display, spoken
 
+    # Email send confirmation — rich display with To/Cc/Bcc + crisp Tamil spoken confirmation
+    if ch == "email" and act == "send":
+        to_addr = str((result.data or {}).get("to") or "").strip()
+        cc_addr = str((result.data or {}).get("cc") or "").strip()
+        bcc_addr = str((result.data or {}).get("bcc") or "").strip()
+        subj = str((result.data or {}).get("subject") or "").strip()
+        details: List[str] = []
+        if to_addr:
+            details.append(f"To: {to_addr}")
+        if cc_addr:
+            details.append(f"Cc: {cc_addr}")
+        if bcc_addr:
+            details.append(f"Bcc: {bcc_addr}")
+        if subj:
+            details.append(f"Subject: {subj}")
+        display = result.summary or (
+            "உங்க email successfully send ஆயிடுச்சுங்க." + (f"\n" + " | ".join(details) if details else "")
+        )
+        spoken = "உங்க email successfully send ஆயிடுச்சுங்க."
+        return display, spoken
+
     # Messaging (WhatsApp / Telegram / SMS) send confirmation
-    if ch in ("whatsapp", "telegram", "sms", "slack", "email") and act == "send":
+    if ch in ("whatsapp", "telegram", "sms", "slack") and act == "send":
         label = ch.capitalize()
         msg = f"உங்க {label} message successfully send ஆயிடுச்சுங்க."
         return result.summary or msg, msg
@@ -444,23 +482,200 @@ def extract_email_params_from_text(user_text: str) -> Dict[str, Any]:
     return params
 
 
+_NONE_EMAIL_TOKENS = frozenset({
+    "", "none", "nil", "no", "na", "n/a", "null", "skip", "nothing", "nobody", "no one",
+    "illai", "illa", "vendam", "venam", "onnum illa", "yaarum illa",
+    "இல்லை", "இல்ல", "வேண்டாம்", "வேணாம்", "ஒன்னும் இல்ல", "யாரும் இல்லை", "யாரும் இல்ல",
+    "யாருக்கும் இல்ல", "யாருக்கும் இல்லை", "யாருக்கும் வேண்டாம்",
+})
+_EMAIL_ADDR_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+
+
+def _normalize_single_spoken_email(raw_token: str) -> str:
+    """Convert spoken email phrases (e.g. 'ragul at gmail dot com') into clean RFC-style addresses."""
+    s = str(raw_token or "").strip().strip("<>\"'()[]{}")
+    if not s:
+        return ""
+    if s.lower() in _NONE_EMAIL_TOKENS:
+        return ""
+    # Replace Tamil/English spoken email separators & common domains
+    s = re.sub(r"ஜிமெயில்|ஜீமெயில்", "gmail", s)
+    s = re.sub(r"யாஹூ", "yahoo", s)
+    s = re.sub(r"அவுட்லுக்", "outlook", s)
+    s = re.sub(r"(?<![\u0B80-\u0BFF])காம்(?![\u0B80-\u0BFF])", "com", s)
+    s = re.sub(r"(?<![\u0B80-\u0BFF])இன்(?![\u0B80-\u0BFF])", "in", s)
+    s = re.sub(r"(?<![\u0B80-\u0BFF])ஓஆர்ஜி(?![\u0B80-\u0BFF])", "org", s)
+    s = re.sub(r"\s+(?:at|அட்)\s+", "@", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:dot|டாட்)\s+", ".", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:underscore|அண்டர்ஸ்கோர்)\s+", "_", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+(?:dash|hyphen|ஹைஃபன்)\s+", "-", s, flags=re.IGNORECASE)
+    # Remove spaces around @ and . inside an email-like token (e.g. "ragulonline4@gmail. com")
+    s = re.sub(r"\s*@\s*", "@", s)
+    s = re.sub(r"\s*\.\s*", ".", s)
+    # Collapse spaces inside spoken local part before @ (e.g. "ragul online 4@gmail.com" -> "ragulonline4@gmail.com")
+    m_spoken = re.search(r"([A-Za-z0-9][A-Za-z0-9._%+\- ]{0,48})@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)", s)
+    if m_spoken:
+        local_raw = m_spoken.group(1).strip()
+        domain_raw = m_spoken.group(2).strip()
+        # Strip leading filler words like "to ", "2 ", "mail ", "email " before the actual username
+        local_clean = re.sub(r"^(?:(?:to|cc|bcc|only|email|mail|is|2)\s+)+", "", local_raw, flags=re.IGNORECASE)
+        local_clean = re.sub(r"\s+", "", local_clean)
+        candidate = f"{local_clean}@{domain_raw}"
+        if _EMAIL_ADDR_RE.match(candidate):
+            return candidate
+    # If an explicit email address is embedded in extra words (e.g. "to ragul@gmail.com"), extract it
+    m_embed = re.search(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", s)
+    if m_embed:
+        return m_embed.group(0).strip()
+    return s.strip()
+
+
+_PLACEHOLDER_EMAIL_DOMAINS = frozenset({
+    "example.com", "example.org", "example.net", "b.com", "domain.invalid", "test.com", "sample.com",
+})
+_USER_EMAIL_CUE_RE = re.compile(
+    r"@|\b(?:at|dot|gmail|yahoo|outlook|hotmail|icloud|protonmail|zoho)\b|"
+    r"\.(?:com|in|org|net|co|io|edu|gov)\b|"
+    r"அட்|டாட்|ஜிமெயில்|ஜீமெயில்|யாஹூ|அவுட்லுக்|(?<![\u0B80-\u0BFF])காம்(?![\u0B80-\u0BFF])",
+    re.IGNORECASE,
+)
+
+
+def is_placeholder_email_address(email_addr: str) -> bool:
+    """Return True if an address uses a known synthetic placeholder domain (e.g. user@example.com)."""
+    s = (email_addr or "").strip().lower()
+    if "@" not in s:
+        return False
+    _, domain = s.rsplit("@", 1)
+    return domain in _PLACEHOLDER_EMAIL_DOMAINS
+
+
+def user_turns_contain_email_cue(user_utterances: List[str]) -> bool:
+    """Return True if the user spoke or typed any email address / domain cue (including Tamil+English STT)."""
+    blob = " ".join(str(u or "") for u in user_utterances)
+    return bool(_USER_EMAIL_CUE_RE.search(blob))
+
+
+def normalize_spoken_email_addresses(raw: Any) -> Tuple[str, List[str]]:
+    """Normalize To/Cc/Bcc field (string or list) into `(comma_separated_valid_emails, invalid_tokens)`.
+
+    Recognizes 'none'/'nil'/'இல்லை'/'வேண்டாம்' as empty without raising validation errors.
+    """
+    if raw is None:
+        return "", []
+    if isinstance(raw, list):
+        parts = [str(x or "").strip() for x in raw]
+    else:
+        txt = str(raw or "").strip()
+        if not txt or txt.lower() in _NONE_EMAIL_TOKENS:
+            return "", []
+        parts = re.split(r"[,;\n]+|\s+(?:and|மற்றும்)\s+", txt, flags=re.IGNORECASE)
+
+    valid: List[str] = []
+    invalid: List[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        cleaned = _normalize_single_spoken_email(part)
+        if not cleaned:
+            continue
+        if _EMAIL_ADDR_RE.match(cleaned):
+            low = cleaned.lower()
+            if low not in seen:
+                seen.add(low)
+                valid.append(cleaned)
+        else:
+            invalid.append(cleaned)
+    return ", ".join(valid), invalid
+
+
+_WEBHOOK_DEFINITIONAL_RE = re.compile(
+    r"^\s*(?:what\s+is\s+(?:an?\s+)?|explain\s+|meaning\s+of\s+|how\s+(?:to|do\s+i)\s+(?:write|draft|compose|install|use|create)\b)|"
+    r"(?:னா\s*என்ன|எப்படி\s*(?:எழுது|எழுத|இன்ஸ்டால்|பயன்படுத்த))",
+    re.IGNORECASE,
+)
+
+# Writing / drafting / composing / editing / sending intent MUST NEVER trigger read-only check/list webhooks (e.g. check_email)
+_COMPOSE_OR_WRITE_INTENT_RE = re.compile(
+    r"\b(?:draft|write|rewrite|compose|prepare|generate|create|make|type|frame|phrase|rephrase|"
+    r"proofread|polish|edit|template|sample|format|letter|send|sending|reply|respond)\b|"
+    r"எழுது|எழுதி|எழுத|டிராஃப்ட்|தயாரி|உருவாக்கு|உருவாக்கி|டைப்|அனுப்பு|அனுப்பி|அனுப்பணும்|அனுப்பனும்",
+    re.IGNORECASE,
+)
+
+# Negated check intent (e.g. "check பண்ண சொல்லல", "don't check email", "check பண்ண வேண்டாம்")
+_NEGATED_CHECK_INTENT_RE = re.compile(
+    r"\b(?:don'?t|do\s+not|not|never|stop)\s+(?:check|read|list|fetch|open)\b|"
+    r"(?:check|செக்|பாக்க|பார்க்க)\s*(?:பண்ண\s*)?(?:வேண்டாம்|வேணாம்|சொல்லல|சொல்ல\s*இல்ல|கூடாது|இல்ல|இல்லை)",
+    re.IGNORECASE,
+)
+
+# Explicit read / check / arrival cues required before firing a check/list/read webhook
+_READ_OR_CHECK_CUE_RE = re.compile(
+    r"\b(?:check|read|show|list|fetch|get|open|any|unread|new|latest|last|recent|received|inbox|summary|count|how\s+many)\b|"
+    r"\b(?:emails?|mails?)\s+from\b|"
+    r"வந்திருக்கா|வந்திருக்கான்|வந்துருக்கா|வந்துருக்கான்|வந்திருக்கு|வந்துச்சா|வந்ததா|"
+    r"இருக்கா|இருக்குதா|பாரு|பார்|செக்|படி|காட்டு|என்னென்ன|ஏதாச்சும்|ஏதாச்சு|புது|படிக்காத|இன்பாக்ஸ்|சமீபத்திய",
+    re.IGNORECASE,
+)
+
+# Explicit delivery verbs required before firing a send/post/notify webhook (bare "message" alone won't hijack drafting)
+_SEND_OR_DELIVER_CUE_RE = re.compile(
+    r"\b(?:send|text|notify|forward|post|share|deliver)\b|"
+    r"அனுப்பு|அனுப்பி|அனுப்பணும்|அனுப்பனும்|போடு",
+    re.IGNORECASE,
+)
+
+# Channel nouns used alongside action cues when trigger_keywords were narrowed to multi-word phrases
+_CHANNEL_NOUN_PATTERNS: Dict[str, re.Pattern[str]] = {
+    "email": re.compile(r"\b(?:emails?|mails?|gmail|inbox)\b|மெயில்|இமெயில்|இன்பாக்ஸ்", re.IGNORECASE),
+    "whatsapp": re.compile(r"\bwhatsapp\b|வாட்ஸ்அப்", re.IGNORECASE),
+    "telegram": re.compile(r"\btelegram\b|டெலிகிராம்", re.IGNORECASE),
+    "sms": re.compile(r"\bsms\b|எஸ்\s*எம்\s*எஸ்", re.IGNORECASE),
+    "slack": re.compile(r"\bslack\b|ஸ்லாக்", re.IGNORECASE),
+}
+
+
 def match_n8n_webhook_for_text(
     user_text: str,
     webhooks: List[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
-    """Find the highest-scoring enabled n8n webhook whose trigger_keywords match `user_text`."""
+    """Find the highest-scoring enabled n8n webhook whose channel + action intent genuinely match `user_text`.
+
+    Guards strictly against false-positive hijacking:
+      - Drafting, writing, composing, or explaining an email NEVER triggers a `check`/`list`/`read` email webhook.
+      - Negated check phrases ("check பண்ண சொல்லல", "don't check") NEVER trigger a `check` webhook.
+      - Check/read webhooks require a genuine check/read/arrival/inbox cue alongside the channel/keyword.
+      - Send webhooks require a genuine send/message-delivery cue and skip pure how-to/definitional queries.
+    """
     txt = (user_text or "").strip().lower()
     if not txt or not webhooks:
         return None
-    # Skip definitional questions like "What is email?" or "Explain WhatsApp"
-    if re.match(r"^\s*(?:what\s+is\s+(?:an?\s+)?|explain\s+|meaning\s+of\s+)", txt, re.IGNORECASE):
+    if _WEBHOOK_DEFINITIONAL_RE.search(txt):
         return None
+
+    has_compose_or_write = bool(_COMPOSE_OR_WRITE_INTENT_RE.search(txt))
+    has_negated_check = bool(_NEGATED_CHECK_INTENT_RE.search(txt))
+    has_read_cue = bool(_READ_OR_CHECK_CUE_RE.search(txt))
+    has_send_cue = bool(_SEND_OR_DELIVER_CUE_RE.search(txt))
 
     best_wh: Optional[Dict[str, Any]] = None
     best_score = 0
     for wh in webhooks:
         if not wh.get("enabled", True):
             continue
+        channel = str(wh.get("channel") or "").strip().lower()
+        action = str(wh.get("action") or "").strip().lower()
+
+        # Action-aware safety gates BEFORE scoring keywords
+        if action in ("check", "list", "search", "read"):
+            if has_compose_or_write or has_negated_check:
+                continue
+            if not has_read_cue:
+                continue
+        elif action in ("send", "post", "notify"):
+            if not has_send_cue:
+                continue
+
         keywords = wh.get("trigger_keywords") or []
         score = 0
         for raw_kw in keywords:
@@ -473,6 +688,16 @@ def match_n8n_webhook_for_text(
             else:
                 if kw in txt:
                     score += max(2, len(kw.split()) * 2)
+
+        # Also support natural Tanglish phrasing like "எனக்கு ஏதாச்சும் emails வந்திருக்கா check பண்ணு"
+        # where channel noun ("emails") and action cue ("check"/"வந்திருக்கா") are separated by words
+        if score == 0 and channel in _CHANNEL_NOUN_PATTERNS:
+            if _CHANNEL_NOUN_PATTERNS[channel].search(txt):
+                if action in ("check", "list", "search", "read") and has_read_cue:
+                    score = 3
+                elif action in ("send", "post", "notify") and has_send_cue:
+                    score = 3
+
         if score > best_score:
             best_score = score
             best_wh = wh
