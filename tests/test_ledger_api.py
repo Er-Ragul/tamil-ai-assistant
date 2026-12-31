@@ -85,32 +85,18 @@ def test_ledger_api_auth_gate_and_persistent_states_config_save(tmp_path: Path) 
         get_res = client.get("/api/ledger/config")
         assert get_res.status_code == 200
         cfg_data = get_res.json()["config"]
-        assert "RECEPTIONIST" in cfg_data["personas"]
-        assert len(cfg_data["personas"]["RECEPTIONIST"]["doctors"]) == 19
+        assert "GENERAL_ASSISTANT" in cfg_data["personas"]
 
-        # 5. Modify a state + add a custom doctor + save persistently to disk
-        cfg_data["personas"]["RECEPTIONIST"]["states"]["Lab Test Inquiry"] = {
-            "description": "Caller asks about blood or lab tests.",
-            "intent": "keep",
-            "decision": "lab_inquiry",
-            "priority": 75,
-            "keywords": ["lab test", "blood test", "ரத்த பரிசோதனை"],
-            "llm_context": "Share lab timings (7 AM to 8 PM).",
-            "templates": ["நம்ம hospital lab morning 7 AM-ல இருந்து 8 PM வரைக்கும் open-ஆ இருக்கும்."],
+        # 5. Modify a state + save persistently to disk
+        cfg_data["personas"]["GENERAL_ASSISTANT"]["states"]["Weather Inquiry"] = {
+            "description": "User asks about today's weather.",
+            "intent": "chat",
+            "decision": "keep",
+            "priority": 60,
+            "keywords": ["weather", "rain", "மழை", "வானிலை"],
+            "llm_context": "Respond helpfully about weather in concise spoken Tanglish.",
+            "templates": ["இன்னைக்கு வானிலை பத்தி என்ன தெரிஞ்சுக்கணும் சொல்லுங்க."],
         }
-        cfg_data["personas"]["RECEPTIONIST"]["hospital_timing"] = "7:30 AM - 9:30 PM"
-        cfg_data["personas"]["RECEPTIONIST"]["doctors"][0]["available"] = False
-        cfg_data["personas"]["RECEPTIONIST"]["doctors"][0]["available_timing"] = "10:00 AM - 1:00 PM"
-        cfg_data["personas"]["RECEPTIONIST"]["doctors"].append(
-            {
-                "name": "Dr. Kavitha R",
-                "department": "Pediatrics",
-                "available": True,
-                "available_timing": "9:30 AM - 4:30 PM",
-                "aliases": ["dr kavitha", "கவிதா"],
-                "specialty_keywords": ["pediatrics", "child doctor", "குழந்தை"],
-            }
-        )
 
         put_res = client.put("/api/ledger/config", json={"config": cfg_data})
         assert put_res.status_code == 200
@@ -118,15 +104,8 @@ def test_ledger_api_auth_gate_and_persistent_states_config_save(tmp_path: Path) 
 
         # Verify persisted on disk AND hot-reloaded into PersonaStatesRegistry
         on_disk = json.loads(tmp_cfg.read_text(encoding="utf-8"))
-        assert "Lab Test Inquiry" in on_disk["personas"]["RECEPTIONIST"]["states"]
-        assert on_disk["personas"]["RECEPTIONIST"]["hospital_timing"] == "7:30 AM - 9:30 PM"
-        assert on_disk["personas"]["RECEPTIONIST"]["doctors"][0]["available"] is False
-        assert on_disk["personas"]["RECEPTIONIST"]["doctors"][0]["available_timing"] == "10:00 AM - 1:00 PM"
-        assert len(on_disk["personas"]["RECEPTIONIST"]["doctors"]) == 20
-        assert tmp_reg.get_state_definition("Lab Test Inquiry", "RECEPTIONIST") is not None
-        assert len(tmp_reg.get_doctors("RECEPTIONIST")) == 20
-        assert tmp_reg.get_doctors("RECEPTIONIST")[0].available is False
-        assert tmp_reg.get_doctors("RECEPTIONIST")[0].available_timing == "10:00 AM - 1:00 PM"
+        assert "Weather Inquiry" in on_disk["personas"]["GENERAL_ASSISTANT"]["states"]
+        assert tmp_reg.get_state_definition("Weather Inquiry", "GENERAL_ASSISTANT") is not None
 
         # 6. Invalid schema is cleanly rejected with 400
         bad_save = client.put("/api/ledger/config", json={"config": {"personas": {}}})

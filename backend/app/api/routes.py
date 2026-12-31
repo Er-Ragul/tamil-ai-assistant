@@ -23,6 +23,11 @@ from app.config import (
 )
 from app.models.manager import get_model_manager
 from app.models.registry import LLM_MODEL_PRESETS, MODEL_SPECS
+from app.services.conversation_logger import (
+    get_conversation_log_path,
+    is_conversation_logging_enabled,
+    log_conversation_event,
+)
 from app.services.conversation_memory import build_hospital_memory_state
 from app.services.ledger_auth import (
     LEDGER_COOKIE_NAME,
@@ -31,6 +36,13 @@ from app.services.ledger_auth import (
     verify_ledger_session_token,
 )
 from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm_service
+from app.services.n8n_webhook_service import (
+    N8N_CONTRACT_VERSION,
+    N8N_WEBHOOK_PRESETS,
+    STANDARD_REQUEST_EXAMPLE,
+    STANDARD_RESPONSE_EXAMPLE,
+    execute_n8n_webhook,
+)
 from app.services.pipeline_queue import get_inference_queue
 from app.services.stt_service import STTServiceError, get_stt_service
 from app.services.tts_service import TTSServiceError, get_tts_service
@@ -75,6 +87,29 @@ class LedgerConfigUpdateRequest(BaseModel):
     config: Dict[str, Any]
 
 
+class N8nWebhookUpsertRequest(BaseModel):
+    tool_name: str = Field(..., min_length=1, max_length=80)
+    display_name: str = Field(default="", max_length=120)
+    channel: str = Field(default="automation", max_length=60)
+    action: str = Field(default="execute", max_length=60)
+    description: str = Field(default="", max_length=500)
+    endpoint_url: str = Field(..., min_length=8, max_length=500)
+    http_method: str = Field(default="POST", max_length=10)
+    execution_mode: str = Field(default="autonomous_read_only", max_length=40)
+    enabled: bool = Field(default=True)
+    auth_header: str = Field(default="Authorization", max_length=80)
+    auth_token: str = Field(default="", max_length=500)
+    timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
+    trigger_keywords: List[str] = Field(default_factory=list)
+    default_params: Dict[str, Any] = Field(default_factory=dict)
+    schema_override: Optional[Dict[str, Any]] = Field(default=None, alias="schema")
+
+
+class N8nWebhookTestRequest(BaseModel):
+    user_text: str = Field(default="Test webhook from Tamil Voice AI Features UI")
+    params: Dict[str, Any] = Field(default_factory=dict)
+
+
 def _get_live_ledger_auth_config() -> tuple[str, str, int]:
     try:
         fresh = reload_env_settings()
@@ -117,6 +152,7 @@ def _require_ledger_session(request: Request) -> Dict[str, Any]:
     return payload
 
 
+@router.post("/features/login")
 @router.post("/ledger/login")
 async def ledger_login(body: LedgerLoginRequest, response: Response) -> Dict[str, Any]:
     """Authenticate with the encrypted `LEDGER_PASSWORD_HASH` stored in `.env`."""
@@ -151,6 +187,7 @@ async def ledger_login(body: LedgerLoginRequest, response: Response) -> Dict[str
     }
 
 
+@router.get("/features/session")
 @router.get("/ledger/session")
 async def ledger_session_status(request: Request) -> Dict[str, Any]:
     """Check whether the caller currently has a valid `/ledger` session."""
@@ -173,6 +210,7 @@ async def ledger_session_status(request: Request) -> Dict[str, Any]:
     }
 
 
+@router.post("/features/logout")
 @router.post("/ledger/logout")
 async def ledger_logout(response: Response) -> Dict[str, Any]:
     """Clear the `/ledger` session cookie."""
@@ -180,6 +218,7 @@ async def ledger_logout(response: Response) -> Dict[str, Any]:
     return {"ok": True, "authenticated": False}
 
 
+@router.get("/features/config")
 @router.get("/ledger/config")
 async def get_ledger_states_config(request: Request) -> Dict[str, Any]:
     """Return the full `states_config.json` document for authenticated `/ledger` editing."""
@@ -197,6 +236,7 @@ async def get_ledger_states_config(request: Request) -> Dict[str, Any]:
     }
 
 
+@router.put("/features/config")
 @router.put("/ledger/config")
 async def save_ledger_states_config(
     body: LedgerConfigUpdateRequest,
@@ -219,6 +259,124 @@ async def save_ledger_states_config(
         "active_persona": reg.get_active_persona(),
         "file_path": str(path),
         "updated_at": updated_at,
+    }
+
+
+@router.get("/features/webhooks")
+async def list_feature_webhooks(request: Request, persona: Optional[str] = None) -> Dict[str, Any]:
+    """List all configured n8n webhooks & the Standard JSON Contract v1.0 for `/features`."""
+    _require_ledger_session(request)
+    reg = get_persona_tools_registry()
+    active = reg.get_active_persona(persona)
+    return {
+        "ok": True,
+        "active_persona": active,
+        "file_path": str(reg.config_path),
+        "contract_version": N8N_CONTRACT_VERSION,
+        "standard_request_example": STANDARD_REQUEST_EXAMPLE,
+        "standard_response_example": STANDARD_RESPONSE_EXAMPLE,
+        "presets": N8N_WEBHOOK_PRESETS,
+        "webhooks": reg.list_n8n_webhooks(active),
+    }
+
+
+@router.post("/features/webhooks")
+async def create_feature_webhook(
+    body: N8nWebhookUpsertRequest,
+    request: Request,
+    persona: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Add a new n8n webhook automation tool persistently to `tools_config.json`."""
+    _require_ledger_session(request)
+    reg = get_persona_tools_registry()
+    active = reg.get_active_persona(persona)
+    try:
+        saved = reg.upsert_n8n_webhook(body.model_dump(by_alias=True), persona=active)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "webhook": saved,
+        "webhooks": reg.list_n8n_webhooks(active),
+        "active_persona": active,
+    }
+
+
+@router.put("/features/webhooks/{tool_name}")
+async def update_feature_webhook(
+    tool_name: str,
+    body: N8nWebhookUpsertRequest,
+    request: Request,
+    persona: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Modify an existing n8n webhook automation tool in `tools_config.json`."""
+    _require_ledger_session(request)
+    reg = get_persona_tools_registry()
+    active = reg.get_active_persona(persona)
+    payload = body.model_dump(by_alias=True)
+    # If renamed, remove old tool_name cleanly after saving new entry
+    new_name = str(payload.get("tool_name") or tool_name).strip().lower()
+    try:
+        saved = reg.upsert_n8n_webhook(payload, persona=active)
+        if tool_name.strip().lower() != saved["tool_name"]:
+            reg.delete_n8n_webhook(tool_name, persona=active)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "webhook": saved,
+        "webhooks": reg.list_n8n_webhooks(active),
+        "active_persona": active,
+    }
+
+
+@router.delete("/features/webhooks/{tool_name}")
+async def delete_feature_webhook(
+    tool_name: str,
+    request: Request,
+    persona: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Delete an n8n webhook automation tool from `tools_config.json`."""
+    _require_ledger_session(request)
+    reg = get_persona_tools_registry()
+    active = reg.get_active_persona(persona)
+    deleted = reg.delete_n8n_webhook(tool_name, persona=active)
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"n8n webhook '{tool_name}' not found.")
+    return {
+        "ok": True,
+        "deleted": tool_name,
+        "webhooks": reg.list_n8n_webhooks(active),
+        "active_persona": active,
+    }
+
+
+@router.post("/features/webhooks/{tool_name}/test")
+async def test_feature_webhook(
+    tool_name: str,
+    body: N8nWebhookTestRequest,
+    request: Request,
+    persona: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Send a live Standard Contract v1.0 test POST to a configured n8n webhook."""
+    _require_ledger_session(request)
+    reg = get_persona_tools_registry()
+    active = reg.get_active_persona(persona)
+    wh = reg.get_n8n_webhook(tool_name, persona=active)
+    if wh is None:
+        raise HTTPException(status_code=404, detail=f"n8n webhook '{tool_name}' not found.")
+    res = await execute_n8n_webhook(
+        wh,
+        user_text=body.user_text,
+        params=body.params,
+        session_id="features-ui-test",
+        persona=active,
+    )
+    return {
+        "ok": res.ok,
+        "result": res.to_event_dict(),
+        "display_text": res.display_text,
+        "spoken_text": res.spoken_text,
     }
 
 
@@ -309,6 +467,8 @@ async def health_check() -> Dict[str, Any]:
         "llm_model": llm.active_model_name,
         "available_llm_presets": list(LLM_MODEL_PRESETS.keys()),
         "cellular_calls_enabled": enable_cellular_calls,
+        "log_conversation_text": is_conversation_logging_enabled(),
+        "conversation_log_file": str(get_conversation_log_path()),
         "user_response_wait_seconds": user_response_wait_seconds,
         "tts_speaker_id": tts_speaker_id,
         "tts_emotion_id": tts_emotion_id,
@@ -515,7 +675,31 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                         yield f"data: {json.dumps({'type': 'done', 'text': full_reply, 'booking_tool': booking_res.to_log_dict()}, ensure_ascii=False)}\n\n"
                         return
 
-                    if mem_state is None and llm.tools_registry.get_permitted_tool_names():
+                    if mem_state is None:
+                        sys_ops_res = await llm.handle_system_ops_turn(
+                            body.message,
+                            session_id="http-chat",
+                            history=history,
+                        )
+                        if sys_ops_res is not None:
+                            s_reply = str(sys_ops_res.get("reply_text") or "").strip()
+                            log_conversation_event({
+                                "event": "http_chat",
+                                "session_id": "http-chat",
+                                "persona": llm.tools_registry.get_active_persona(),
+                                "llm_model": llm.active_model_name,
+                                "user_text": body.message,
+                                "assistant_text": s_reply,
+                                "system_ops": {
+                                    "kind": sys_ops_res.get("kind"),
+                                    "execution_mode": sys_ops_res.get("execution_mode"),
+                                },
+                            })
+                            yield f"data: {json.dumps({'type': 'delta', 'text': s_reply}, ensure_ascii=False)}\n\n"
+                            yield f"data: {json.dumps({'type': 'done', 'text': s_reply, 'system_ops': sys_ops_res.get('event_payload')}, ensure_ascii=False)}\n\n"
+                            return
+
+                    if mem_state is None and llm.tools_registry.has_remote_webhook_tools():
                         dyn = await llm.run_dynamic_persona_tool_turn(
                             body.message,
                             history=history,
@@ -526,6 +710,14 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                             dyn_reply, dyn_tool = dyn
                             if dyn_tool is not None:
                                 yield f"data: {json.dumps({'type': 'booking_tool_result', 'result': dyn_tool.to_log_dict()}, ensure_ascii=False)}\n\n"
+                            log_conversation_event({
+                                "event": "http_chat",
+                                "session_id": "http-chat",
+                                "persona": llm.tools_registry.get_active_persona(),
+                                "llm_model": llm.active_model_name,
+                                "user_text": body.message,
+                                "assistant_text": dyn_reply,
+                            })
                             yield f"data: {json.dumps({'type': 'delta', 'text': dyn_reply}, ensure_ascii=False)}\n\n"
                             yield f"data: {json.dumps({'type': 'done', 'text': dyn_reply, 'tool': dyn_tool.to_log_dict() if dyn_tool else None}, ensure_ascii=False)}\n\n"
                             return
@@ -540,6 +732,15 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                         if await request.is_disconnected():
                             cancel_event.set()
                             break
+                        if ev.get("type") == "done":
+                            log_conversation_event({
+                                "event": "http_chat",
+                                "session_id": "http-chat",
+                                "persona": llm.tools_registry.get_active_persona(),
+                                "llm_model": llm.active_model_name,
+                                "user_text": body.message,
+                                "assistant_text": str(ev.get("text") or ""),
+                            })
                         yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
                 except LLMServiceError as exc:
                     yield f"data: {json.dumps({'type': 'error', 'error': str(exc)}, ensure_ascii=False)}\n\n"
@@ -570,7 +771,37 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
             },
         }
 
-    if mem_state is None and llm.tools_registry.get_permitted_tool_names():
+    if mem_state is None:
+        sys_ops_res = await llm.handle_system_ops_turn(
+            body.message,
+            session_id="http-chat",
+            history=history,
+        )
+        if sys_ops_res is not None:
+            s_reply = str(sys_ops_res.get("reply_text") or "").strip()
+            log_conversation_event({
+                "event": "http_chat",
+                "session_id": "http-chat",
+                "persona": llm.tools_registry.get_active_persona(),
+                "llm_model": llm.active_model_name,
+                "user_text": body.message,
+                "assistant_text": s_reply,
+                "system_ops": {
+                    "kind": sys_ops_res.get("kind"),
+                    "execution_mode": sys_ops_res.get("execution_mode"),
+                },
+            })
+            return {
+                "reply": s_reply,
+                "system_ops": sys_ops_res.get("event_payload"),
+                "persona": llm.tools_registry.get_active_persona(),
+                "model": llm.active_model_name,
+                "metrics": {
+                    "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                },
+            }
+
+    if mem_state is None and llm.tools_registry.has_remote_webhook_tools():
         async with queue.acquire("llm"):
             try:
                 dyn = await llm.run_dynamic_persona_tool_turn(
@@ -583,6 +814,14 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
         if dyn is not None:
             dyn_reply, dyn_tool = dyn
+            log_conversation_event({
+                "event": "http_chat",
+                "session_id": "http-chat",
+                "persona": llm.tools_registry.get_active_persona(),
+                "llm_model": llm.active_model_name,
+                "user_text": body.message,
+                "assistant_text": dyn_reply,
+            })
             return {
                 "reply": dyn_reply,
                 "tool": dyn_tool.to_log_dict() if dyn_tool else None,
@@ -604,6 +843,19 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
         except LLMServiceError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    log_conversation_event({
+        "event": "http_chat",
+        "session_id": "http-chat",
+        "persona": llm.tools_registry.get_active_persona(),
+        "llm_model": llm.active_model_name,
+        "user_text": body.message,
+        "assistant_text": res.text,
+        "metrics": {
+            "llm_first_token_ms": res.first_token_ms,
+            "llm_completion_ms": res.completion_ms,
+            "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        },
+    })
     return {
         "reply": res.text,
         "persona": llm.tools_registry.get_active_persona(),

@@ -19,6 +19,7 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     errorBanner,
     startListening,
     stopListening,
+    respondToCommandApproval,
   } = useVoiceAssistant();
 
   const handleToggleMic = () => {
@@ -29,11 +30,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
     }
   };
 
-  const handleOpenLedger = () => {
+  const handleOpenFeatures = () => {
     if (onNavigate) {
-      onNavigate("/ledger");
+      onNavigate("/features");
     } else {
-      window.location.href = "/ledger";
+      window.location.href = "/features";
     }
   };
 
@@ -57,11 +58,11 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
             <button
               type="button"
               className="cp-btn cp-btn-secondary"
-              onClick={handleOpenLedger}
-              title="Open State Ledger (states_config.json editor)"
+              onClick={handleOpenFeatures}
+              title="Open Features (States & n8n Webhooks manager)"
             >
               <SlidersHorizontal size={15} aria-hidden="true" />
-              <span>State Ledger</span>
+              <span>Features</span>
             </button>
           </div>
         </div>
@@ -82,7 +83,13 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
         </section>
 
         <main className="chat-window">
-          <TranscriptView messages={messages} callEnded={callEnded} />
+          <TranscriptView
+            messages={messages}
+            callEnded={callEnded}
+            onCommandApproval={(approvalId, decision) => {
+              void respondToCommandApproval(approvalId, decision);
+            }}
+          />
         </main>
 
         <footer className="mic-dock">

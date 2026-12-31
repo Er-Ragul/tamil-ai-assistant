@@ -715,6 +715,112 @@ export function useVoiceAssistant() {
         return;
       }
 
+      if (ev.type === "system_tool_result") {
+        if (ev.turn_id !== activeTurnIdRef.current) return;
+        const msgId = `assistant-${ev.turn_id}`;
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === msgId);
+          if (!exists) {
+            return [
+              ...prev,
+              {
+                id: msgId,
+                role: "assistant",
+                text: "",
+                timestamp: Date.now(),
+                streaming: true,
+                systemMetrics: ev.result,
+              },
+            ];
+          }
+          return prev.map((m) => (m.id === msgId ? { ...m, systemMetrics: ev.result } : m));
+        });
+        return;
+      }
+
+      if (ev.type === "command_approval_request") {
+        if (ev.turn_id !== activeTurnIdRef.current) return;
+        const msgId = `assistant-${ev.turn_id}`;
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === msgId);
+          if (!exists) {
+            return [
+              ...prev,
+              {
+                id: msgId,
+                role: "assistant",
+                text: "",
+                timestamp: Date.now(),
+                streaming: true,
+                commandApproval: ev.approval,
+              },
+            ];
+          }
+          return prev.map((m) => (m.id === msgId ? { ...m, commandApproval: ev.approval } : m));
+        });
+        return;
+      }
+
+      if (ev.type === "command_approval_resolved") {
+        const targetApprovalId = ev.approval?.approval_id;
+        if (targetApprovalId) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.commandApproval?.approval_id === targetApprovalId
+                ? { ...m, commandApproval: { ...m.commandApproval, ...ev.approval } }
+                : m
+            )
+          );
+        }
+        return;
+      }
+
+      if (ev.type === "system_command_result") {
+        if (ev.turn_id !== activeTurnIdRef.current) return;
+        const msgId = `assistant-${ev.turn_id}`;
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === msgId);
+          if (!exists) {
+            return [
+              ...prev,
+              {
+                id: msgId,
+                role: "assistant",
+                text: "",
+                timestamp: Date.now(),
+                streaming: true,
+                commandResult: ev.result,
+              },
+            ];
+          }
+          return prev.map((m) => (m.id === msgId ? { ...m, commandResult: ev.result } : m));
+        });
+        return;
+      }
+
+      if (ev.type === "n8n_tool_result") {
+        if (ev.turn_id !== activeTurnIdRef.current) return;
+        const msgId = `assistant-${ev.turn_id}`;
+        setMessages((prev) => {
+          const exists = prev.some((m) => m.id === msgId);
+          if (!exists) {
+            return [
+              ...prev,
+              {
+                id: msgId,
+                role: "assistant",
+                text: "",
+                timestamp: Date.now(),
+                streaming: true,
+                n8nResult: ev.result,
+              },
+            ];
+          }
+          return prev.map((m) => (m.id === msgId ? { ...m, n8nResult: ev.result } : m));
+        });
+        return;
+      }
+
       if (ev.type === "llm_delta") {
         if (ev.turn_id !== activeTurnIdRef.current) return;
         const msgId = `assistant-${ev.turn_id}`;
@@ -1177,6 +1283,50 @@ export function useVoiceAssistant() {
     [clearDrainTimer, resetBrowserStreamState]
   );
 
+  const respondToCommandApproval = useCallback(
+    async (approvalId: string, decision: "approve" | "reject") => {
+      if (!approvalId) return;
+      setErrorBanner(null);
+      if (!wsClientRef.current) return;
+      if (!wsClientRef.current.isConnected) {
+        const connected = await wsClientRef.current.waitUntilConnected(5000);
+        if (!connected) {
+          setErrorBanner("WebSocket connection is not ready yet.");
+          return;
+        }
+      }
+      clearDrainTimer();
+      clearSilenceTimer();
+      resetBrowserStreamState();
+      ttsRef.current?.stopPlayback();
+
+      const turnId = `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      activeTurnIdRef.current = turnId;
+      turnStartPerfRef.current = performance.now();
+      turnVadMsRef.current = undefined;
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `user-${turnId}`,
+          role: "user",
+          text: decision === "approve" ? "Approved command execution" : "Cancelled command execution",
+          timestamp: Date.now(),
+        },
+      ]);
+      stateRef.current = "GENERATING_RESPONSE";
+      setState("GENERATING_RESPONSE");
+
+      wsClientRef.current.sendCommandApproval(
+        turnId,
+        approvalId,
+        decision,
+        buildTurnSettingsPayload()
+      );
+    },
+    [clearDrainTimer, clearSilenceTimer, resetBrowserStreamState]
+  );
+
   const clearConversation = useCallback(() => {
     stopSpeakingAndCancel();
     audioObjectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
@@ -1234,6 +1384,7 @@ export function useVoiceAssistant() {
     stopListening,
     stopSpeakingAndCancel,
     sendTextMessage,
+    respondToCommandApproval,
     clearConversation,
     refreshModels,
     triggerLoadModel,

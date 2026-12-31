@@ -58,6 +58,27 @@ from app.services.conversation_memory import (
     parse_state_templates,
     render_state_template,
 )
+from app.services.n8n_webhook_service import (
+    execute_n8n_webhook,
+    extract_email_params_from_text,
+    get_n8n_approval_manager,
+    match_n8n_webhook_for_text,
+)
+from app.services.system_ops_service import (
+    CommandCategory,
+    EXECUTION_MODE_AUTONOMOUS_READ_ONLY,
+    EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+    classify_approval_response,
+    detect_command_execution_intent,
+    detect_readonly_metric_request,
+    fetch_system_metrics,
+    format_approval_request_message,
+    format_approval_spoken_message,
+    formulate_command_heuristically,
+    get_system_ops_manager,
+    infer_command_category,
+    sanitize_proposed_command,
+)
 
 TOOL_ACTION_CODES = frozenset(
     {
@@ -470,14 +491,34 @@ class LlamaCppLLMService:
         return messages
 
     @staticmethod
-    def clean_response_text(text: str) -> str:
-        """Strip internal reasoning tags/markdown and enforce clean Tamil punctuation."""
-        return normalize_tamil_punctuation(text)
+    def _scrub_foreign_scripts(text: str) -> str:
+        """Replace/strip stray Devanagari or other non-Tamil Indic scripts that small LLMs occasionally leak."""
+        if not text:
+            return ""
+        s = text
+        for hi, en in (
+            ("डायरेक्टरी", "directory"),
+            ("फ़ोल्डर", "folder"),
+            ("फोल्डर", "folder"),
+            ("सिस्टम", "system"),
+            ("कमांड", "command"),
+            ("पैकेज", "package"),
+        ):
+            if hi in s:
+                s = s.replace(hi, en)
+        s = re.sub(r"[\u0900-\u097F\u0980-\u0B7F\u0C00-\u0D7F]+", " ", s)
+        return re.sub(r"\s{2,}", " ", s).strip()
 
-    @staticmethod
-    def clean_streaming_chunk(text: str) -> str:
-        """Strip reasoning tags/markdown from a mid-stream TTS chunk without forcing terminal punctuation."""
+    @classmethod
+    def clean_response_text(cls, text: str) -> str:
+        """Strip internal reasoning tags/markdown/foreign scripts and enforce clean Tamil punctuation."""
+        return normalize_tamil_punctuation(cls._scrub_foreign_scripts(text))
+
+    @classmethod
+    def clean_streaming_chunk(cls, text: str) -> str:
+        """Strip reasoning tags/markdown/foreign scripts from a mid-stream TTS chunk without forcing terminal punctuation."""
         cleaned = _THOUGHT_TAG_RE.sub("", text or "")
+        cleaned = cls._scrub_foreign_scripts(cleaned)
         cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
         cleaned = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", cleaned, flags=re.MULTILINE)
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -1216,6 +1257,436 @@ class LlamaCppLLMService:
             tool_call_source=tool_source,
             tool_arguments=tool_args,
         )
+
+    async def formulate_system_command(
+        self,
+        user_text: str,
+        *,
+        session_id: str = "",
+        history: Optional[List[Dict[str, str]]] = None,
+        persona: Optional[str] = None,
+    ) -> Optional[Tuple[str, str, CommandCategory]]:
+        """Formulate an exact Linux shell command for Human-in-the-Loop approval.
+
+        NEVER executes any command. Uses fast deterministic heuristics with session
+        filesystem context (0 ms) first, then falls back to local LLM (`request_command_execution`
+        tool schema + strict JSON fallback) with live directory/path context for any
+        open-ended Linux voice automation task.
+        """
+        active_persona = self.tools_registry.get_active_persona(persona)
+        tool_spec = self.tools_registry.get_tool_spec("request_command_execution", persona=active_persona)
+        ctx = get_system_ops_manager().get_context(session_id) if session_id else None
+
+        # 1. Fast deterministic path with live session memory (0 ms latency)
+        heuristic = formulate_command_heuristically(user_text, ctx=ctx)
+        if heuristic is not None:
+            return heuristic
+
+        # 2. Local LLM formulation with live system context for arbitrary voice automation commands
+        ctx_block = ctx.summary_for_llm() if ctx is not None else ""
+        sys_prompt = (
+            "You translate a user's Tamil, Tanglish, or English voice automation request into ONE exact Linux shell "
+            "command for Human-in-the-Loop approval. NEVER execute anything.\n"
+            f"{ctx_block}\n"
+            "Rules:\n"
+            "- Write `action_summary` as a SHORT English phrase (max 8 words, e.g. 'List files in /home/super/hello').\n"
+            "- Choose `category`: 'directory_operation', 'package_installation', or 'system_command'.\n"
+            "- If the user says 'that folder', 'recent folder', or has a minor speech-to-text typo of a real folder, "
+            "use the matching path from System Context above.\n"
+            "- Use safe Debian/Linux flags (e.g., `mkdir -p`, `ls -la`, `sudo apt-get install -y`, `pip install`).\n"
+            "Call `request_command_execution` OR reply ONLY with raw JSON: "
+            '{"command": "...", "action_summary": "...", "category": "..."}.'
+        )
+        msgs: List[Dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+        for turn in (history or [])[-4:]:
+            role = turn.get("role")
+            content = (turn.get("content") or "").strip()
+            if role in ("user", "assistant") and content:
+                msgs.append({"role": role, "content": content})
+        msgs.append({"role": "user", "content": user_text.strip()})
+
+        def _extract_cmd_tuple(resp_json: Dict[str, Any]) -> Optional[Tuple[str, str, CommandCategory]]:
+            fn_name, parsed_args, _src = parse_gemma_tool_call(resp_json)
+            if fn_name == "request_command_execution" and isinstance(parsed_args, dict):
+                cmd = sanitize_proposed_command(str(parsed_args.get("command") or ""))
+                summary = str(parsed_args.get("action_summary") or "").strip()
+                raw_cat = str(parsed_args.get("category") or "").strip().lower()
+                if cmd:
+                    cat: CommandCategory = (
+                        raw_cat  # type: ignore[assignment]
+                        if raw_cat in ("system_command", "directory_operation", "package_installation")
+                        else infer_command_category(cmd)
+                    )
+                    return cmd, (summary or f"Run `{cmd}`"), cat
+            msg_txt = (((resp_json.get("choices") or [{}])[0]).get("message") or {}).get("content") or ""
+            loose = _parse_loose_gemma_object(str(msg_txt))
+            if isinstance(loose, dict) and loose.get("command"):
+                cmd = sanitize_proposed_command(str(loose.get("command") or ""))
+                summary = str(loose.get("action_summary") or "").strip()
+                raw_cat = str(loose.get("category") or "").strip().lower()
+                if cmd:
+                    cat = (
+                        raw_cat  # type: ignore[assignment]
+                        if raw_cat in ("system_command", "directory_operation", "package_installation")
+                        else infer_command_category(cmd)
+                    )
+                    return cmd, (summary or f"Run `{cmd}`"), cat
+            return None
+
+        try:
+            timeout = httpx.Timeout(min(15.0, self.settings.llama_cpp_timeout_seconds), connect=3.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                if tool_spec is not None:
+                    payload: Dict[str, Any] = {
+                        "model": self.active_model_name,
+                        "messages": msgs,
+                        "tools": [tool_spec],
+                        "tool_choice": "auto",
+                        "temperature": 0.0,
+                        "max_tokens": 160,
+                        "stream": False,
+                        "chat_template_kwargs": {"enable_thinking": False},
+                    }
+                    resp = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
+                    if resp.status_code == 200:
+                        parsed = _extract_cmd_tuple(resp.json())
+                        if parsed is not None:
+                            return parsed
+
+                # Reliable JSON-only second chance when small local model skipped tool_calls syntax
+                json_payload: Dict[str, Any] = {
+                    "model": self.active_model_name,
+                    "messages": msgs + [
+                        {
+                            "role": "user",
+                            "content": 'Output ONLY valid JSON with keys "command", "action_summary", "category". No other text.',
+                        }
+                    ],
+                    "temperature": 0.0,
+                    "max_tokens": 140,
+                    "stream": False,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                }
+                resp2 = await client.post(f"{self.base_url}/v1/chat/completions", json=json_payload)
+                if resp2.status_code == 200:
+                    parsed2 = _extract_cmd_tuple(resp2.json())
+                    if parsed2 is not None:
+                        return parsed2
+        except Exception as exc:
+            logger.warning("LLM command formulation unavailable (%s).", exc)
+
+        return None
+
+    async def extract_n8n_webhook_params(
+        self,
+        webhook: Dict[str, Any],
+        user_text: str,
+        *,
+        history: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
+        """Extract structured function-call parameters for an n8n webhook (fast path for email + LLM tool call for any custom/messaging webhook)."""
+        channel = str(webhook.get("channel") or "").strip().lower()
+        action = str(webhook.get("action") or "").strip().lower()
+        if channel == "email" and action in ("check", "list", "search", "read"):
+            return extract_email_params_from_text(user_text)
+
+        defaults = webhook.get("default_params") if isinstance(webhook.get("default_params"), dict) else {}
+        tool_name = str(webhook.get("tool_name") or "n8n_webhook")
+        tool_spec = webhook.get("schema")
+        if isinstance(tool_spec, dict) and tool_spec.get("function"):
+            msgs: List[Dict[str, str]] = [
+                {
+                    "role": "system",
+                    "content": (
+                        f"Extract parameters for the `{tool_name}` n8n automation tool from the user's Tamil/Tanglish/English request. "
+                        f"Call `{tool_name}` with clean extracted arguments."
+                    ),
+                }
+            ]
+            for turn in (history or [])[-3:]:
+                role = turn.get("role")
+                content = (turn.get("content") or "").strip()
+                if role in ("user", "assistant") and content:
+                    msgs.append({"role": role, "content": content})
+            msgs.append({"role": "user", "content": user_text.strip()})
+            payload: Dict[str, Any] = {
+                "model": self.active_model_name,
+                "messages": msgs,
+                "tools": [tool_spec],
+                "tool_choice": "auto",
+                "temperature": 0.0,
+                "max_tokens": 160,
+                "stream": False,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            try:
+                timeout = httpx.Timeout(min(12.0, self.settings.llama_cpp_timeout_seconds), connect=3.0)
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    resp = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
+                if resp.status_code == 200:
+                    fn_name, parsed_args, _ = parse_gemma_tool_call(resp.json())
+                    if fn_name == tool_name and isinstance(parsed_args, dict):
+                        return {**defaults, **parsed_args}
+            except Exception as exc:
+                logger.debug("LLM n8n param extraction skipped for %s (%s); using defaults.", tool_name, exc)
+
+        return {**defaults, "query": user_text.strip()}
+
+    async def handle_system_ops_turn(
+        self,
+        user_text: str,
+        *,
+        session_id: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        persona: Optional[str] = None,
+        nlp_state_name: Optional[str] = None,
+        has_screen: bool = True,
+    ) -> Optional[Dict[str, Any]]:
+        """Handle Autonomous Read-Only metrics and Human-in-the-Loop command execution turns.
+
+        Returns `None` for normal conversational chat so callers stream via `stream_chat()`.
+        Provides both `reply_text` (exact text for UI/transcript) and `spoken_text`
+        (natural TTS-friendly Tamil/Tanglish without raw shell flags or hex IDs).
+        """
+        active_persona = self.tools_registry.get_active_persona(persona)
+        sys_ops = get_system_ops_manager()
+
+        # 1. Check active pending Human-in-the-Loop command approval FIRST
+        pending = sys_ops.get_pending_approval(session_id)
+        if pending is not None:
+            decision = classify_approval_response(user_text)
+            if decision == "approve":
+                exec_res = await sys_ops.execute_approved_command(
+                    session_id,
+                    approval_id=pending.approval_id,
+                )
+                return {
+                    "kind": "command_executed",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": exec_res.display_summary or exec_res.spoken_summary,
+                    "spoken_text": exec_res.spoken_summary,
+                    "event_payload": exec_res.to_event_dict(),
+                    "approval_payload": {
+                        **pending.to_event_dict(),
+                        "status": "executed" if exec_res.ok else "failed",
+                        "exit_code": exec_res.exit_code,
+                        "stdout": exec_res.stdout,
+                        "stderr": exec_res.stderr,
+                    },
+                    "execution_result": exec_res,
+                }
+            if decision == "reject":
+                rejected = sys_ops.reject_pending_command(session_id, approval_id=pending.approval_id)
+                cmd_label = rejected.command if rejected else pending.command
+                return {
+                    "kind": "command_rejected",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": f"சரிங்க, `{cmd_label}` command-ஐ cancel பண்ணிட்டேன். எதுவும் execute ஆகல.",
+                    "spoken_text": "சரிங்க, அந்த command-ஐ cancel பண்ணிட்டேன். எதுவும் execute ஆகல.",
+                    "event_payload": {
+                        **(rejected.to_event_dict() if rejected else pending.to_event_dict()),
+                        "status": "rejected",
+                    },
+                }
+            if decision == "repeat":
+                return {
+                    "kind": "command_approval_request",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": format_approval_request_message(pending),
+                    "spoken_text": format_approval_spoken_message(pending, has_screen=has_screen),
+                    "event_payload": pending.to_event_dict(),
+                    "pending_approval": pending,
+                }
+            # decision == "unrelated": NEVER execute the pending command accidentally; fall through safely.
+
+        # 1a. Check active pending Human-in-the-Loop n8n webhook approval (e.g. WhatsApp/Telegram send)
+        wh_mgr = get_n8n_approval_manager()
+        pending_wh = wh_mgr.get_pending(session_id)
+        if pending_wh is not None:
+            decision = classify_approval_response(user_text)
+            if decision == "approve":
+                consumed = wh_mgr.consume(session_id, approval_id=pending_wh.approval_id)
+                if consumed is not None:
+                    wh_res = await execute_n8n_webhook(
+                        consumed.webhook,
+                        user_text=consumed.user_text,
+                        params=consumed.params,
+                        session_id=session_id,
+                        persona=active_persona,
+                    )
+                    return {
+                        "kind": "n8n_webhook_result",
+                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                        "reply_text": wh_res.display_text,
+                        "spoken_text": wh_res.spoken_text,
+                        "event_payload": wh_res.to_event_dict(),
+                        "approval_payload": {
+                            **consumed.to_event_dict(),
+                            "status": "executed" if wh_res.ok else "failed",
+                        },
+                    }
+            elif decision == "reject":
+                rej_wh = wh_mgr.reject(session_id, approval_id=pending_wh.approval_id)
+                lbl = str((rej_wh or pending_wh).webhook.get("display_name") or "n8n action")
+                return {
+                    "kind": "command_rejected",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": f"சரிங்க, {lbl} cancel பண்ணிட்டேன். எதுவும் send ஆகல.",
+                    "spoken_text": f"சரிங்க, {lbl} cancel பண்ணிட்டேன். எதுவும் send ஆகல.",
+                    "event_payload": {
+                        **(rej_wh.to_event_dict() if rej_wh else pending_wh.to_event_dict()),
+                        "status": "rejected",
+                    },
+                }
+
+        # 1b. Direct creator inquiry (guaranteed accurate reply from states_config.json without LLM bias)
+        if nlp_state_name == "Creator Inquiry" or re.search(
+            r"(who\s+(?:developed|created|built|made)\s+you|who\s+is\s+your\s+(?:creator|developer)|"
+            r"(?:உன்னை|உன்ன|உங்களை|உங்கள|உன்|உங்க).{0,24}(?:உருவாக்க|செஞ்ச|பண்ண|develop|டெவலப்|create|creator|developer)|"
+            r"(?:யார்|yaar).{0,14}(?:உன்னை|உன்ன|உங்களை|உங்கள).{0,18}(?:உருவாக்க|செஞ்ச|பண்ண|develop|டெவலப்|create)|"
+            r"(?:unnai|unna|ungala|unga).{0,22}(?:uruvaak|develop|create|build|made|creator|developer))",
+            user_text or "",
+            re.IGNORECASE,
+        ):
+            tpls = self.states_registry.get_state_templates(
+                persona=active_persona,
+                ai_title=self.settings.ai_title,
+            )
+            creator_reply = (tpls.get("Creator Inquiry") or ["என்னை உருவாக்கியது Mr. Ragul."])[0]
+            return {
+                "kind": "creator_inquiry",
+                "execution_mode": "direct_state",
+                "reply_text": creator_reply,
+                "spoken_text": creator_reply,
+                "event_payload": {"state": "Creator Inquiry"},
+            }
+
+        # 1c. Direct nickname inquiry (so the assistant proudly shares its nicknames கசிபு / இரண்ய)
+        if nlp_state_name == "Nickname Inquiry" or re.search(
+            r"(nickname|செல்லப்\s*பேர்|செல்ல\s*பேர்|short\s+name|எப்படி\s+கூப்பிடலாம்|என்ன\s+கூப்பிடலாம்)",
+            user_text or "",
+            re.IGNORECASE,
+        ):
+            tpls = self.states_registry.get_state_templates(
+                persona=active_persona,
+                ai_title=self.settings.ai_title,
+            )
+            nick_reply = (
+                tpls.get("Nickname Inquiry")
+                or ["என் பேர் இரண்யகசிபுங்க, ஆனா நீங்க என்ன கசிபு இல்ல இரண்ய-ன்னு கூப்பிடலாம்."]
+            )[0]
+            return {
+                "kind": "nickname_inquiry",
+                "execution_mode": "direct_state",
+                "reply_text": nick_reply,
+                "spoken_text": nick_reply,
+                "event_payload": {"state": "Nickname Inquiry"},
+            }
+
+        # 2. Autonomous Read-Only Operations: live date, time, CPU, RAM, disk space (NO confirmation)
+        #    ONLY return the exact metric(s) requested — NEVER blindly dump all 5 metrics on a keyword match!
+        if self.tools_registry.is_tool_permitted("get_system_metrics", active_persona):
+            metric_match = detect_readonly_metric_request(user_text)
+            if metric_match is not None:
+                req_keys, disk_path = metric_match
+                res = await asyncio.to_thread(fetch_system_metrics, req_keys, path=disk_path)
+                return {
+                    "kind": "system_metrics",
+                    "execution_mode": EXECUTION_MODE_AUTONOMOUS_READ_ONLY,
+                    "reply_text": res.spoken_summary,
+                    "spoken_text": res.spoken_summary,
+                    "event_payload": res.to_event_dict(),
+                    "metrics_result": res,
+                }
+
+        # 2b. Standardized n8n Webhook Automations (Email check, WhatsApp, Telegram, or any webhook configured in /features)
+        n8n_webhooks = self.tools_registry.list_n8n_webhooks(active_persona)
+        matched_wh = match_n8n_webhook_for_text(user_text, n8n_webhooks)
+        if matched_wh is not None:
+            wh_params = await self.extract_n8n_webhook_params(
+                matched_wh,
+                user_text,
+                history=history,
+            )
+            if str(matched_wh.get("execution_mode") or "").lower() == EXECUTION_MODE_HUMAN_IN_THE_LOOP:
+                staged_wh = wh_mgr.stage(
+                    session_id,
+                    webhook=matched_wh,
+                    params=wh_params,
+                    user_text=user_text,
+                    persona=active_persona,
+                )
+                d_name = str(matched_wh.get("display_name") or matched_wh.get("tool_name"))
+                return {
+                    "kind": "command_approval_request",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": (
+                        f"Approval தேவைங்க: {d_name} action-ஐ n8n webhook வழியா run பண்ணணும். "
+                        f"இதை proceed பண்ணட்டுமா? Approve பண்ண Yes சொல்லுங்க, இல்லனா Cancel சொல்லுங்க."
+                    ),
+                    "spoken_text": (
+                        f"Approval தேவைங்க. {d_name} run பண்ணட்டுமா? "
+                        f"Approve பண்ண Yes சொல்லுங்க, இல்லனா Cancel சொல்லுங்க."
+                    ),
+                    "event_payload": staged_wh.to_event_dict(),
+                }
+
+            wh_res = await execute_n8n_webhook(
+                matched_wh,
+                user_text=user_text,
+                params=wh_params,
+                session_id=session_id,
+                persona=active_persona,
+            )
+            return {
+                "kind": "n8n_webhook_result",
+                "execution_mode": EXECUTION_MODE_AUTONOMOUS_READ_ONLY,
+                "reply_text": wh_res.display_text,
+                "spoken_text": wh_res.spoken_text,
+                "event_payload": wh_res.to_event_dict(),
+            }
+
+        # 3. Human-in-the-Loop Command Proposal: formulate exact command & ask approval (ZERO execution!)
+        if self.tools_registry.is_tool_permitted("request_command_execution", active_persona):
+            if detect_command_execution_intent(user_text):
+                formulated = await self.formulate_system_command(
+                    user_text,
+                    session_id=session_id,
+                    history=history,
+                    persona=active_persona,
+                )
+                if formulated is None:
+                    clarify = (
+                        "எந்த exact command இல்ல folder இல்ல package-க்கு action பண்ணணும்னு "
+                        "கொஞ்சம் தெளிவா சொல்லுங்க; உங்க approval வாங்காம நான் எதுவும் run பண்ண மாட்டேன்."
+                    )
+                    return {
+                        "kind": "command_clarification",
+                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                        "reply_text": clarify,
+                        "spoken_text": clarify,
+                        "event_payload": {
+                            "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                            "status": "needs_clarification",
+                        },
+                    }
+                cmd, summary, category = formulated
+                staged = sys_ops.stage_command_approval(
+                    session_id,
+                    command=cmd,
+                    action_summary=summary,
+                    category=category,
+                )
+                return {
+                    "kind": "command_approval_request",
+                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+                    "reply_text": format_approval_request_message(staged),
+                    "spoken_text": format_approval_spoken_message(staged, has_screen=has_screen),
+                    "event_payload": staged.to_event_dict(),
+                    "pending_approval": staged,
+                }
+
+        return None
 
     async def run_dynamic_persona_tool_turn(
         self,

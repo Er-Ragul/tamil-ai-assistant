@@ -76,7 +76,7 @@ class PersonaToolsRegistry:
             if not self._cached_config:
                 self._cached_config = {
                     "version": "1.0",
-                    "default_persona": "RECEPTIONIST",
+                    "default_persona": "GENERAL_ASSISTANT",
                     "persona_aliases": dict(DEFAULT_PERSONA_ALIASES),
                     "personas": {},
                 }
@@ -91,7 +91,7 @@ class PersonaToolsRegistry:
             for k, v in cfg_aliases.items():
                 if isinstance(k, str) and isinstance(v, str):
                     aliases[k.strip().upper()] = v.strip().upper()
-        default_p = str(cfg.get("default_persona") or "RECEPTIONIST").strip().upper()
+        default_p = str(cfg.get("default_persona") or "GENERAL_ASSISTANT").strip().upper()
         cleaned = (raw_persona or "").strip().upper()
         if not cleaned:
             cleaned = default_p
@@ -185,6 +185,229 @@ class PersonaToolsRegistry:
             if spec:
                 specs.append(spec)
         return specs
+
+    def get_tool_execution_mode(self, tool_name: str, persona: Optional[str] = None) -> str:
+        """Return a permitted tool's configured execution_mode (e.g. autonomous_read_only, human_in_the_loop)."""
+        entry = self.get_tool_entry(tool_name, persona)
+        if not entry:
+            return ""
+        return str(entry.get("execution_mode") or "").strip().lower()
+
+    def has_remote_webhook_tools(self, persona: Optional[str] = None) -> bool:
+        """Return True if the persona has legacy non-standard external HTTP webhook tools."""
+        for name in self.get_permitted_tool_names(persona):
+            entry = self.get_tool_entry(name, persona)
+            if not entry:
+                continue
+            handler = str(entry.get("handler") or "").strip().lower()
+            if handler.startswith("local_") or handler == "n8n_webhook":
+                continue
+            if entry.get("endpoint_url") or entry.get("endpoint_env"):
+                return True
+        return False
+
+    def list_n8n_webhooks(self, persona: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return all configured `handler == 'n8n_webhook'` entries for `persona` (including disabled)."""
+        pcfg = self.get_persona_config(persona)
+        tools_map = pcfg.get("tools") or {}
+        enabled_set = set(str(x) for x in (pcfg.get("enabled_tools") or []))
+        out: List[Dict[str, Any]] = []
+        for tname, entry in tools_map.items():
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("handler") or "").strip().lower() != "n8n_webhook":
+                continue
+            fn_desc = ""
+            schema = entry.get("schema")
+            if isinstance(schema, dict):
+                fn = schema.get("function")
+                if isinstance(fn, dict):
+                    fn_desc = str(fn.get("description") or "")
+            out.append(
+                {
+                    "tool_name": str(tname),
+                    "display_name": str(entry.get("display_name") or str(tname).replace("_", " ").title()),
+                    "channel": str(entry.get("channel") or "automation").strip().lower(),
+                    "action": str(entry.get("action") or "execute").strip().lower(),
+                    "description": str(entry.get("description") or fn_desc),
+                    "endpoint_url": str(entry.get("endpoint_url") or "").strip(),
+                    "http_method": str(entry.get("http_method") or "POST").strip().upper(),
+                    "execution_mode": str(entry.get("execution_mode") or "autonomous_read_only").strip().lower(),
+                    "requires_approval": str(entry.get("execution_mode") or "").strip().lower() == "human_in_the_loop",
+                    "enabled": bool(entry.get("enabled", tname in enabled_set)) and (tname in enabled_set),
+                    "auth_header": str(entry.get("auth_header") or "Authorization").strip() or "Authorization",
+                    "auth_token": str(entry.get("auth_token") or ""),
+                    "timeout_seconds": float(entry.get("timeout_seconds") or 15.0),
+                    "trigger_keywords": [str(k).strip() for k in (entry.get("trigger_keywords") or []) if str(k).strip()],
+                    "default_params": copy.deepcopy(entry.get("default_params"))
+                    if isinstance(entry.get("default_params"), dict)
+                    else {},
+                    "schema": copy.deepcopy(schema) if isinstance(schema, dict) else None,
+                }
+            )
+        return out
+
+    def get_n8n_webhook(self, tool_name: str, persona: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        target = (tool_name or "").strip()
+        if not target:
+            return None
+        for wh in self.list_n8n_webhooks(persona):
+            if wh["tool_name"] == target:
+                return wh
+        return None
+
+    def _save_config_atomic(self, cfg: Dict[str, Any]) -> None:
+        path = self.config_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp_path, path)
+        self._cached_config = copy.deepcopy(cfg)
+        try:
+            self._cached_mtime = path.stat().st_mtime
+        except OSError:
+            self._cached_mtime = -1.0
+
+    def upsert_n8n_webhook(
+        self,
+        webhook_data: Dict[str, Any],
+        *,
+        persona: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Validate and atomically add or update an n8n webhook tool in `tools_config.json`."""
+        import re as _re
+
+        raw_name = str(webhook_data.get("tool_name") or "").strip().lower()
+        tool_name = _re.sub(r"[^a-z0-9_]+", "_", raw_name).strip("_")
+        if not tool_name:
+            raise ValueError("`tool_name` must contain letters, digits, or underscores (e.g. 'check_email').")
+        if tool_name in ("get_system_metrics", "request_command_execution"):
+            raise ValueError(f"Tool name '{tool_name}' is reserved for built-in local system operations.")
+
+        endpoint_url = str(webhook_data.get("endpoint_url") or "").strip()
+        if not endpoint_url or not endpoint_url.startswith(("http://", "https://")):
+            raise ValueError("`endpoint_url` must be a valid http:// or https:// n8n webhook URL.")
+
+        http_method = str(webhook_data.get("http_method") or "POST").strip().upper()
+        if http_method not in ("POST", "GET", "PUT", "PATCH"):
+            raise ValueError("`http_method` must be POST, GET, PUT, or PATCH.")
+
+        exec_mode = str(webhook_data.get("execution_mode") or "autonomous_read_only").strip().lower()
+        if exec_mode not in ("autonomous_read_only", "human_in_the_loop"):
+            raise ValueError("`execution_mode` must be 'autonomous_read_only' or 'human_in_the_loop'.")
+
+        display_name = str(webhook_data.get("display_name") or tool_name.replace("_", " ").title()).strip()
+        channel = str(webhook_data.get("channel") or "automation").strip().lower() or "automation"
+        action = str(webhook_data.get("action") or "execute").strip().lower() or "execute"
+        description = str(webhook_data.get("description") or f"Call {display_name} via n8n webhook.").strip()
+        enabled = bool(webhook_data.get("enabled", True))
+        auth_header = str(webhook_data.get("auth_header") or "Authorization").strip() or "Authorization"
+        auth_token = str(webhook_data.get("auth_token") or "").strip()
+        timeout_seconds = max(2.0, min(60.0, float(webhook_data.get("timeout_seconds") or 15.0)))
+
+        raw_kws = webhook_data.get("trigger_keywords") or []
+        if isinstance(raw_kws, str):
+            raw_kws = [k.strip() for k in raw_kws.split(",")]
+        trigger_keywords = [str(k).strip() for k in raw_kws if str(k).strip()]
+
+        default_params = webhook_data.get("default_params")
+        if not isinstance(default_params, dict):
+            default_params = {}
+
+        schema = webhook_data.get("schema")
+        if not isinstance(schema, dict) or not schema.get("function"):
+            # Auto-generate OpenAI/Gemma function schema from default_params so LLM function calling works immediately!
+            props: Dict[str, Any] = {}
+            for pk, pv in default_params.items():
+                if isinstance(pv, bool):
+                    ptype = "boolean"
+                elif isinstance(pv, int):
+                    ptype = "integer"
+                elif isinstance(pv, float):
+                    ptype = "number"
+                else:
+                    ptype = "string"
+                props[str(pk)] = {"type": ptype, "description": f"Parameter '{pk}' for {display_name}."}
+            if not props:
+                props = {
+                    "query": {"type": "string", "description": "Optional query or details."},
+                    "message": {"type": "string", "description": "Optional message text."},
+                }
+            schema = {
+                "type": "function",
+                "function": {
+                    "name": tool_name,
+                    "description": description,
+                    "parameters": {
+                        "type": "object",
+                        "properties": props,
+                    },
+                },
+            }
+
+        entry: Dict[str, Any] = {
+            "handler": "n8n_webhook",
+            "display_name": display_name,
+            "channel": channel,
+            "action": action,
+            "description": description,
+            "execution_mode": exec_mode,
+            "requires_approval": exec_mode == "human_in_the_loop",
+            "enabled": enabled,
+            "endpoint_url": endpoint_url,
+            "http_method": http_method,
+            "auth_header": auth_header,
+            "auth_token": auth_token,
+            "timeout_seconds": timeout_seconds,
+            "trigger_keywords": trigger_keywords,
+            "default_params": default_params,
+            "schema": schema,
+        }
+
+        with self._lock:
+            cfg = copy.deepcopy(self._load_config())
+            active = self.get_active_persona(persona)
+            personas = cfg.setdefault("personas", {})
+            pcfg = personas.setdefault(
+                active,
+                {
+                    "display_name": active.replace("_", " ").title(),
+                    "description": "",
+                    "hospital_booking_mode": False,
+                    "enabled_tools": [],
+                    "tools": {},
+                },
+            )
+            tools_map = pcfg.setdefault("tools", {})
+            tools_map[tool_name] = entry
+            enabled_list = [str(x) for x in (pcfg.get("enabled_tools") or [])]
+            if enabled and tool_name not in enabled_list:
+                enabled_list.append(tool_name)
+            elif not enabled and tool_name in enabled_list:
+                enabled_list = [x for x in enabled_list if x != tool_name]
+            pcfg["enabled_tools"] = enabled_list
+            self._save_config_atomic(cfg)
+            return self.get_n8n_webhook(tool_name, persona=active) or {**entry, "tool_name": tool_name}
+
+    def delete_n8n_webhook(self, tool_name: str, *, persona: Optional[str] = None) -> bool:
+        """Delete an n8n webhook tool from `tools_config.json` atomically."""
+        target = (tool_name or "").strip()
+        if not target:
+            return False
+        with self._lock:
+            cfg = copy.deepcopy(self._load_config())
+            active = self.get_active_persona(persona)
+            pcfg = (cfg.get("personas") or {}).get(active)
+            if not isinstance(pcfg, dict):
+                return False
+            tools_map = pcfg.get("tools") or {}
+            entry = tools_map.get(target)
+            if not isinstance(entry, dict) or str(entry.get("handler") or "").strip().lower() != "n8n_webhook":
+                return False
+            del tools_map[target]
+            pcfg["enabled_tools"] = [x for x in (pcfg.get("enabled_tools") or []) if x != target]
+            self._save_config_atomic(cfg)
+            return True
 
     def resolve_tool_endpoint(
         self,

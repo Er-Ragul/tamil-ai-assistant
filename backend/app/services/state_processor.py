@@ -625,10 +625,16 @@ class NLPStateProcessor:
         known slots, and template guidance instead of the full multi-state catalog.
         """
         s_def: Optional[StateDefinition] = defn.states.get(state_name)
+        from app.config.settings import reload_env_settings
+
+        try:
+            ai_name_val = (reload_env_settings().ai_name or ai_title or "Assistant").strip() or "Assistant"
+        except Exception:
+            ai_name_val = (ai_title or "Assistant").strip() or "Assistant"
         lines: List[str] = [f"[NLP_STATE_CONTEXT persona={defn.persona} state={state_name} intent={intent} decision={decision}]"]
 
         if s_def and s_def.llm_context:
-            ctx_line = s_def.llm_context.replace("{ai_title}", ai_title or "Assistant")
+            ctx_line = s_def.llm_context.replace("{ai_title}", ai_title or "Assistant").replace("{ai_name}", ai_name_val)
             lines.append(f"[STATE_GOAL] {ctx_line}")
 
         if prior_booking:
@@ -643,7 +649,7 @@ class NLPStateProcessor:
                 lines.append(f"[KNOWN_SLOTS] {', '.join(parts)}")
 
         if s_def and s_def.templates:
-            sample = s_def.templates[0].replace("{ai_title}", ai_title or "Assistant")
+            sample = s_def.templates[0].replace("{ai_title}", ai_title or "Assistant").replace("{ai_name}", ai_name_val)
             lines.append(f"[STYLE_REF] {sample}")
 
         return "\n".join(lines)
@@ -825,6 +831,12 @@ class NLPStateProcessor:
             prior_booking=None,
             ai_title=ai_title,
         )
+        from app.config.settings import reload_env_settings
+
+        try:
+            ai_name_val = (reload_env_settings().ai_name or ai_title or "Assistant").strip() or "Assistant"
+        except Exception:
+            ai_name_val = (ai_title or "Assistant").strip() or "Assistant"
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return NLPStateContext(
             persona=defn.persona,
@@ -836,9 +848,12 @@ class NLPStateProcessor:
             matched_via=matched_via,
             needs_llm_nlu=False,
             tool=s_def.tool if s_def else None,
-            llm_context=s_def.llm_context.replace("{ai_title}", ai_title or "Assistant") if s_def else "",
-            role_summary=defn.role_summary.replace("{ai_title}", ai_title or "Assistant"),
-            templates=[t.replace("{ai_title}", ai_title or "Assistant") for t in (s_def.templates if s_def else [])],
+            llm_context=s_def.llm_context.replace("{ai_title}", ai_title or "Assistant").replace("{ai_name}", ai_name_val) if s_def else "",
+            role_summary=defn.role_summary.replace("{ai_title}", ai_title or "Assistant").replace("{ai_name}", ai_name_val),
+            templates=[
+                t.replace("{ai_title}", ai_title or "Assistant").replace("{ai_name}", ai_name_val)
+                for t in (s_def.templates if s_def else [])
+            ],
             top_candidates=candidates,
             focused_llm_context=focused_ctx,
             latency_ms=elapsed_ms,

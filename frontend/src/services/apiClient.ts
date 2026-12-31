@@ -246,7 +246,7 @@ function ledgerHeaders(extra?: Record<string, string>): Record<string, string> {
 }
 
 export async function ledgerCheckSession(): Promise<LedgerSessionResponse> {
-  const res = await fetch("/api/ledger/session", {
+  const res = await fetch("/api/features/session", {
     method: "GET",
     credentials: "same-origin",
     headers: ledgerHeaders(),
@@ -258,7 +258,7 @@ export async function ledgerCheckSession(): Promise<LedgerSessionResponse> {
 }
 
 export async function ledgerLogin(password: string): Promise<{ ok: boolean; token: string; expires_at: number }> {
-  const res = await fetch("/api/ledger/login", {
+  const res = await fetch("/api/features/login", {
     method: "POST",
     credentials: "same-origin",
     headers: { "Content-Type": "application/json" },
@@ -276,14 +276,14 @@ export async function ledgerLogin(password: string): Promise<{ ok: boolean; toke
 
 export async function ledgerLogout(): Promise<void> {
   setStoredLedgerToken("");
-  await fetch("/api/ledger/logout", {
+  await fetch("/api/features/logout", {
     method: "POST",
     credentials: "same-origin",
   }).catch(() => {});
 }
 
 export async function fetchLedgerConfig(): Promise<LedgerConfigResponse> {
-  const res = await fetch("/api/ledger/config", {
+  const res = await fetch("/api/features/config", {
     method: "GET",
     credentials: "same-origin",
     headers: ledgerHeaders(),
@@ -300,7 +300,7 @@ export async function fetchLedgerConfig(): Promise<LedgerConfigResponse> {
 }
 
 export async function saveLedgerConfig(config: StatesConfigDocument): Promise<LedgerConfigResponse> {
-  const res = await fetch("/api/ledger/config", {
+  const res = await fetch("/api/features/config", {
     method: "PUT",
     credentials: "same-origin",
     headers: ledgerHeaders({ "Content-Type": "application/json" }),
@@ -313,6 +313,146 @@ export async function saveLedgerConfig(config: StatesConfigDocument): Promise<Le
   const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
   if (!res.ok) {
     throw new Error(typeof data.detail === "string" ? data.detail : `Failed to save config (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+/* =========================================================================
+   n8n Webhooks Management APIs (/api/features/webhooks)
+   ========================================================================= */
+
+export interface N8nWebhookEntry {
+  tool_name: string;
+  display_name: string;
+  channel: string;
+  action: string;
+  description: string;
+  endpoint_url: string;
+  http_method: "POST" | "GET" | "PUT" | "PATCH" | string;
+  execution_mode: "autonomous_read_only" | "human_in_the_loop" | string;
+  requires_approval?: boolean;
+  enabled: boolean;
+  auth_header: string;
+  auth_token: string;
+  timeout_seconds: number;
+  trigger_keywords: string[];
+  default_params: Record<string, unknown>;
+}
+
+export interface FeatureWebhooksResponse {
+  ok: boolean;
+  active_persona: string;
+  file_path: string;
+  contract_version: string;
+  standard_request_example: Record<string, unknown>;
+  standard_response_example: Record<string, unknown>;
+  presets: Partial<N8nWebhookEntry>[];
+  webhooks: N8nWebhookEntry[];
+}
+
+export async function fetchFeatureWebhooks(persona?: string): Promise<FeatureWebhooksResponse> {
+  const qs = persona ? `?persona=${encodeURIComponent(persona)}` : "";
+  const res = await fetch(`/api/features/webhooks${qs}`, {
+    method: "GET",
+    credentials: "same-origin",
+    headers: ledgerHeaders(),
+  });
+  if (res.status === 401) {
+    setStoredLedgerToken("");
+    throw new Error("UNAUTHORIZED");
+  }
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : `Failed to load webhooks (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function createFeatureWebhook(
+  webhook: N8nWebhookEntry,
+  persona?: string
+): Promise<{ ok: boolean; webhook: N8nWebhookEntry; webhooks: N8nWebhookEntry[] }> {
+  const qs = persona ? `?persona=${encodeURIComponent(persona)}` : "";
+  const res = await fetch(`/api/features/webhooks${qs}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: ledgerHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(webhook),
+  });
+  if (res.status === 401) {
+    setStoredLedgerToken("");
+    throw new Error("UNAUTHORIZED");
+  }
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : `Failed to create webhook (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function updateFeatureWebhook(
+  originalToolName: string,
+  webhook: N8nWebhookEntry,
+  persona?: string
+): Promise<{ ok: boolean; webhook: N8nWebhookEntry; webhooks: N8nWebhookEntry[] }> {
+  const qs = persona ? `?persona=${encodeURIComponent(persona)}` : "";
+  const res = await fetch(`/api/features/webhooks/${encodeURIComponent(originalToolName)}${qs}`, {
+    method: "PUT",
+    credentials: "same-origin",
+    headers: ledgerHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(webhook),
+  });
+  if (res.status === 401) {
+    setStoredLedgerToken("");
+    throw new Error("UNAUTHORIZED");
+  }
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : `Failed to update webhook (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function deleteFeatureWebhook(
+  toolName: string,
+  persona?: string
+): Promise<{ ok: boolean; deleted: string; webhooks: N8nWebhookEntry[] }> {
+  const qs = persona ? `?persona=${encodeURIComponent(persona)}` : "";
+  const res = await fetch(`/api/features/webhooks/${encodeURIComponent(toolName)}${qs}`, {
+    method: "DELETE",
+    credentials: "same-origin",
+    headers: ledgerHeaders(),
+  });
+  if (res.status === 401) {
+    setStoredLedgerToken("");
+    throw new Error("UNAUTHORIZED");
+  }
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : `Failed to delete webhook (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function testFeatureWebhook(
+  toolName: string,
+  userText?: string,
+  persona?: string
+): Promise<{ ok: boolean; result: Record<string, unknown>; display_text: string; spoken_text: string }> {
+  const qs = persona ? `?persona=${encodeURIComponent(persona)}` : "";
+  const res = await fetch(`/api/features/webhooks/${encodeURIComponent(toolName)}/test${qs}`, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: ledgerHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ user_text: userText || "Test webhook from Features UI", params: {} }),
+  });
+  if (res.status === 401) {
+    setStoredLedgerToken("");
+    throw new Error("UNAUTHORIZED");
+  }
+  const data = await res.json().catch(() => ({ detail: `HTTP ${res.status}` }));
+  if (!res.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : `Webhook test failed (HTTP ${res.status})`);
   }
   return data;
 }

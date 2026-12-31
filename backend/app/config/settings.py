@@ -37,7 +37,7 @@ class Settings(BaseSettings):
 
     # Server & UI branding
     ai_title: str = Field(default="Tamil Voice AI")
-    ai_name: str = Field(default="")
+    ai_name: str = Field(default="இரண்யகசிபு")
     app_host: str = Field(default="127.0.0.1")
     app_port: int = Field(default=8000, ge=1, le=65535)
     enable_lan_access: bool = Field(default=False)
@@ -47,8 +47,8 @@ class Settings(BaseSettings):
 
     # Local model cache directory (relative to project root if relative)
     model_cache_dir: str = Field(default="./models_cache")
-    # Active dynamic persona (hot-reloaded from .env: RECEPTIONIST, GENERAL_ASSISTANT, TAMIL_TUTOR, ...)
-    persona: str = Field(default="RECEPTIONIST")
+    # Active dynamic persona (hot-reloaded from .env: GENERAL_ASSISTANT by default)
+    persona: str = Field(default="GENERAL_ASSISTANT")
     # Dedicated editable multi-persona system prompt file (hot-reloaded automatically on every turn)
     system_prompt_file: str = Field(default="./prompts/system_prompt.txt")
     # Persona-specific state definitions & NLP routing config (hot-reloaded automatically)
@@ -122,14 +122,11 @@ class Settings(BaseSettings):
     @classmethod
     def validate_persona(cls, v: str) -> str:
         aliases = {
-            "REPTIONIST": "RECEPTIONIST",
-            "HOSPITAL_RECEPTIONIST": "RECEPTIONIST",
             "ASSISTANT": "GENERAL_ASSISTANT",
             "DEFAULT_ASSISTANT": "GENERAL_ASSISTANT",
-            "TUTOR": "TAMIL_TUTOR",
         }
-        cleaned = (v or "RECEPTIONIST").strip().upper()
-        return aliases.get(cleaned, cleaned or "RECEPTIONIST")
+        cleaned = (v or "GENERAL_ASSISTANT").strip().upper()
+        return aliases.get(cleaned, cleaned or "GENERAL_ASSISTANT")
 
     @field_validator("stt_quantization")
     @classmethod

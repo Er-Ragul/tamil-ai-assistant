@@ -48,6 +48,8 @@ from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm
 from app.services.pipeline_queue import get_inference_queue
 from app.services.session_store import get_session_store
 from app.services.stt_service import STTServiceError, assess_speech_clarity, get_stt_service
+from app.services.n8n_webhook_service import execute_n8n_webhook, get_n8n_approval_manager
+from app.services.system_ops_service import get_system_ops_manager
 from app.services.tamil_normalizer import detect_spoken_phone_language
 from app.services.tts_service import TTSServiceError, get_tts_service
 
@@ -331,6 +333,12 @@ class WsVoiceSession:
             self._active_task = asyncio.create_task(self._run_turn(msg, self._active_cancel))
             return
 
+        if msg_type == "command_approval":
+            await self.cancel_active_turn()
+            self._active_cancel = asyncio.Event()
+            self._active_task = asyncio.create_task(self._run_command_approval_turn(msg, self._active_cancel))
+            return
+
         await self.send_event({
             "type": "error",
             "code": "UNKNOWN_MESSAGE_TYPE",
@@ -358,12 +366,15 @@ class WsVoiceSession:
             is_hospital = llm.is_hospital_booking_prompt(persona=active_persona)
             prompt_text = llm.prompt_manager.get_system_prompt(persona=active_persona)
             templates = parse_state_templates(prompt_text, persona=active_persona)
-            ai_name = (settings.ai_title or "").strip()
+            ai_title = (settings.ai_title or "").strip()
+            ai_name = (settings.ai_name or "").strip() or (
+                ai_title if (ai_title and "hospital" not in ai_title.lower() and "voice ai" not in ai_title.lower()) else ""
+            )
             if is_hospital:
                 fallback_greetings = [
                     "வணக்கம்! Ragul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?"
                 ]
-            elif ai_name and "hospital" not in ai_name.lower() and "voice ai" not in ai_name.lower():
+            elif ai_name:
                 fallback_greetings = [
                     f"வணக்கம்! நான் {ai_name}. சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
                 ]
@@ -372,7 +383,11 @@ class WsVoiceSession:
                     "வணக்கம்! சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
                 ]
             greeting_pool = templates.get("Greeting") or fallback_greetings
-            greeting_text = random.choice(greeting_pool).replace("{ai_title}", ai_name or "Assistant")
+            greeting_text = (
+                random.choice(greeting_pool)
+                .replace("{ai_name}", ai_name or ai_title or "Assistant")
+                .replace("{ai_title}", ai_title or "Assistant")
+            )
 
             if is_hospital:
                 session_store.load_session(self.session_id, reset=True)
@@ -876,8 +891,19 @@ class WsVoiceSession:
                 metrics["nlp_detected_state"] = nlp_state_ctx.detected_state
                 metrics["nlp_processor"] = nlp_state_ctx.matched_via
 
+            sys_ops_result: Optional[Dict[str, Any]] = None
+            if mem_state is None:
+                sys_ops_result = await llm.handle_system_ops_turn(
+                    user_text,
+                    session_id=self.session_id,
+                    history=history,
+                    nlp_state_name=(nlp_state_ctx.detected_state if nlp_state_ctx is not None else None),
+                )
+                if cancel_event.is_set():
+                    return
+
             stream_backend_tts = voice_playback and tts_mode == "backend-onnx" and not settings.low_memory_mode
-            overlap_llm_tts = stream_backend_tts and mem_state is None
+            overlap_llm_tts = stream_backend_tts and mem_state is None and sys_ops_result is None
             tts_total_gen_ms = 0.0
             tts_chunks_sent = 0
             tts_slice_log: List[Dict[str, Any]] = []
@@ -1158,7 +1184,82 @@ class WsVoiceSession:
                         if tts_worker_task is not None:
                             await tts_worker_task
                             tts_worker_task = None
-                elif mem_state is None and llm.tools_registry.get_permitted_tools():
+                elif sys_ops_result is not None:
+                    kind = str(sys_ops_result.get("kind") or "")
+                    reply_text = str(sys_ops_result.get("reply_text") or "").strip()
+                    spoken_tts_text = str(sys_ops_result.get("spoken_text") or reply_text).strip()
+                    exec_mode = str(sys_ops_result.get("execution_mode") or "")
+                    ev_payload = sys_ops_result.get("event_payload") or {}
+                    metrics["execution_mode"] = exec_mode
+                    metrics["system_ops_kind"] = kind
+
+                    if kind == "system_metrics":
+                        await self.send_event({
+                            "type": "system_tool_result",
+                            "turn_id": turn_id,
+                            "result": ev_payload,
+                        })
+                    elif kind == "command_approval_request":
+                        await self.send_event({
+                            "type": "command_approval_request",
+                            "turn_id": turn_id,
+                            "approval": ev_payload,
+                        })
+                    elif kind == "command_executed":
+                        approval_payload = sys_ops_result.get("approval_payload") or {}
+                        await self.send_event({
+                            "type": "command_approval_resolved",
+                            "turn_id": turn_id,
+                            "approval": approval_payload,
+                        })
+                        await self.send_event({
+                            "type": "system_command_result",
+                            "turn_id": turn_id,
+                            "result": ev_payload,
+                        })
+                    elif kind == "n8n_webhook_result":
+                        approval_payload = sys_ops_result.get("approval_payload")
+                        if isinstance(approval_payload, dict) and approval_payload:
+                            await self.send_event({
+                                "type": "command_approval_resolved",
+                                "turn_id": turn_id,
+                                "approval": approval_payload,
+                            })
+                        await self.send_event({
+                            "type": "n8n_tool_result",
+                            "turn_id": turn_id,
+                            "result": ev_payload,
+                        })
+                    elif kind == "command_rejected":
+                        await self.send_event({
+                            "type": "command_approval_resolved",
+                            "turn_id": turn_id,
+                            "approval": ev_payload,
+                        })
+
+                    t_sys_ms = round((time.perf_counter() - t_e2e_start) * 1000.0, 1)
+                    metrics["llm_first_token_ms"] = t_sys_ms
+                    metrics["llm_completion_ms"] = t_sys_ms
+                    await self.send_event({
+                        "type": "llm_delta",
+                        "turn_id": turn_id,
+                        "token": reply_text,
+                        "first_token_ms": t_sys_ms,
+                    })
+                    await self.send_event({
+                        "type": "llm_done",
+                        "turn_id": turn_id,
+                        "text": reply_text,
+                        "metrics": metrics,
+                    })
+                    if stream_backend_tts and spoken_tts_text:
+                        sentence_q.put_nowait(spoken_tts_text)
+                        sentences_enqueued += 1
+                        sentence_q.put_nowait(None)
+                        if tts_worker_task is not None:
+                            await tts_worker_task
+                            tts_worker_task = None
+                elif mem_state is None and llm.tools_registry.has_remote_webhook_tools():
                     async with queue.acquire("llm"):
                         if cancel_event.is_set():
                             return
@@ -1301,6 +1402,56 @@ class WsVoiceSession:
                     except (asyncio.CancelledError, Exception):
                         pass
 
+            def _build_turn_log_payload() -> Dict[str, Any]:
+                active_p = llm.tools_registry.get_active_persona()
+                payload: Dict[str, Any] = {
+                    "event": "turn_complete",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "persona": active_p,
+                    "llm_model": llm.active_model_name,
+                    "input_mode": "voice" if msg_type in ("speech_end", "audio_utterance") else "text",
+                    "history_len": len(history),
+                    "phone_digit_style": self.phone_digit_style,
+                    "user_text": user_text,
+                    "assistant_text": reply_text,
+                    "tts_slices": tts_slice_log,
+                    "metrics": metrics,
+                }
+                if mem_state is not None:
+                    payload["session_json"] = str(session_store.session_file_path(self.session_id))
+                    payload["memory"] = {
+                        "turn": mem_state.turn_number,
+                        "state_name": mem_state.state_name,
+                        "action_code": mem_state.action_code,
+                        "booking_for": mem_state.booking_for,
+                        "booking_for_known": mem_state.booking_for_known,
+                        "name": mem_state.patient_name,
+                        "age": mem_state.patient_age,
+                        "reason": mem_state.consultation_reason,
+                        "appointment_date": mem_state.appointment_date,
+                        "phone": mem_state.phone_number,
+                        "verified": mem_state.already_verified or mem_state.action_code == "VERIFY",
+                        "confirmed": mem_state.already_confirmed or booking_confirmed_ok,
+                        "next_action": mem_state.next_action,
+                    }
+                if sys_ops_result is not None:
+                    payload["system_ops"] = {
+                        "kind": sys_ops_result.get("kind"),
+                        "execution_mode": sys_ops_result.get("execution_mode"),
+                        "event_payload": sys_ops_result.get("event_payload"),
+                    }
+                if booking_tool_result_log is not None:
+                    payload["booking_tool_result"] = booking_tool_result_log
+                if llm_decision is not None:
+                    payload["llm_decision"] = llm_decision
+                if raw_stt_text and raw_stt_text != user_text:
+                    payload["raw_stt_text"] = raw_stt_text
+                if guardrail_reason:
+                    payload["guardrail_triggered"] = guardrail_reason
+                    payload["raw_llm_text"] = raw_llm_text
+                return payload
+
             if stream_backend_tts and reply_text:
                 if cancel_event.is_set():
                     return
@@ -1316,53 +1467,12 @@ class WsVoiceSession:
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
                 if first_audio_offset_ms is not None:
                     metrics["time_to_first_audio_ms"] = first_audio_offset_ms
-                active_persona = llm.tools_registry.get_active_persona()
                 if mem_state is not None:
                     if mem_state.action_code == "GOODBYE":
                         should_end_session = True
                 elif is_explicit_goodbye(user_text):
                     should_end_session = True
-                log_payload: Dict[str, Any] = {
-                    "event": "turn_complete",
-                    "session_id": self.session_id,
-                    "turn_id": turn_id,
-                    "persona": active_persona,
-                    "llm_model": llm.active_model_name,
-                    "input_mode": "voice" if msg_type in ("speech_end", "audio_utterance") else "text",
-                    "history_len": len(history),
-                    "phone_digit_style": self.phone_digit_style,
-                    "user_text": user_text,
-                    "assistant_text": reply_text,
-                    "tts_slices": tts_slice_log,
-                    "metrics": metrics,
-                }
-                if mem_state is not None:
-                    log_payload["session_json"] = str(session_store.session_file_path(self.session_id))
-                    log_payload["memory"] = {
-                        "turn": mem_state.turn_number,
-                        "state_name": mem_state.state_name,
-                        "action_code": mem_state.action_code,
-                        "booking_for": mem_state.booking_for,
-                        "booking_for_known": mem_state.booking_for_known,
-                        "name": mem_state.patient_name,
-                        "age": mem_state.patient_age,
-                        "reason": mem_state.consultation_reason,
-                        "appointment_date": mem_state.appointment_date,
-                        "phone": mem_state.phone_number,
-                        "verified": mem_state.already_verified or mem_state.action_code == "VERIFY",
-                        "confirmed": mem_state.already_confirmed or booking_confirmed_ok,
-                        "next_action": mem_state.next_action,
-                    }
-                if booking_tool_result_log is not None:
-                    log_payload["booking_tool_result"] = booking_tool_result_log
-                if llm_decision is not None:
-                    log_payload["llm_decision"] = llm_decision
-                if raw_stt_text and raw_stt_text != user_text:
-                    log_payload["raw_stt_text"] = raw_stt_text
-                if guardrail_reason:
-                    log_payload["guardrail_triggered"] = guardrail_reason
-                    log_payload["raw_llm_text"] = raw_llm_text
-                log_conversation_event(log_payload)
+                log_conversation_event(_build_turn_log_payload())
                 await self.send_event({
                     "type": "turn_complete",
                     "turn_id": turn_id,
@@ -1401,6 +1511,9 @@ class WsVoiceSession:
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
                 if mem_state is not None and mem_state.action_code == "GOODBYE":
                     should_end_session = True
+                elif mem_state is None and is_explicit_goodbye(user_text):
+                    should_end_session = True
+                log_conversation_event(_build_turn_log_payload())
                 await self.send_event({
                     "type": "turn_complete",
                     "turn_id": turn_id,
@@ -1414,7 +1527,10 @@ class WsVoiceSession:
             else:
                 if mem_state is not None and mem_state.action_code == "GOODBYE":
                     should_end_session = True
+                elif mem_state is None and is_explicit_goodbye(user_text):
+                    should_end_session = True
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
+                log_conversation_event(_build_turn_log_payload())
                 await self.send_event({
                     "type": "turn_complete",
                     "turn_id": turn_id,
@@ -1537,10 +1653,236 @@ class WsVoiceSession:
                 "metrics": metrics,
             })
 
+    async def _run_command_approval_turn(self, msg: Dict[str, Any], cancel_event: asyncio.Event) -> None:
+        """Handle explicit UI Approve/Reject action for a staged Human-in-the-Loop command."""
+        settings = reload_env_settings()
+        tts = get_tts_service()
+        queue = get_inference_queue()
+        sys_ops = get_system_ops_manager()
+
+        turn_id = str(msg.get("turn_id") or f"cmd-act-{int(time.time() * 1000)}")
+        approval_id = str(msg.get("approval_id") or "").strip() or None
+        decision = str(msg.get("decision") or "").strip().lower()
+        req_settings: Dict[str, Any] = msg.get("settings") or {}
+        voice_playback = bool(req_settings.get("voice_playback", True))
+        tts_mode = req_settings.get("tts_mode", "backend-onnx")
+        speaker_id = settings.tts_speaker_id
+        emotion_id = settings.tts_emotion_id
+        length_scale = settings.tts_length_scale
+
+        t0 = time.perf_counter()
+        metrics: Dict[str, Any] = {
+            "transport": "websocket",
+            "execution_mode": "human_in_the_loop",
+        }
+        try:
+            await self.send_event({"type": "state", "turn_id": turn_id, "state": "GENERATING_RESPONSE"})
+            wh_mgr = get_n8n_approval_manager()
+            pending_wh = wh_mgr.get_pending(self.session_id)
+            if pending_wh is not None and (not approval_id or pending_wh.approval_id == approval_id):
+                if decision == "approve":
+                    consumed = wh_mgr.consume(self.session_id, approval_id=pending_wh.approval_id)
+                    assert consumed is not None
+                    wh_res = await execute_n8n_webhook(
+                        consumed.webhook,
+                        user_text=consumed.user_text,
+                        params=consumed.params,
+                        session_id=self.session_id,
+                        persona=consumed.persona,
+                    )
+                    reply_text = wh_res.display_text
+                    spoken_tts_text = wh_res.spoken_text
+                    metrics["system_ops_kind"] = "n8n_webhook_executed"
+                    await self.send_event({
+                        "type": "command_approval_resolved",
+                        "turn_id": turn_id,
+                        "approval": {
+                            **consumed.to_event_dict(),
+                            "status": "executed" if wh_res.ok else "failed",
+                        },
+                    })
+                    await self.send_event({
+                        "type": "n8n_tool_result",
+                        "turn_id": turn_id,
+                        "result": wh_res.to_event_dict(),
+                    })
+                else:
+                    rej_wh = wh_mgr.reject(self.session_id, approval_id=pending_wh.approval_id)
+                    lbl = str((rej_wh or pending_wh).webhook.get("display_name") or "n8n action")
+                    reply_text = f"சரிங்க, {lbl} cancel பண்ணிட்டேன். எதுவும் send ஆகல."
+                    spoken_tts_text = reply_text
+                    metrics["system_ops_kind"] = "n8n_webhook_rejected"
+                    await self.send_event({
+                        "type": "command_approval_resolved",
+                        "turn_id": turn_id,
+                        "approval": {
+                            **(rej_wh.to_event_dict() if rej_wh else pending_wh.to_event_dict()),
+                            "status": "rejected",
+                        },
+                    })
+                # Reuse pending object reference for logging below
+                pending = pending_wh  # type: ignore[assignment]
+            else:
+                pending = sys_ops.get_pending_approval(self.session_id)
+                if pending is None or (approval_id and pending.approval_id != approval_id):
+                    reply_text = "இந்த command approval ஏற்கனவே expire ஆகிடுச்சு இல்ல cancel ஆயிடுச்சுங்க."
+                    await self.send_event({
+                        "type": "llm_done",
+                        "turn_id": turn_id,
+                        "text": reply_text,
+                        "metrics": metrics,
+                    })
+                    await self.send_event({
+                        "type": "turn_complete",
+                        "turn_id": turn_id,
+                        "audio_via_ws": False,
+                        "metrics": metrics,
+                    })
+                    return
+
+                if decision == "approve":
+                    exec_res = await sys_ops.execute_approved_command(
+                        self.session_id,
+                        approval_id=pending.approval_id,
+                    )
+                    reply_text = exec_res.display_summary or exec_res.spoken_summary
+                    spoken_tts_text = exec_res.spoken_summary
+                    metrics["system_ops_kind"] = "command_executed"
+                    await self.send_event({
+                        "type": "command_approval_resolved",
+                        "turn_id": turn_id,
+                        "approval": {
+                            **pending.to_event_dict(),
+                            "status": "executed" if exec_res.ok else "failed",
+                            "exit_code": exec_res.exit_code,
+                            "stdout": exec_res.stdout,
+                            "stderr": exec_res.stderr,
+                        },
+                    })
+                    await self.send_event({
+                        "type": "system_command_result",
+                        "turn_id": turn_id,
+                        "result": exec_res.to_event_dict(),
+                    })
+                else:
+                    rejected = sys_ops.reject_pending_command(self.session_id, approval_id=pending.approval_id)
+                    cmd_lbl = rejected.command if rejected else pending.command
+                    reply_text = f"சரிங்க, `{cmd_lbl}` command-ஐ cancel பண்ணிட்டேன். எதுவும் execute ஆகல."
+                    spoken_tts_text = "சரிங்க, அந்த command-ஐ cancel பண்ணிட்டேன். எதுவும் execute ஆகல."
+                    metrics["system_ops_kind"] = "command_rejected"
+                    await self.send_event({
+                        "type": "command_approval_resolved",
+                        "turn_id": turn_id,
+                        "approval": {
+                            **(rejected.to_event_dict() if rejected else pending.to_event_dict()),
+                            "status": "rejected",
+                        },
+                    })
+
+            if cancel_event.is_set():
+                return
+
+            await self.send_event({
+                "type": "llm_delta",
+                "turn_id": turn_id,
+                "token": reply_text,
+                "first_token_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            })
+            await self.send_event({
+                "type": "llm_done",
+                "turn_id": turn_id,
+                "text": reply_text,
+                "metrics": metrics,
+            })
+
+            tts_chunks_sent = 0
+            used_binary_ws = False
+            replay_url: Optional[str] = None
+            tts_gen_ms = 0.0
+            if voice_playback and tts_mode == "backend-onnx" and spoken_tts_text and not cancel_event.is_set():
+                replay_waveforms: List[np.ndarray] = []
+                replay_sr = settings.tts_sample_rate
+                await self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
+                async with queue.acquire("tts"):
+                    if cancel_event.is_set():
+                        return
+                    slices = await asyncio.to_thread(
+                        lambda: list(
+                            tts.synthesize_waveform_stream(
+                                spoken_tts_text,
+                                speaker_id=speaker_id,
+                                emotion_id=emotion_id,
+                                length_scale=length_scale,
+                                phone_lang="en",
+                                cancel_check=cancel_event.is_set,
+                            )
+                        )
+                    )
+                for wav, sr, gen_ms in slices:
+                    if cancel_event.is_set():
+                        return
+                    replay_waveforms.append(wav)
+                    replay_sr = sr
+                    tts_gen_ms += gen_ms
+                    sent_bin = await self.send_audio_pcm_chunk(tts_chunks_sent, wav, sample_rate=sr)
+                    if sent_bin:
+                        used_binary_ws = True
+                    await self.send_event({
+                        "type": "tts_stream_chunk",
+                        "turn_id": turn_id,
+                        "seq": tts_chunks_sent,
+                        "sample_rate": sr,
+                        "duration_s": round(float(wav.size) / float(sr), 3) if sr > 0 else 0.0,
+                        "tts_generation_ms": round(gen_ms, 2),
+                        "via_binary_ws": sent_bin,
+                    })
+                    tts_chunks_sent += 1
+                if replay_waveforms:
+                    merged_wav = np.concatenate(replay_waveforms).astype(np.float32)
+                    self._store_replay_wav(turn_id, encode_wav_bytes(merged_wav, sample_rate=replay_sr))
+                    replay_url = f"/api/ws/replay/{self.session_id}/{turn_id}"
+
+            metrics["tts_generation_ms"] = round(tts_gen_ms, 2)
+            metrics["end_to_end_ms"] = round((time.perf_counter() - t0) * 1000.0, 2)
+            log_conversation_event({
+                "event": "command_approval",
+                "session_id": self.session_id,
+                "turn_id": turn_id,
+                "approval_id": pending.approval_id,
+                "decision": decision,
+                "command": getattr(pending, "command", getattr(pending, "command_preview", "")),
+                "user_text": f"[UI {decision}] {getattr(pending, 'command', getattr(pending, 'command_preview', ''))}",
+                "assistant_text": reply_text,
+                "metrics": metrics,
+            })
+            await self.send_event({
+                "type": "turn_complete",
+                "turn_id": turn_id,
+                "tts_chunks_sent": tts_chunks_sent,
+                "audio_via_ws": tts_chunks_sent > 0,
+                "audio_via_binary_ws": used_binary_ws,
+                "replay_url": replay_url,
+                "metrics": metrics,
+            })
+        except asyncio.CancelledError:
+            await self.send_event({"type": "cancelled", "turn_id": turn_id})
+            raise
+        except Exception as exc:
+            logger.exception("Command approval turn failed for session %s", self.session_id)
+            await self.send_event({
+                "type": "error",
+                "turn_id": turn_id,
+                "code": "COMMAND_APPROVAL_ERROR",
+                "message": str(exc),
+            })
+            await self.send_event({"type": "state", "turn_id": turn_id, "state": "ERROR"})
+
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        get_system_ops_manager().clear_session(self.session_id)
+        get_n8n_approval_manager().clear_session(self.session_id)
         await self.cancel_active_turn()
         try:
             await self.ws.close()

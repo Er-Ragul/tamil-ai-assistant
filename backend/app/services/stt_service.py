@@ -12,6 +12,7 @@ from __future__ import annotations
 import gc
 import json
 import logging
+import re
 import threading
 import time
 import unicodedata
@@ -249,6 +250,28 @@ class _ParakeetNumpyTDTDecoder:
 
     def joint(self, f_t: np.ndarray, g: np.ndarray) -> np.ndarray:
         return self.w["joint_w"] @ np.maximum(f_t + g, 0.0) + self.w["joint_b"]
+
+
+_STT_TECH_CORRECTIONS: List[Tuple[re.Pattern[str], str]] = [
+    # Parakeet-Tamil-Kili common Tanglish tech slips observed in real live voice logs
+    (re.compile(r"\bcp\s+(?:utili[sz]\w*)\b", re.IGNORECASE), "CPU utilization"),
+    (re.compile(r"\bcp\s+usage\b", re.IGNORECASE), "CPU usage"),
+    (re.compile(r"\butili[sz]e\s+sன்னு", re.IGNORECASE), "utilization"),
+    (re.compile(r"\bfold(?=-?(?:ல|அ|ஐ|க்கு|கு|உள்ள|இல்|உடைய|ஓட))\b", re.IGNORECASE), "folder"),
+    (re.compile(r"\bls\s+pci\b", re.IGNORECASE), "lspci"),
+    (re.compile(r"(?:ஹிரண்ய\s*கசிபு|இரண்ய\s+கசிபு)", re.IGNORECASE), "இரண்யகசிபு"),
+    (re.compile(r"(?:கசிப்பு|கஸிபு|கசிம்பு)", re.IGNORECASE), "கசிபு"),
+]
+
+
+def normalize_stt_tech_terms(text: str) -> str:
+    """Fix unambiguous Parakeet Tanglish tech/command slips without altering normal speech."""
+    s = (text or "").strip()
+    if not s:
+        return s
+    for pat, repl in _STT_TECH_CORRECTIONS:
+        s = pat.sub(repl, s)
+    return s
 
 
 class ParakeetTamilSTTService:
@@ -540,7 +563,7 @@ class ParakeetTamilSTTService:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             raw_stripped = (raw_text or "").strip()
             spoken_num_lang = detect_spoken_phone_language(raw_stripped)
-            cleaned = convert_spoken_tamil_numbers_to_digits(raw_stripped)
+            cleaned = normalize_stt_tech_terms(convert_spoken_tamil_numbers_to_digits(raw_stripped))
 
             if self.settings.log_conversation_text:
                 logger.info(

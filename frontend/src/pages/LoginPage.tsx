@@ -22,7 +22,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate, onAuthenticate
       setConfigured(res.configured);
       if (res.authenticated) {
         onAuthenticated();
-        onNavigate("/ledger");
+        onNavigate("/features");
         return;
       }
       setChecking(false);
@@ -36,7 +36,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate, onAuthenticate
     e.preventDefault();
     setError(null);
     if (!password.trim()) {
-      setError("Please enter the Ledger password.");
+      setError("Please enter the Features password.");
       return;
     }
     setSubmitting(true);
@@ -44,7 +44,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate, onAuthenticate
       await ledgerLogin(password);
       setPassword("");
       onAuthenticated();
-      onNavigate("/ledger");
+      onNavigate("/features");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Invalid password.");
     } finally {
@@ -60,7 +60,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate, onAuthenticate
             <svg className="cp-brand-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 2a2 2 0 0 1 2 2v4.536l3.928-2.268a2 2 0 1 1 2 3.464L16 12l3.928 2.268a2 2 0 1 1-2 3.464L14 15.464V20a2 2 0 1 1-4 0v-4.536l-3.928 2.268a2 2 0 1 1-2-3.464L8 12 4.072 9.732a2 2 0 1 1 2-3.464L10 8.536V4a2 2 0 0 1 2-2z" />
             </svg>
-            <span className="cp-brand-title">State Ledger</span>
+            <span className="cp-brand-title">Features</span>
             <span className="cp-pill cp-pill-neutral hide-sm">Protected Configuration</span>
           </div>
 
@@ -84,17 +84,16 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onNavigate, onAuthenticate
               <ShieldCheck size={22} />
             </div>
             <div>
-              <span className="cp-pill cp-pill-primary">states_config.json</span>
+              <span className="cp-pill cp-pill-primary">states &amp; n8n webhooks</span>
             </div>
           </div>
 
           <div>
             <h1 id="login-heading" className="login-title">
-              Ledger Sign In
+              Features Sign In
             </h1>
             <p className="login-subtitle">
-              Enter your administrator password to unlock and edit personas, conversation states,
-              templates, and the hospital doctor roster.
+              Enter your administrator password to unlock and manage AI states, personas, and n8n webhook automations.
             </p>
           </div>
 

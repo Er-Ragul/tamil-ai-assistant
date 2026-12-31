@@ -7,6 +7,13 @@
  *   - Bidirectional text frames      : JSON control, transcripts, streaming LLM deltas, tool status & metrics
  */
 
+import type {
+  CommandApprovalPayload,
+  CommandExecutionResultPayload,
+  N8nToolResultPayload,
+  SystemToolResultPayload,
+} from "../types/conversation";
+
 export type WsConnectionPhase =
   | "disconnected"
   | "connecting"
@@ -49,6 +56,11 @@ export type WsIncomingEvent =
       clarification?: boolean;
       metrics: Record<string, number>;
     }
+  | { type: "system_tool_result"; turn_id: string; result: SystemToolResultPayload }
+  | { type: "command_approval_request"; turn_id: string; approval: CommandApprovalPayload }
+  | { type: "command_approval_resolved"; turn_id: string; approval: CommandApprovalPayload }
+  | { type: "system_command_result"; turn_id: string; result: CommandExecutionResultPayload }
+  | { type: "n8n_tool_result"; turn_id: string; result: N8nToolResultPayload }
   | { type: "cancelled"; turn_id?: string }
   | { type: "error"; turn_id?: string; code?: string; message: string };
 
@@ -381,6 +393,21 @@ export class VoiceWebSocketClient {
           resolve(true);
         }
       });
+    });
+  }
+
+  public sendCommandApproval(
+    turnId: string,
+    approvalId: string,
+    decision: "approve" | "reject",
+    settings: Record<string, unknown>
+  ): boolean {
+    return this.send({
+      type: "command_approval",
+      turn_id: turnId,
+      approval_id: approvalId,
+      decision,
+      settings,
     });
   }
 

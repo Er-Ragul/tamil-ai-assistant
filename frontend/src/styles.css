@@ -1196,6 +1196,161 @@ textarea {
   box-shadow: 0 0 0 3px rgba(0, 90, 113, 0.14);
 }
 
+/* Autonomous Read-Only Metrics & Human-in-the-Loop Command Approval Cards */
+.ops-card {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--outline-variant);
+  background: var(--surface);
+  font-size: 12.5px;
+}
+
+.ops-card-metrics {
+  border-left: 3px solid var(--primary);
+}
+
+.ops-card-approval {
+  border-left: 3px solid var(--warning);
+  background: #FFFDF7;
+}
+
+.ops-card-approval.ops-status-executed {
+  border-left-color: var(--booked);
+  background: #F6FEF9;
+}
+
+.ops-card-approval.ops-status-rejected,
+.ops-card-approval.ops-status-failed {
+  border-left-color: var(--cancelled);
+  background: #FFF9F8;
+}
+
+.ops-card-result {
+  border-left: 3px solid var(--secondary);
+}
+
+.ops-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--on-surface);
+  margin-bottom: 8px;
+}
+
+.ops-status-badge {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.ops-status-badge.status-pending {
+  background: var(--warning-container);
+  color: var(--on-warning-container);
+}
+
+.ops-status-badge.status-executed {
+  background: var(--booked-container);
+  color: var(--on-booked-container);
+}
+
+.ops-status-badge.status-rejected,
+.ops-status-badge.status-failed {
+  background: var(--cancelled-container);
+  color: var(--on-cancelled-container);
+}
+
+.ops-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.ops-metric-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-lowest);
+  border: 1px solid var(--surface-highest);
+}
+
+.ops-metric-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--outline);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.ops-metric-val {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--on-surface);
+}
+
+.ops-action-summary {
+  margin: 0 0 8px;
+  color: var(--on-surface-variant);
+  font-size: 12.5px;
+}
+
+.ops-cmd-code {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #14191D;
+  color: #E2F1F8;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ops-approval-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ops-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.1s ease;
+}
+
+.ops-btn:hover {
+  opacity: 0.92;
+}
+
+.ops-btn:active {
+  transform: translateY(1px);
+}
+
+.ops-btn-approve {
+  background: var(--booked);
+  color: var(--on-booked);
+}
+
+.ops-btn-reject {
+  background: var(--surface-lowest);
+  color: var(--cancelled);
+  border-color: var(--cancelled);
+}
+
 /* Responsive adjustments */
 @media (max-width: 900px) {
   .kpi-grid {

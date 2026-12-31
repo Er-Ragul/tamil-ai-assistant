@@ -43,6 +43,8 @@ from app.services.llm_service import TOOL_ACTION_CODES, get_llm_service
 from app.services.pipeline_queue import get_inference_queue
 from app.services.session_store import get_session_store
 from app.services.stt_service import STTServiceError, assess_speech_clarity, get_stt_service
+from app.services.n8n_webhook_service import get_n8n_approval_manager
+from app.services.system_ops_service import get_system_ops_manager
 from app.services.tamil_normalizer import detect_spoken_phone_language
 from app.services.tts_service import TTSServiceError, get_tts_service
 
@@ -455,6 +457,8 @@ class CellularCallSession:
     async def close(self) -> None:
         self._closed = True
         self.state = "CLOSED"
+        get_system_ops_manager().clear_session(self.call_id)
+        get_n8n_approval_manager().clear_session(self.call_id)
         await self.cancel_active_turn()
         if self.bt_bridge is not None:
             await self.bt_bridge.stop()
@@ -588,12 +592,15 @@ class CellularCallSession:
             is_hospital = llm.is_hospital_booking_prompt(persona=active_persona)
             prompt_text = llm.prompt_manager.get_system_prompt(persona=active_persona)
             templates = parse_state_templates(prompt_text, persona=active_persona)
-            ai_name = (settings.ai_title or "").strip()
+            ai_title = (settings.ai_title or "").strip()
+            ai_name = (settings.ai_name or "").strip() or (
+                ai_title if (ai_title and "hospital" not in ai_title.lower() and "voice ai" not in ai_title.lower()) else ""
+            )
             if is_hospital:
                 fallback_greetings = [
                     "வணக்கம்! Ragul Multi Speciality Hospital. உங்களுக்கு appointment book பண்ணணுமா?"
                 ]
-            elif ai_name and "hospital" not in ai_name.lower() and "voice ai" not in ai_name.lower():
+            elif ai_name:
                 fallback_greetings = [
                     f"வணக்கம்! நான் {ai_name}. சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
                 ]
@@ -602,7 +609,11 @@ class CellularCallSession:
                     "வணக்கம்! சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
                 ]
             greeting_pool = templates.get("Greeting") or fallback_greetings
-            greeting_text = random.choice(greeting_pool).replace("{ai_title}", ai_name or "Assistant")
+            greeting_text = (
+                random.choice(greeting_pool)
+                .replace("{ai_name}", ai_name or ai_title or "Assistant")
+                .replace("{ai_title}", ai_title or "Assistant")
+            )
 
             if is_hospital:
                 session_store.load_session(self.call_id, reset=True)
@@ -906,18 +917,82 @@ class CellularCallSession:
                         state_name=mem_state.state_name,
                     )
                     should_end_session = mem_state.action_code == "GOODBYE"
-            elif llm.tools_registry.get_permitted_tools(persona=active_persona):
-                async with queue.acquire("llm"):
-                    dyn = await llm.run_dynamic_persona_tool_turn(
-                        user_text,
-                        history=self.history,
-                        session_id=self.call_id,
-                    )
-                if dyn is not None:
-                    reply_text, dyn_tool = dyn
-                    if dyn_tool is not None:
-                        tool_result_log = dyn_tool.to_log_dict()
-                should_end_session = is_explicit_goodbye(user_text)
+            else:
+                nlp_ctx_for_ops = None
+                if settings.nlp_state_processor_enabled:
+                    nlp_ctx_for_ops, _ = await llm.resolve_turn_state(user_text, persona=active_persona)
+                    metrics["nlp_state_ms"] = nlp_ctx_for_ops.latency_ms
+                    metrics["nlp_detected_state"] = nlp_ctx_for_ops.detected_state
+                    metrics["nlp_processor"] = nlp_ctx_for_ops.matched_via
+
+                sys_ops_res = await llm.handle_system_ops_turn(
+                    user_text,
+                    session_id=self.call_id,
+                    history=self.history,
+                    persona=active_persona,
+                    nlp_state_name=(nlp_ctx_for_ops.detected_state if nlp_ctx_for_ops is not None else None),
+                    has_screen=False,
+                )
+                if sys_ops_res is not None:
+                    kind = str(sys_ops_res.get("kind") or "")
+                    reply_text = str(sys_ops_res.get("spoken_text") or sys_ops_res.get("reply_text") or "").strip()
+                    metrics["execution_mode"] = str(sys_ops_res.get("execution_mode") or "")
+                    metrics["system_ops_kind"] = kind
+                    ev_payload = sys_ops_res.get("event_payload") or {}
+                    tool_result_log = ev_payload if isinstance(ev_payload, dict) else None
+                    if kind == "system_metrics":
+                        await self.emit_json({
+                            "type": "system_tool_result",
+                            "call_id": self.call_id,
+                            "turn_id": turn_id,
+                            "result": ev_payload,
+                        })
+                    elif kind == "command_approval_request":
+                        await self.emit_json({
+                            "type": "command_approval_request",
+                            "call_id": self.call_id,
+                            "turn_id": turn_id,
+                            "approval": ev_payload,
+                        })
+                    elif kind == "command_executed":
+                        await self.emit_json({
+                            "type": "command_approval_resolved",
+                            "call_id": self.call_id,
+                            "turn_id": turn_id,
+                            "approval": sys_ops_res.get("approval_payload") or {},
+                        })
+                        await self.emit_json({
+                            "type": "system_command_result",
+                            "call_id": self.call_id,
+                            "turn_id": turn_id,
+                            "result": ev_payload,
+                        })
+                    elif kind == "n8n_webhook_result":
+                        await self.emit_json({
+                            "type": "n8n_tool_result",
+                            "call_id": self.call_id,
+                            "turn_id": turn_id,
+                            "result": ev_payload,
+                        })
+                    elif kind == "command_rejected":
+                        await self.emit_json({
+                            "type": "command_approval_resolved",
+                            "call_id": self.call_id,
+                            "turn_id": turn_id,
+                            "approval": ev_payload,
+                        })
+                elif llm.tools_registry.has_remote_webhook_tools(persona=active_persona):
+                    async with queue.acquire("llm"):
+                        dyn = await llm.run_dynamic_persona_tool_turn(
+                            user_text,
+                            history=self.history,
+                            session_id=self.call_id,
+                        )
+                    if dyn is not None:
+                        reply_text, dyn_tool = dyn
+                        if dyn_tool is not None:
+                            tool_result_log = dyn_tool.to_log_dict()
+                    should_end_session = is_explicit_goodbye(user_text)
 
             if not reply_text:
                 nlp_ctx_for_llm = None

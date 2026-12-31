@@ -57,6 +57,105 @@ export interface TimingMetrics {
   ttsBackend?: "browser-onnx" | "backend-onnx";
 }
 
+export interface SystemToolResultPayload {
+  ok: boolean;
+  tool: string;
+  execution_mode: "autonomous_read_only" | string;
+  requires_approval: boolean;
+  requested_metrics?: string[];
+  data?: {
+    datetime?: {
+      date: string;
+      human_date: string;
+      day_of_week: string;
+      day_of_week_ta?: string;
+      time_12h: string;
+      time_24h: string;
+      timezone: string;
+    };
+    cpu?: {
+      usage_percent: number;
+      cores_logical: number;
+      cores_physical: number;
+      load_avg_1m?: number | null;
+    };
+    ram?: {
+      total_gb: number;
+      used_gb: number;
+      available_gb: number;
+      usage_percent: number;
+    };
+    disk?: {
+      path: string;
+      total_gb: number;
+      used_gb: number;
+      free_gb: number;
+      usage_percent: number;
+    };
+  };
+  duration_ms?: number;
+  error?: string | null;
+}
+
+export interface CommandApprovalPayload {
+  approval_id: string;
+  session_id?: string;
+  command: string;
+  action_summary: string;
+  category: "system_command" | "directory_operation" | "package_installation" | string;
+  working_dir?: string;
+  execution_mode: "human_in_the_loop" | string;
+  requires_approval: boolean;
+  status: "pending" | "executed" | "failed" | "rejected" | "expired" | string;
+  expires_in_seconds?: number;
+  exit_code?: number | null;
+  stdout?: string;
+  stderr?: string;
+}
+
+export interface CommandExecutionResultPayload {
+  ok: boolean;
+  tool: string;
+  execution_mode: "human_in_the_loop" | string;
+  approval_id: string;
+  command: string;
+  action_summary: string;
+  category: string;
+  exit_code: number | null;
+  stdout: string;
+  stderr: string;
+  timed_out?: boolean;
+  duration_ms?: number;
+  error?: string | null;
+}
+
+export interface N8nToolResultPayload {
+  schema_version?: string;
+  ok: boolean;
+  request_id?: string;
+  tool: string;
+  display_name?: string;
+  channel: string;
+  action: string;
+  status: string;
+  summary?: string;
+  count?: number;
+  items?: Array<{
+    id?: string;
+    from?: string;
+    sender?: string;
+    subject?: string;
+    title?: string;
+    snippet?: string;
+    text?: string;
+    timestamp?: string;
+    unread?: boolean;
+  }>;
+  duration_ms?: number;
+  execution_mode?: string;
+  error?: string | null;
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -66,6 +165,10 @@ export interface ChatMessage {
   metrics?: TimingMetrics;
   streaming?: boolean;
   clarification?: boolean;
+  systemMetrics?: SystemToolResultPayload;
+  commandApproval?: CommandApprovalPayload;
+  commandResult?: CommandExecutionResultPayload;
+  n8nResult?: N8nToolResultPayload;
 }
 
 export interface AppSettings {

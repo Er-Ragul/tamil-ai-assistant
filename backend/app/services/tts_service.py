@@ -27,6 +27,7 @@ Upgraded Tamil & English Normalization for Ninada v5.1.2:
 from __future__ import annotations
 
 import gc
+import html
 import json
 import logging
 import math
@@ -152,6 +153,13 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "rahul": "ராகுல்",
     "ragul": "ராகுல்",
     "gemma": "ஜெம்மா",
+    "hiranyakasipu": "இரண்யகசிபு",
+    "hiranyakashipu": "இரண்யகசிபு",
+    "iranyakasipu": "இரண்யகசிபு",
+    "kasipu": "கசிபு",
+    "kasibu": "கசிபு",
+    "iranya": "இரண்ய",
+    "hiranya": "இரண்ய",
     "multispeciality": "மல்டி ஸ்பெஷாலிட்டி",
     "multispecialty": "மல்டி ஸ்பெஷாலிட்டி",
     "speciality": "ஸ்பெஷாலிட்டி",
@@ -518,6 +526,415 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "eighteen": "எய்ட்டீன்",
     "forty": "ஃபார்ட்டி",
     "fifty": "ஃபிப்டி",
+    # General Assistant, Linux, Hardware & System Ops terms (Ninada-calibrated phonetics)
+    "graphics": "கிராபிக்ஸ்",
+    "card": "கார்டு",
+    "cards": "கார்ட்ஸ்",
+    "status": "ஸ்டேட்டஸ்",
+    "nvidia": "என்விடியா",
+    "geforce": "ஜீஃபோர்ஸ்",
+    "gt": "ஜி டி",
+    "gtx": "ஜி டி எக்ஸ்",
+    "rtx": "ஆர் டி எக்ஸ்",
+    "radeon": "ரேடியான்",
+    "intel": "இன்டெல்",
+    "amd": "ஏ எம் டி",
+    "vga": "வி ஜி ஏ",
+    "pci": "பி சி ஐ",
+    "lspci": "எல் எஸ் பி சி ஐ",
+    "usb": "யூ எஸ் பி",
+    "hdmi": "எச் டி எம் ஐ",
+    "ssd": "எஸ் எஸ் டி",
+    "hdd": "எச் டி டி",
+    "linux": "லினக்ஸ்",
+    "ubuntu": "உபுண்டு",
+    "debian": "டெபியன்",
+    "windows": "விண்டோஸ்",
+    "kernel": "கெர்னல்",
+    "driver": "டிரைவர்",
+    "drivers": "டிரைவர்ஸ்",
+    "device": "டிவைஸ்",
+    "devices": "டிவைசஸ்",
+    "controller": "கன்ட்ரோலர்",
+    "compatible": "கம்ப்பாட்டிபிள்",
+    "corporation": "கார்ப்பரேஷன்",
+    "hardware": "ஹார்ட்வேர்",
+    "software": "சாஃப்ட்வேர்",
+    "process": "பிராசஸ்",
+    "service": "சர்வீஸ்",
+    "services": "சர்வீசஸ்",
+    "terminal": "டெர்மினல்",
+    "shell": "ஷெல்",
+    "script": "ஸ்கிரிப்ட்",
+    "python": "பைத்தான்",
+    "javascript": "ஜாவாஸ்கிரிப்ட்",
+    "java": "ஜாவா",
+    "docker": "டாக்கர்",
+    "git": "கிட்",
+    "github": "கிட்ஹப்",
+    "database": "டேட்டாபேஸ்",
+    "cloud": "கிளவுட்",
+    "backup": "பேக்கப்",
+    "security": "செக்யூரிட்டி",
+    "password": "பாஸ்வேர்ட்",
+    "login": "லாகின்",
+    "logout": "லாகவுட்",
+    "config": "கான்ஃபிக்",
+    "settings": "செட்டிங்ஸ்",
+    "model": "மாடல்",
+    "version": "வெர்ஷன்",
+    "port": "போர்ட்",
+    "host": "ஹோஸ்ட்",
+    "local": "லோக்கல்",
+    "remote": "ரிமோட்",
+    "user": "யூசர்",
+    "home": "ஹோம்",
+    "root": "ரூட்",
+    "file": "ஃபைல்",
+    "files": "ஃபைல்ஸ்",
+    "folder": "ஃபோல்டர்",
+    "folders": "ஃபோல்டர்ஸ்",
+    "directory": "டைரக்டரி",
+    "path": "பாத்",
+    "size": "சைஸ்",
+    "space": "ஸ்பேஸ்",
+    "disk": "டிஸ்க்",
+    "storage": "ஸ்டோரேஜ்",
+    "memory": "மெமரி",
+    "utilization": "யூட்டிலைசேஷன்",
+    "usage": "யூசேஜ்",
+    "use": "யூஸ்",
+    "used": "யூஸ்டு",
+    "percent": "பர்சன்ட்",
+    "percentage": "பர்சன்டேஜ்",
+    "core": "கோர்",
+    "cores": "கோர்ஸ்",
+    "load": "லோடு",
+    "average": "ஆவரேஜ்",
+    "speed": "ஸ்பீட்",
+    "temperature": "டெம்பரேச்சர்",
+    "battery": "பேட்டரி",
+    "power": "பவர்",
+    "display": "டிஸ்பிளே",
+    "monitor": "மானிட்டர்",
+    "audio": "ஆடியோ",
+    "video": "வீடியோ",
+    "bluetooth": "ப்ளூடூத்",
+    "keyboard": "கீபோர்ட்",
+    "mouse": "மவுஸ்",
+    "camera": "கேமரா",
+    "microphone": "மைக்ரோஃபோன்",
+    "mic": "மைக்",
+    "speaker": "ஸ்பீக்கர்",
+    "screen": "ஸ்கிரீன்",
+    "result": "ரிசல்ட்",
+    "output": "அவுட்புட்",
+    "input": "இன்புட்",
+    "error": "எர்ரர்",
+    "warning": "வார்னிங்",
+    "timeout": "டைம் அவுட்",
+    "exit": "எக்ஸிட்",
+    "code": "கோடு",
+    "log": "லாக்",
+    "logs": "லாக்ஸ்",
+    "action": "ஆக்ஷன்",
+    "exact": "எக்ஸாக்ட்",
+    "exactly": "எக்ஸாக்ட்லி",
+    "work": "வர்க்",
+    "working": "வர்க்கிங்",
+    "works": "வர்க்ஸ்",
+    "create": "கிரியேட்",
+    "created": "கிரியேட்டட்",
+    "creating": "கிரியேட்டிங்",
+    "delete": "டெலீட்",
+    "deleted": "டெலீட்டட்",
+    "remove": "ரிமூவ்",
+    "removed": "ரிமூவ்டு",
+    "rename": "ரீநேம்",
+    "move": "மூவ்",
+    "copy": "காப்பி",
+    "find": "ஃபைண்ட்",
+    "search": "சர்ச்",
+    "show": "ஷோ",
+    "print": "பிரிண்ட்",
+    "read": "ரீட்",
+    "write": "ரைட்",
+    "edit": "எடிட்",
+    "save": "சேவ்",
+    "saved": "சேவ்டு",
+    "start": "ஸ்டார்ட்",
+    "started": "ஸ்டார்ட்டட்",
+    "stop": "ஸ்டாப்",
+    "stopped": "ஸ்டாப்டு",
+    "ready": "ரெடி",
+    "current": "கரண்ட்",
+    "currently": "கரண்ட்லி",
+    "already": "ஆல்ரெடி",
+    "still": "ஸ்டில்",
+    "actually": "ஆக்சுவலி",
+    "basically": "பேசிக்கலி",
+    "probably": "ப்ராபப்லி",
+    "maybe": "மேபி",
+    "sure": "ஷ்யூர்",
+    "done": "டன்",
+    "finish": "ஃபினிஷ்",
+    "finished": "ஃபினிஷ்டு",
+    "complete": "கம்ப்ளீட்",
+    "completed": "கம்ப்ளீட்டட்",
+    "success": "சக்சஸ்",
+    "successfully": "சக்சஸ்ஃபுல்லா",
+    "permission": "பெர்மிஷன்",
+    "consent": "கன்சென்ட்",
+    "reject": "ரிஜெக்ட்",
+    "deny": "டினை",
+    "proceed": "ப்ரொசீட்",
+    "approval": "அப்ரூவல்",
+    "approve": "அப்ரூவ்",
+    "approved": "அப்ரூவ்டு",
+    "command": "கமாண்ட்",
+    "commands": "கமாண்ட்ஸ்",
+    "run": "ரன்",
+    "running": "ரன்னிங்",
+    "execute": "எக்ஸிக்யூட்",
+    "executed": "எக்ஸிக்யூட்டட்",
+    "package": "பேக்கேஜ்",
+    "packages": "பேக்கேஜஸ்",
+    "install": "இன்ஸ்டால்",
+    "installed": "இன்ஸ்டால்ட்",
+    "installing": "இன்ஸ்டாலிங்",
+    "uninstall": "அன்இன்ஸ்டால்",
+    "plan": "பிளான்",
+    "idea": "ஐடியா",
+    "travel": "டிராவல்",
+    "weather": "வெதர்",
+    "news": "நியூஸ்",
+    "music": "மியூசிக்",
+    "movie": "மூவி",
+    "food": "ஃபுட்",
+    "recipe": "ரெசிப்பி",
+    "learn": "லேர்ன்",
+    "study": "ஸ்டடி",
+    "project": "பிராஜெக்ட்",
+    "debug": "டீபக்",
+    "fix": "ஃபிக்ஸ்",
+    "fixed": "ஃபிக்ஸ்டு",
+    "build": "பில்ட்",
+    "deploy": "டிப்ளாய்",
+    "tech": "டெக்",
+    "technology": "டெக்னாலஜி",
+    "simple": "சிம்பிள்",
+    "easy": "ஈஸி",
+    "quick": "குவிக்",
+    "good": "குட்",
+    "great": "கிரேட்",
+    "nice": "நைஸ்",
+    "awesome": "ஆசம்",
+    "perfect": "பெர்ஃபெக்ட்",
+    "total": "டோட்டல்",
+    "normal": "நார்மல்",
+    "high": "ஹை",
+    "low": "லோ",
+    "empty": "எம்டி",
+    "item": "ஐட்டம்",
+    "items": "ஐட்டம்ஸ்",
+    "nickname": "நிக்நேம்",
+    "uptime": "அப்டைம்",
+    "processes": "பிராசசஸ்",
+    "ports": "போர்ட்ஸ்",
+    "interface": "இன்டர்ஃபேஸ்",
+    "interfaces": "இன்டர்ஃபேஸஸ்",
+    # Email, messaging, web notifications, brands & everyday Tanglish vocabulary
+    "emails": "இமெயில்ஸ்",
+    "mail": "மெயில்",
+    "mails": "மெயில்ஸ்",
+    "gmail": "ஜிமெயில்",
+    "inbox": "இன்பாக்ஸ்",
+    "unread": "அன்ரீட்",
+    "sent": "சென்ட்",
+    "draft": "டிராஃப்ட்",
+    "drafts": "டிராஃப்ட்ஸ்",
+    "spam": "ஸ்பேம்",
+    "trash": "டிராஷ்",
+    "sender": "செண்டர்",
+    "subject": "சப்ஜெக்ட்",
+    "subjects": "சப்ஜெக்ட்ஸ்",
+    "messages": "மெசேஜஸ்",
+    "reply": "ரிப்ளை",
+    "replies": "ரிப்ளைஸ்",
+    "forward": "ஃபார்வர்ட்",
+    "notification": "நோட்டிஃபிகேஷன்",
+    "notifications": "நோட்டிஃபிகேஷன்ஸ்",
+    "alert": "அலர்ட்",
+    "alerts": "அலர்ட்ஸ்",
+    "notice": "நோட்டீஸ்",
+    "reminder": "ரிமைண்டர்",
+    "reminders": "ரிமைண்டர்ஸ்",
+    "newsletter": "நியூஸ்லெட்டர்",
+    "digest": "டைஜஸ்ட்",
+    "summary": "சம்மரி",
+    "account": "அக்கவுண்ட்",
+    "accounts": "அக்கவுண்ட்ஸ்",
+    "verify": "வெரிஃபை",
+    "verified": "வெரிஃபைட்",
+    "verification": "வெரிஃபிகேஷன்",
+    "policy": "பாலிசி",
+    "policies": "பாலிசீஸ்",
+    "term": "டெர்ம்",
+    "terms": "டெர்ம்ஸ்",
+    "privacy": "பிரைவசி",
+    "protection": "ப்ரொடெக்ஷன்",
+    "quarterly": "குவார்ட்டர்லி",
+    "monthly": "மன்த்லி",
+    "weekly": "வீக்லி",
+    "annual": "ஆனுவல்",
+    "yearly": "இயர்லி",
+    "sale": "சேல்",
+    "sales": "சேல்ஸ்",
+    "offer": "ஆஃபர்",
+    "offers": "ஆஃபர்ஸ்",
+    "discount": "டிஸ்கவுண்ட்",
+    "deal": "டீல்",
+    "deals": "டீல்ஸ்",
+    "promo": "ப்ரோமோ",
+    "promotion": "ப்ரொமோஷன்",
+    "coupon": "கூப்பன்",
+    "invoice": "இன்வாய்ஸ்",
+    "invoices": "இன்வாய்ஸஸ்",
+    "receipt": "ரிஸீப்ட்",
+    "payment": "பேமென்ட்",
+    "payments": "பேமென்ட்ஸ்",
+    "order": "ஆர்டர்",
+    "orders": "ஆர்டர்ஸ்",
+    "delivery": "டெலிவரி",
+    "delivered": "டெலிவர்ட்",
+    "shipping": "ஷிப்பிங்",
+    "shipped": "ஷிப்ட்",
+    "tracking": "டிராக்கிங்",
+    "refund": "ரீஃபண்ட்",
+    "statement": "ஸ்டேட்மென்ட்",
+    "transaction": "டிரான்சாக்ஷன்",
+    "subscription": "சப்ஸ்கிரிப்ஷன்",
+    "renewal": "ரினியூவல்",
+    "expired": "எக்ஸ்பயர்ட்",
+    "expiring": "எக்ஸ்பயரிங்",
+    "bill": "பில்",
+    "bank": "பேங்க்",
+    "credit": "கிரெடிட்",
+    "debit": "டெபிட்",
+    "meeting": "மீட்டிங்",
+    "invite": "இன்வைட்",
+    "invitation": "இன்விடேஷன்",
+    "calendar": "காலண்டர்",
+    "schedule": "ஷெட்யூல்",
+    "event": "ஈவென்ட்",
+    "events": "ஈவென்ட்ஸ்",
+    "webinar": "வெபினார்",
+    "release": "ரிலீஸ்",
+    "changes": "சேஞ்சஸ்",
+    "effective": "எஃபெக்டிவ்",
+    "retention": "ரிடென்ஷன்",
+    "data": "டேட்டா",
+    "inference": "இன்ஃபரன்ஸ்",
+    "play": "பிளே",
+    "store": "ஸ்டோர்",
+    "team": "டீம்",
+    "support": "சப்போர்ட்",
+    "noreply": "நோ ரிப்ளை",
+    "unknown": "அன்நோன்",
+    "webhook": "வெப்ஹுக்",
+    "webhooks": "வெப்ஹுக்ஸ்",
+    "workflow": "வர்க்ஃப்ளோ",
+    "workflows": "வர்க்ஃப்ளோஸ்",
+    "feature": "ஃபீச்சர்",
+    "features": "ஃபீச்சர்ஸ்",
+    "page": "பேஜ்",
+    "fail": "ஃபெயில்",
+    "n8n": "என் எய்ட் என்",
+    "eve": "ஈவ்",
+    "holiday": "ஹாலிடே",
+    "holidays": "ஹாலிடேஸ்",
+    "up": "அப்",
+    "our": "அவர்",
+    "runs": "ரன்ஸ்",
+    "through": "த்ரூ",
+    "about": "அபவுட்",
+    "other": "அதர்",
+    "others": "அதர்ஸ்",
+    "more": "மோர்",
+    "all": "ஆல்",
+    "some": "சம்",
+    "here": "ஹியர்",
+    "now": "நவ்",
+    "just": "ஜஸ்ட்",
+    "only": "ஒன்லி",
+    "also": "ஆல்சோ",
+    "with": "வித்",
+    "without": "வித்தவுட்",
+    "into": "இன்டு",
+    "over": "ஓவர்",
+    "under": "அண்டர்",
+    "between": "பிட்வீன்",
+    "during": "டியூரிங்",
+    "since": "சின்ஸ்",
+    "until": "அன்டில்",
+    # Popular brands, platforms & acronyms frequently appearing as email senders
+    "truecaller": "ட்ரூகாலர்",
+    "livekit": "லைவ்கிட்",
+    "facebook": "ஃபேஸ்புக்",
+    "instagram": "இன்ஸ்டாகிராம்",
+    "linkedin": "லிங்க்டின்",
+    "twitter": "ட்விட்டர்",
+    "telegram": "டெலிகிராம்",
+    "amazon": "அமேசான்",
+    "flipkart": "ஃபிளிப்கார்ட்",
+    "swiggy": "ஸ்விகி",
+    "zomato": "ஸொமாட்டோ",
+    "netflix": "நெட்ஃபிளிக்ஸ்",
+    "spotify": "ஸ்பாட்டிஃபை",
+    "microsoft": "மைக்ரோசாஃப்ட்",
+    "outlook": "அவுட்லுக்",
+    "yahoo": "யாஹூ",
+    "apple": "ஆப்பிள்",
+    "openai": "ஓபன் ஏ ஐ",
+    "anthropic": "ஆன்த்ரோபிக்",
+    "cloudflare": "கிளவுட்ஃப்ளேர்",
+    "vercel": "வெர்சல்",
+    "supabase": "சூபாபேஸ்",
+    "notion": "நோஷன்",
+    "slack": "ஸ்லாக்",
+    "discord": "டிஸ்கார்ட்",
+    "zoom": "ஸூம்",
+    "paypal": "பேபால்",
+    "stripe": "ஸ்ட்ரைப்",
+    "razorpay": "ரேசர்பே",
+    "paytm": "பேடிஎம்",
+    "phonepe": "ஃபோன்பே",
+    "uber": "ஊபர்",
+    "airtel": "ஏர்டெல்",
+    "jio": "ஜியோ",
+    "noip": "நோ ஐ பி",
+    "hdfc": "எச் டி எஃப் சி",
+    "icici": "ஐ சி ஐ சி ஐ",
+    "sbi": "எஸ் பி ஐ",
+    "aws": "ஏ டபிள்யூ எஸ்",
+    "ssl": "எஸ் எஸ் எல்",
+    "tls": "டி எல் எஸ்",
+    "ssh": "எஸ் எஸ் எச்",
+    "ip": "ஐ பி",
+    "dns": "டி என் எஸ்",
+    "http": "எச் டி டி பி",
+    "https": "எச் டி டி பி எஸ்",
+    "url": "யூ ஆர் எல்",
+    "api": "ஏ பி ஐ",
+    "pdf": "பி டி எஃப்",
+    "vpn": "வி பி என்",
+    "ai": "ஏ ஐ",
+    "ui": "யூ ஐ",
+    "os": "ஓ எஸ்",
+    "upi": "யூ பி ஐ",
+    "kyc": "கே ஒய் சி",
+    "emi": "இ எம் ஐ",
+    "gst": "ஜி எஸ் டி",
 }
 
 # Tamil-script Tanglish loanwords with denser consonant clusters that benefit from slightly gentler VITS pacing
@@ -548,7 +965,7 @@ _NUMERIC_WORD_RE = re.compile(
 
 _GROUPED_PHONE_RE = re.compile(r"(?<!\d)(\+91[\s\-]*)?(\d{3,5}(?:[\s\-]+\d{2,5}){1,3})(?!\d)")
 _TIME_RE = re.compile(
-    r"(?<!\d)(\d{1,2}):(\d{2})(?:\s*(a\.?m\.?|p\.?m\.?))?(?=-|[^\w]|$)",
+    r"(?<!\d)(\d{1,2}):(\d{2})(?!\.\d)(?:\s*(a\.?m\.?|p\.?m\.?))?(?=-|[^\w]|$)",
     re.IGNORECASE,
 )
 _ISO_DATE_RE = re.compile(r"(?<!\d)(20\d{2}|19\d{2})[-/](\d{1,2})[-/](\d{1,2})(?!\d)")
@@ -636,9 +1053,10 @@ def fuse_tamil_sandhi(stem_ta: str, suffix_ta: str) -> str:
 
 
 def _effective_clause_length_scale(clause_text: str, base_ls: float, lang: str = "ta") -> float:
-    """Apply a gentle pacing cushion on Tanglish-dense and numeric Tamil clauses for crisp articulation."""
+    """Apply a gentle pacing cushion on Tanglish-dense, numeric, and bilingual English clauses for crisp articulation."""
     if lang != "ta":
-        return max(0.55, min(1.8, base_ls))
+        # Give Indian English clauses a subtle +0.04 steadiness cushion so email subjects never sound rushed
+        return max(0.55, min(1.8, base_ls + 0.04))
     hits = _TANGLISH_LOANWORD_RE.findall(clause_text)
     num_hits = _NUMERIC_WORD_RE.findall(clause_text)
     if not hits and not num_hits:
@@ -746,6 +1164,14 @@ def expand_numbers_to_english_for_ninada(text: str, *, phone_lang: str = "en") -
     s = re.sub(r"([\u0B80-\u0BFF])(\d)", r"\1 \2", s)
     s = re.sub(r"(\d)([\u0B80-\u0BFF])", r"\1 \2", s)
 
+    # 0. Compact storage units from `df -h` / `du -sh` (e.g. "4.2G", "512M", "120K", "1.5T")
+    s = re.sub(r"(?<!\d)(\d+(?:\.\d+)?)\s*([KMGT])(?:i?B)?(?![A-Za-z])", lambda m: {
+        "K": f" {m.group(1)} KB ",
+        "M": f" {m.group(1)} MB ",
+        "G": f" {m.group(1)} GB ",
+        "T": f" {m.group(1)} TB ",
+    }[m.group(2)], s)
+
     # 1. Currency (₹500, Rs. 500, $100)
     s = _CURRENCY_RS_RE.sub(lambda m: f" {_en_decimal_to_ta(m.group(1))} ரூபீஸ் ", s)
     s = _CURRENCY_USD_RE.sub(lambda m: f" {_en_decimal_to_ta(m.group(1))} டாலர்ஸ் ", s)
@@ -833,6 +1259,38 @@ def expand_numbers_to_english_for_ninada(text: str, *, phone_lang: str = "en") -
 expand_numbers_to_english_for_indic_tts = expand_numbers_to_english_for_ninada
 
 
+_EN_INVISIBLE_RE = re.compile(r"[\u034f\u200b-\u200f\u202a-\u202e\ufeff\u00ad]+")
+_EN_EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0000FE00-\U0000FE0F]+", flags=re.UNICODE)
+_EN_ACRONYMS_FOR_SPEECH = frozenset({
+    "SSL", "TLS", "SSH", "IP", "DNS", "HTTP", "HTTPS", "URL", "API", "AWS", "GCP",
+    "OTP", "PDF", "CSV", "XML", "SMS", "VPN", "AI", "ML", "UI", "UX", "OS",
+    "CPU", "RAM", "GPU", "SSD", "HDD", "USB", "HDMI", "UPI", "KYC", "GST", "EMI",
+    "PAN", "ATM", "HDFC", "ICICI", "SBI", "HR", "IT", "CEO", "CTO", "CFO", "FAQ",
+    "NLP", "SQL", "CDN", "MRI", "ECG", "ICU", "OPD", "ENT", "BP", "ID", "VIP",
+})
+_EN_BRAND_SPLIT_MAP: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bno-?ip\b", re.IGNORECASE), "No I P"),
+    (re.compile(r"\bn8n\b", re.IGNORECASE), "N eight N"),
+    (re.compile(r"\btruecaller\b", re.IGNORECASE), "True caller"),
+    (re.compile(r"\blivekit\b", re.IGNORECASE), "Live Kit"),
+    (re.compile(r"\bgithub\b", re.IGNORECASE), "Git Hub"),
+    (re.compile(r"\bonedrive\b", re.IGNORECASE), "One Drive"),
+    (re.compile(r"\bopenai\b", re.IGNORECASE), "Open A I"),
+    (re.compile(r"\bwhatsapp\b", re.IGNORECASE), "Whats App"),
+    (re.compile(r"\bphonepe\b", re.IGNORECASE), "Phone Pay"),
+    (re.compile(r"\bpaytm\b", re.IGNORECASE), "Pay T M"),
+    (re.compile(r"\brazorpay\b", re.IGNORECASE), "Razor pay"),
+    (re.compile(r"\bcloudflare\b", re.IGNORECASE), "Cloud flare"),
+    (re.compile(r"\bsupabase\b", re.IGNORECASE), "Supa base"),
+)
+_SHORT_EN_INTERJECTIONS = frozenset({
+    "hi", "hello", "hey", "ok", "okay", "yes", "no", "sorry", "thanks", "thank you",
+    "bye", "goodbye", "good bye", "take care", "welcome", "please", "sure", "done",
+    "alright", "all right", "good morning", "good afternoon", "good evening", "good night",
+    "one second", "one moment", "just a second", "excuse me", "no problem", "got it",
+})
+
+
 def _transliterate_en_token_for_ninada(word: str) -> str:
     """Convert an English word into natural, Ninada-friendly Tamil phonetics."""
     clean = word.strip().strip("'’")
@@ -842,18 +1300,27 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
     if low in _NINADA_EN_TO_TA:
         return _NINADA_EN_TO_TA[low]
 
-    # Handle hyphenated English compounds like 'follow-up', 'check-in', 'self-care'
-    if "-" in low:
-        parts = [_transliterate_en_token_for_ninada(p) for p in low.split("-") if p]
+    # Handle hyphenated English compounds preserving original case ('No-IP' -> 'No', 'IP' -> 'நோ ஐ பி')
+    if "-" in clean:
+        parts = [_transliterate_en_token_for_ninada(p) for p in clean.split("-") if p]
         return " ".join(p for p in parts if p)
 
-    # Handle English possessives ("doctor's" -> "டாக்டர்ஸ்")
+    # Handle English possessives ("doctor's" -> "டாக்டர்ஸ்", "Year's" -> "இயர்ஸ்")
     if low.endswith("'s") or low.endswith("’s"):
-        base = _transliterate_en_token_for_ninada(low[:-2])
+        base = _transliterate_en_token_for_ninada(clean[:-2])
         return f"{base}ஸ்" if base else ""
 
-    # Short all-caps acronyms (2-4 letters like 'MRI', 'ICU', 'OPD', 'SMS', 'ENT', 'ECG') -> pronounce letter by letter
-    if clean.isupper() and 2 <= len(clean) <= 4 and low not in _NINADA_EN_TO_TA:
+    # Split unseen CamelCase brand names ('SendGrid' -> 'Send Grid', 'MailChimp' -> 'Mail Chimp')
+    if re.search(r"[a-z][A-Z]", clean):
+        camel_parts = re.sub(r"([a-z])([A-Z])", r"\1 \2", clean).split()
+        if len(camel_parts) > 1:
+            return " ".join(_transliterate_en_token_for_ninada(p) for p in camel_parts if p)
+
+    # Short all-caps acronyms (2-5 letters like 'MRI', 'ICU', 'OPD', 'SMS', 'SSL', 'HDFC') -> pronounce letter by letter
+    if clean.isupper() and (
+        (2 <= len(clean) <= 4 and low not in _NINADA_EN_TO_TA)
+        or clean in _EN_ACRONYMS_FOR_SPEECH
+    ):
         letter_map = {
             "a": "ஏ", "b": "பி", "c": "சி", "d": "டி", "e": "இ", "f": "எஃப்", "g": "ஜி",
             "h": "எச்", "i": "ஐ", "j": "ஜே", "k": "கே", "l": "எல்", "m": "எம்", "n": "என்",
@@ -895,6 +1362,7 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
         ("ous", "அஸ்"),
         ("ence", "என்ஸ்"),
         ("ance", "அன்ஸ்"),
+        ("ies", "ீஸ்"),
         ("ing", "இங்"),
     ):
         if len(ph) > len(suf) + 2 and ph.endswith(suf):
@@ -902,19 +1370,36 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
             suffix_ta = ta_suf
             break
 
-    # Trim silent trailing 'e' on longer words (e.g. 'care', 'make', 'home', 'service')
+    # Magic-'e' long-vowel preservation before trimming silent trailing 'e'
+    # e.g. 'sale' -> 'seel', 'rate' -> 'reet', 'site' -> 'sait', 'code' -> 'kood', 'rule' -> 'ruul'
     if len(ph) >= 4 and ph.endswith("e") and ph[-2] not in "aeiou":
-        ph = ph[:-1]
+        m_magic = re.match(r"^(.*?)([aiou])([bcdfghjklmnpqrstvwxyz])e$", ph)
+        if m_magic and (not m_magic.group(1) or m_magic.group(1)[-1] not in "aeiou"):
+            v_map = {"a": "ee", "i": "ai", "o": "oo", "u": "uu"}
+            ph = f"{m_magic.group(1)}{v_map[m_magic.group(2)]}{m_magic.group(3)}"
+        else:
+            ph = ph[:-1]
 
     # Normalize English spelling patterns to closer Tamil phonetic letters
     if ph.startswith("ps") and len(ph) > 3:
         ph = ph[1:]
-    ph = ph.replace("ph", "f").replace("wh", "v").replace("qu", "kv").replace("x", "ks")
+    # Soft 'c' before e/i/y -> 's' (e.g. 'devices' -> 'devises', 'service' -> 'servis')
+    ph = re.sub(r"c(?=[eiy])", "s", ph)
+    ph = ph.replace("ck", "k").replace("igh", "ai")
+    ph = ph.replace("ph", "f").replace("wh", "v").replace("qu", "kuv").replace("x", "ks")
+    ph = re.sub(r"ay\b", "ee", ph)
+    ph = ph.replace("ee", "ii").replace("oo", "uu")
     if len(ph) >= 3 and ph.endswith("y") and ph[-2] not in "aeiou":
         ph = ph[:-1] + "i"
     ph = re.sub(r"([bcdfghjklmnpqrstvwxyz])\1+", r"\1", ph)  # collapse doubled English consonants
 
     stem_ta = _replace_latin_match(re.match(r".*", ph))  # type: ignore[arg-type]
+    # English 's' (not 'ch'/'sh') sounds like Tamil Grantha 'ஸ' rather than palatal 'ச' (e.g. status -> ஸ்டேட்டஸ், NOT ச்டடுச்)
+    if "ch" not in ph and "sh" not in ph:
+        stem_ta = stem_ta.replace("ச", "ஸ")
+    # Attach vowel-sign suffix like 'ீஸ்' cleanly to a pulli-ending consonant ('பாலிஸி' / 'பாலிஸ்' + 'ீஸ்' -> 'பாலிஸீஸ்')
+    if suffix_ta == "ீஸ்" and stem_ta.endswith(_TA_PULLI) and len(stem_ta) >= 2:
+        stem_ta = stem_ta[:-1]
     # Upgrade leading 'ப' to 'ஃப' when English word started with 'f'/'ph' (single Aytham only!)
     if low.startswith(("f", "ph")) and stem_ta.startswith("ப") and "ஃ" not in stem_ta:
         stem_ta = "ஃ" + stem_ta
@@ -928,8 +1413,26 @@ def _transliterate_en_token_for_ninada(word: str) -> str:
 
 
 def _normalize_english_clause(text: str) -> str:
-    """Normalize an English clause (grouped phone numbers, numbers, symbols) for Ninada Indian English ONNX."""
-    t = unicodedata.normalize("NFC", text or "").strip()
+    """Normalize an English clause (acronyms, brands, phone numbers, numbers, symbols) for Ninada Indian English ONNX."""
+    t = html.unescape(unicodedata.normalize("NFC", text or "")).strip()
+    t = _EN_INVISIBLE_RE.sub("", t)
+    t = _EN_EMOJI_RE.sub(" ", t)
+
+    # Split compound tech/brand names so Indian English VITS articulates both halves cleanly
+    for pat, repl in _EN_BRAND_SPLIT_MAP:
+        t = pat.sub(repl, t)
+    # Split unseen CamelCase words like 'MailChimp' -> 'Mail Chimp'
+    t = re.sub(r"\b([A-Z][a-z]+)([A-Z][a-z]+)\b", r"\1 \2", t)
+
+    # Expand uppercase acronyms BEFORE lowercasing so 'SSL' -> 'S S L' (not 'ssl') and 'AWS' -> 'A W S'
+    def _expand_en_acronym(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if tok in _EN_ACRONYMS_FOR_SPEECH or (2 <= len(tok) <= 4 and not re.search(r"[AEIOU]", tok)):
+            return " ".join(tok)
+        return tok
+
+    t = re.sub(r"\b[A-Z]{2,5}\b", _expand_en_acronym, t)
+
     t = t.replace("&", " and ").replace("%", " percent ").replace("₹", " rupees ").replace("$", " dollars ")
     t = re.sub(r"\bdr\.", "doctor", t, flags=re.IGNORECASE)
     t = re.sub(r"\bmr\.", "mister", t, flags=re.IGNORECASE)
@@ -1187,7 +1690,17 @@ class NinadaTTSService:
         """Prepare Tamil & casual Tanglish text with English numbers, Tamil sandhi fusion & crisp English phonetics."""
         if not text:
             return ""
-        s = unicodedata.normalize("NFC", text).strip()
+        s = html.unescape(unicodedata.normalize("NFC", text)).strip()
+        s = _EN_INVISIBLE_RE.sub("", s)
+        s = _EN_EMOJI_RE.sub(" ", s)
+
+        # 0. Scrub any accidental Devanagari / non-Tamil Indic characters before normalization
+        for hi, en in (("डायरेक्टरी", "directory"), ("फ़ोल्डर", "folder"), ("फोल्डर", "folder"), ("सिस्टम", "system"), ("कमांड", "command")):
+            if hi in s:
+                s = s.replace(hi, en)
+        s = re.sub(r"[\u0900-\u097F\u0980-\u0B7F\u0C00-\u0D7F]+", " ", s)
+        # Expand brand/tool tokens containing digits like 'n8n' before number expansion turns 8 into 'eight'
+        s = re.sub(r"\bn8n\b", "என் எய்ட் என்", s, flags=re.IGNORECASE)
 
         # 1. Expand common honorifics/titles & person initials ('Dr. S. Kumar', 'V. பானு', 'V.Banu')
         s = re.sub(r"\bdr\.?\s+", "டாக்டர் ", s, flags=re.IGNORECASE)
@@ -1273,35 +1786,30 @@ class NinadaTTSService:
             return f"{s}{trailing_punct}"
         return s
 
-    def split_into_tts_clauses(
+    @staticmethod
+    def _is_substantive_english_line(line: str) -> bool:
+        """Return True when a standalone line is a full English phrase/subject (not Tamil or a 1-word greeting)."""
+        s = (line or "").strip()
+        if not s or any("\u0B80" <= ch <= "\u0BFF" for ch in s):
+            return False
+        en_words = re.findall(r"[A-Za-z][A-Za-z0-9'’-]*", s)
+        if not en_words:
+            return False
+        core = " ".join(w.lower() for w in en_words)
+        if core in _SHORT_EN_INTERJECTIONS:
+            return False
+        latin_chars = sum(1 for ch in s if ("A" <= ch <= "Z") or ("a" <= ch <= "z"))
+        return len(en_words) >= 2 or latin_chars >= 12
+
+    def _split_tamil_segment(
         self,
-        text: str,
+        segment: str,
         *,
-        max_clause_chars: int = 210,
-        phone_lang: str = "en",
+        max_clause_chars: int,
+        phone_lang: str,
+        trailing_pause_override: Optional[float] = None,
     ) -> List[Tuple[str, float, str]]:
-        """Split text into `(normalized_clause, pause_after_s, lang)` tuples for smooth Ninada streaming.
-
-        Routes pure English utterances to Ninada's Indian English specialist (`en_female` / `en`)
-        and keeps all clauses of Tamil/Tanglish utterances in one consistent Tamil voice (`ta_female` / `ta`).
-        """
-        if not text or not text.strip():
-            return []
-
-        stripped = text.strip()
-        utterance_lang = self._detect_clause_lang(stripped)
-        if utterance_lang == "en":
-            parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", stripped) if p.strip()]
-            out_en: List[Tuple[str, float, str]] = []
-            for p in parts:
-                norm = self.normalize_clause(p, lang="en", phone_lang=phone_lang)
-                if norm:
-                    out_en.append((norm, 0.16, "en"))
-            return out_en
-
-        # Pre-expand initials, English numbers, sandhi suffixes & English words BEFORE sentence splitting
-        # so initials ('V. பானு', 'Dr. S. Kumar') and decimals ('98.6') never split prematurely on '.'.
-        expanded = self._preprocess_tamil_tanglish(stripped, phone_lang=phone_lang)
+        expanded = self._preprocess_tamil_tanglish(segment, phone_lang=phone_lang)
         tokens = re.split(r"([.?!।]+|\n+)", expanded)
 
         raw_segments: List[Tuple[str, float]] = []
@@ -1324,16 +1832,81 @@ class NinadaTTSService:
                     p = pause_s if j == len(sub_clauses) - 1 else max(0.24, min(sub_pause, 0.28))
                     raw_segments.append((sub, p))
 
-        normalized: List[Tuple[str, float, str]] = []
-        for seg, pause_s in raw_segments:
+        out: List[Tuple[str, float, str]] = []
+        for idx, (seg, pause_s) in enumerate(raw_segments):
             norm = self.normalize_clause(seg, lang="ta", phone_lang=phone_lang)
             if norm:
-                normalized.append((norm, pause_s, "ta"))
+                p_out = trailing_pause_override if (trailing_pause_override is not None and idx == len(raw_segments) - 1) else pause_s
+                out.append((norm, p_out, "ta"))
+        return out
 
-        # Merge an ultra-short standalone opener (e.g. "வணக்கம்!") with the following clause using a
+    def split_into_tts_clauses(
+        self,
+        text: str,
+        *,
+        max_clause_chars: int = 210,
+        phone_lang: str = "en",
+    ) -> List[Tuple[str, float, str]]:
+        """Split text into `(normalized_clause, pause_after_s, lang)` tuples for smooth Ninada streaming.
+
+        Routes pure English utterances AND standalone substantive English lines inside bilingual replies
+        (such as English email subjects) natively to Ninada's Indian English specialist (`en_female` / `en`),
+        while keeping Tamil & Tanglish sentences in one consistent Tamil voice (`ta_female` / `ta`).
+        """
+        if not text or not text.strip():
+            return []
+
+        stripped = text.strip()
+        utterance_lang = self._detect_clause_lang(stripped)
+        if utterance_lang == "en":
+            parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", stripped) if p.strip()]
+            out_en: List[Tuple[str, float, str]] = []
+            for p in parts:
+                norm = self.normalize_clause(p, lang="en", phone_lang=phone_lang)
+                if norm:
+                    out_en.append((norm, 0.20, "en"))
+            return out_en
+
+        # Bilingual multi-line mode: if the utterance contains standalone substantive English lines
+        # (e.g., structured email subjects), route those lines natively to Ninada Indian English (`en`)!
+        raw_lines = [ln.strip() for ln in re.split(r"\n+", stripped) if ln.strip()]
+        has_en_lines = len(raw_lines) > 1 and any(self._is_substantive_english_line(ln) for ln in raw_lines)
+
+        normalized: List[Tuple[str, float, str]] = []
+        if has_en_lines:
+            for idx, ln in enumerate(raw_lines):
+                next_is_en = (idx + 1 < len(raw_lines)) and self._is_substantive_english_line(raw_lines[idx + 1])
+                if self._is_substantive_english_line(ln):
+                    en_parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+", ln) if p.strip()]
+                    for j, p in enumerate(en_parts):
+                        norm = self.normalize_clause(p, lang="en", phone_lang=phone_lang)
+                        if norm:
+                            pause = 0.36 if j == len(en_parts) - 1 else 0.20
+                            normalized.append((norm, pause, "en"))
+                else:
+                    # Crisp 0.20s breath before an English email subject, calm 0.32s pause otherwise
+                    trail_pause = 0.20 if next_is_en else 0.32
+                    normalized.extend(
+                        self._split_tamil_segment(
+                            ln,
+                            max_clause_chars=max_clause_chars,
+                            phone_lang=phone_lang,
+                            trailing_pause_override=trail_pause,
+                        )
+                    )
+        else:
+            normalized = self._split_tamil_segment(
+                stripped,
+                max_clause_chars=max_clause_chars,
+                phone_lang=phone_lang,
+            )
+
+        # Merge an ultra-short standalone Tamil opener (e.g. "வணக்கம்!") with the following Tamil clause using a
         # soft comma pause so VITS speaks the greeting as one fluid, human-sounding phrase.
         if (
             len(normalized) >= 2
+            and normalized[0][2] == "ta"
+            and normalized[1][2] == "ta"
             and len(normalized[0][0]) <= 14
             and not normalized[0][0].endswith("?")
             and len(normalized[0][0]) + len(normalized[1][0]) + 2 <= max_clause_chars
@@ -1365,7 +1938,7 @@ class NinadaTTSService:
                 t = f"{stem} !" if stem else t
             else:
                 stem = re.sub(r"[.,!?;\s]+$", "", t).strip()
-                t = f"{stem} . ." if stem else t
+                t = f"{stem} ." if stem else t
 
         ids: List[int] = [blank_id]
         for ch in t:
@@ -1503,8 +2076,8 @@ class NinadaTTSService:
         sess = self._get_session(lang, voice, tier)
         input_ids = self._encode_ninada_ids(cleaned_clause, lang)
         eff_ls = _effective_clause_length_scale(cleaned_clause, float(length_scale), lang)
-        noise = 0.56 if lang == "en" else 0.45
-        noise_dp = 0.616 if lang == "en" else 0.35
+        noise = 0.50 if lang == "en" else 0.50
+        noise_dp = 0.48 if lang == "en" else 0.42
         scales = np.array([eff_ls, noise, noise_dp], dtype=np.float32)
         wav_out = sess.run(None, {"input_ids": input_ids, "scales": scales})[0]
         return np.asarray(wav_out, dtype=np.float32).reshape(-1)

@@ -377,3 +377,65 @@ def test_tts_numeric_pacing_cushion_and_natural_pauses() -> None:
     assert clauses[0][1] >= 0.30
 
 
+def test_bilingual_email_reading_routes_english_subjects_and_fixes_tamil_phonetics() -> None:
+    from app.services.n8n_webhook_service import N8nWebhookResult, format_n8n_result_for_speech
+
+    tts = NinadaTTSService()
+    tts.load(download_if_missing=False)
+
+    res = N8nWebhookResult(
+        ok=True,
+        request_id="req-email-tts",
+        tool="check_email",
+        display_name="Check Email",
+        channel="email",
+        action="check",
+        status="success",
+        summary="",
+        count=5,
+        items=[
+            {"id": "1", "from": "Google Play <googleplay-noreply@google.com>", "subject": "Quarterly reminder about Google Play terms and policies"},
+            {"id": "2", "from": "Truecaller <hello@updates.truecaller.com>", "subject": "Is your Truecaller protection up to date?"},
+            {"id": "3", "from": "No-IP <noreply@noip.com>", "subject": "Our SSL Sale Runs Through New Year's Eve"},
+            {"id": "4", "from": "noreply@github.com", "subject": "Re: [URGENT] 🔥 PR #42 &amp; Alert — https://github.com/org/repo"},
+            {"id": "5", "from": "Facebook <notification@priority.facebookmail.com>", "subject": "6 new notifications"},
+        ],
+    )
+    _, spoken = format_n8n_result_for_speech(res)
+    clauses = tts.split_into_tts_clauses(spoken, phone_lang="ta")
+
+    # Opening + 3 emails (Tamil intro + English subject each) + closing = 8 clauses
+    assert len(clauses) == 8
+    assert clauses[0][2] == "ta" and "இமெயில்ஸ்" in clauses[0][0]
+    assert clauses[1][2] == "ta" and "கூகுள் பிளே" in clauses[1][0]
+    assert clauses[2][2] == "en" and "Quarterly reminder about Google Play terms and policies" in clauses[2][0]
+    assert clauses[3][2] == "ta" and "ட்ரூகாலர்" in clauses[3][0]
+    assert clauses[4][2] == "en" and "True caller protection up to date" in clauses[4][0]
+    assert clauses[5][2] == "ta" and "நோ ஐ பி" in clauses[5][0]
+    assert clauses[6][2] == "en" and "S S L" in clauses[6][0]
+    assert clauses[7][2] == "ta" and "இமெயில்ஸ்" in clauses[7][0]
+
+    # Single-word English greeting inside Tamil utterance still merges into Tamil voice (never jarring switch)
+    greet_clauses = tts.split_into_tts_clauses("Hello! நான் இரண்யகசிபு.")
+    assert len(greet_clauses) == 1
+    assert greet_clauses[0][2] == "ta"
+    assert "ஹலோ, நான் இரண்யகசிபு" in greet_clauses[0][0]
+
+    # Verify Tamil/Tanglish fallback transliterator handles No-IP, unseen magic-e & -ies cleanly
+    norm_ta = tts.normalize_clause("உங்களுக்கு emails, No-IP, Truecaller, policies மற்றும் sale alerts வந்துருக்கு.", lang="ta")
+    assert "இமெயில்ஸ்" in norm_ta
+    assert "நோ ஐ பி" in norm_ta
+    assert "ட்ரூகாலர்" in norm_ta
+    assert "பாலிசீஸ்" in norm_ta
+    assert "சேல்" in norm_ta
+    assert not any("A" <= ch <= "Z" or "a" <= ch <= "z" for ch in norm_ta)
+
+    # Synthesize real male bilingual email speech and verify clean audio energy
+    audio_res = tts.synthesize_wav(spoken, speaker_id=1, emotion_id=1, phone_lang="ta")
+    assert audio_res.sample_rate == 24000
+    assert audio_res.duration_s > 8.0
+    wav, _ = sf.read(io.BytesIO(audio_res.wav_bytes), dtype="float32")
+    assert float(np.sqrt(np.mean(np.square(wav)))) > 0.08
+
+
+

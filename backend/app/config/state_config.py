@@ -151,7 +151,7 @@ class PersonaStatesRegistry:
             if not self._cached_config:
                 self._cached_config = {
                     "version": "1.0",
-                    "default_persona": "RECEPTIONIST",
+                    "default_persona": "GENERAL_ASSISTANT",
                     "persona_aliases": dict(DEFAULT_PERSONA_ALIASES),
                     "personas": {},
                 }
@@ -167,7 +167,7 @@ class PersonaStatesRegistry:
             for k, v in cfg_aliases.items():
                 if isinstance(k, str) and isinstance(v, str):
                     aliases[k.strip().upper()] = v.strip().upper()
-        default_p = str(cfg.get("default_persona") or "RECEPTIONIST").strip().upper()
+        default_p = str(cfg.get("default_persona") or "GENERAL_ASSISTANT").strip().upper()
         cleaned = (raw_persona or "").strip().upper()
         if not cleaned:
             cleaned = default_p
@@ -264,22 +264,33 @@ class PersonaStatesRegistry:
         persona: Optional[str] = None,
         *,
         ai_title: Optional[str] = None,
+        ai_name: Optional[str] = None,
     ) -> Dict[str, List[str]]:
         """Return `{state_name: [template_str, ...]}` for `persona`.
 
-        When `ai_title` is provided, replaces `{ai_title}` placeholders; otherwise preserves
-        `{ai_title}` so callers can interpolate their active session/settings title cleanly.
+        When `ai_title` or `ai_name` is provided, replaces `{ai_title}` / `{ai_name}` placeholders;
+        otherwise preserves them so callers can interpolate their active session/settings values cleanly.
         """
         defn = self.get_persona_definition(persona)
         title = (ai_title or "").strip() if ai_title is not None else None
+        name = (ai_name or "").strip() if ai_name is not None else None
+        if title is not None and name is None:
+            try:
+                name = (reload_env_settings().ai_name or "").strip() or title or "Assistant"
+            except Exception:
+                name = title or "Assistant"
         spoken_hospital_timing = format_timing_for_speech(defn.hospital_timing)
 
         out: Dict[str, List[str]] = {}
         for s_name, s_def in defn.states.items():
             if s_def.templates:
                 rendered = [t.replace("{hospital_timing}", spoken_hospital_timing) for t in s_def.templates]
-                if title is not None:
-                    out[s_name] = [t.replace("{ai_title}", title or "Assistant") for t in rendered]
+                if title is not None or name is not None:
+                    out[s_name] = [
+                        t.replace("{ai_title}", (title or name or "Assistant"))
+                        .replace("{ai_name}", (name or title or "Assistant"))
+                        for t in rendered
+                    ]
                 else:
                     out[s_name] = rendered
         return out

@@ -20,7 +20,9 @@ import {
   GitBranch,
   Loader2,
   Clock,
+  Webhook,
 } from "lucide-react";
+import { WebhooksPanel } from "../components/WebhooksPanel";
 import {
   fetchLedgerConfig,
   ledgerLogout,
@@ -36,7 +38,7 @@ interface LedgerPageProps {
   onUnauthenticated: () => void;
 }
 
-type LedgerTab = "states" | "doctors" | "settings" | "json";
+type LedgerTab = "webhooks" | "states" | "doctors" | "settings" | "json";
 
 const DEFAULT_NEW_STATE: StateEntry = {
   description: "",
@@ -157,9 +159,10 @@ const ChipListEditor: React.FC<ChipListEditorProps> = ({
 export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenticated }) => {
   const [config, setConfig] = useState<StatesConfigDocument | null>(null);
   const [filePath, setFilePath] = useState("states_config.json");
-  const [activeEnvPersona, setActiveEnvPersona] = useState("RECEPTIONIST");
-  const [selectedPersona, setSelectedPersona] = useState("RECEPTIONIST");
-  const [activeTab, setActiveTab] = useState<LedgerTab>("states");
+  const [activeEnvPersona, setActiveEnvPersona] = useState("GENERAL_ASSISTANT");
+  const [selectedPersona, setSelectedPersona] = useState("GENERAL_ASSISTANT");
+  const [activeTab, setActiveTab] = useState<LedgerTab>("webhooks");
+  const [webhooksCount, setWebhooksCount] = useState<number>(0);
   const [searchQuery, setSearchQuery] = useState("");
   const [intentFilter, setIntentFilter] = useState("all");
   const [availabilityFilter, setAvailabilityFilter] = useState<"all" | "available" | "unavailable">("all");
@@ -212,7 +215,7 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
       setSelectedPersona((prev) => {
         if (prev && res.config.personas[prev]) return prev;
         if (res.active_persona && res.config.personas[res.active_persona]) return res.active_persona;
-        return personaKeys[0] || "RECEPTIONIST";
+        return personaKeys[0] || "GENERAL_ASSISTANT";
       });
     } catch (err) {
       if (err instanceof Error && err.message === "UNAUTHORIZED") {
@@ -635,10 +638,10 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
             <svg className="cp-brand-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 2a2 2 0 0 1 2 2v4.536l3.928-2.268a2 2 0 1 1 2 3.464L16 12l3.928 2.268a2 2 0 1 1-2 3.464L14 15.464V20a2 2 0 1 1-4 0v-4.536l-3.928 2.268a2 2 0 1 1-2-3.464L8 12 4.072 9.732a2 2 0 1 1 2-3.464L10 8.536V4a2 2 0 0 1 2-2z" />
             </svg>
-            <span className="cp-brand-title">State Ledger</span>
+            <span className="cp-brand-title">Features</span>
             <span className={`cp-pill hide-sm ${dirty ? "cp-pill-warning" : "cp-pill-booked"}`}>
               <span className="cp-pill-dot" aria-hidden="true" />
-              <span>{dirty ? "Unsaved Changes" : "states_config.json Live"}</span>
+              <span>{dirty ? "Unsaved State Changes" : "Features Live"}</span>
             </span>
           </div>
 
@@ -692,9 +695,9 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
           <div>
             <div className="voice-eyebrow">
               <GitBranch size={14} />
-              <span>NLP State Machine &amp; Persona Configuration</span>
+              <span>n8n Webhooks, NLP States &amp; Persona Configuration</span>
             </div>
-            <h1 className="ledger-h1">States &amp; Roster Ledger</h1>
+            <h1 className="ledger-h1">AI Features &amp; Webhooks</h1>
           </div>
           <div className="ledger-filepath" title="Persistent config file on disk">
             {filePath} · Active .env: {activeEnvPersona}
@@ -758,14 +761,14 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
 
               <div className="kpi-card">
                 <div className="kpi-card-head">
-                  <span>Doctors Roster</span>
-                  <Stethoscope size={18} style={{ color: "var(--rescheduled)" }} />
+                  <span>n8n Webhooks</span>
+                  <Webhook size={18} style={{ color: "var(--rescheduled)" }} />
                 </div>
                 <div className="kpi-card-val-row">
                   <span className="kpi-card-num" style={{ color: "var(--rescheduled)" }}>
-                    {availableDoctorsCount}/{totalDoctors}
+                    {webhooksCount}
                   </span>
-                  <span className="kpi-card-sub">available in {selectedPersona}</span>
+                  <span className="kpi-card-sub">Standard JSON v1.0</span>
                 </div>
               </div>
 
@@ -818,23 +821,33 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                 </div>
 
                 {/* Section Tabs */}
-                <div className="pill-group" role="tablist" aria-label="Ledger sections">
+                <div className="pill-group" role="tablist" aria-label="Features sections">
+                  <button
+                    type="button"
+                    className={`pill-tab ${activeTab === "webhooks" ? "active" : ""}`}
+                    onClick={() => setActiveTab("webhooks")}
+                  >
+                    <Webhook size={14} />
+                    <span>n8n Webhooks ({webhooksCount})</span>
+                  </button>
                   <button
                     type="button"
                     className={`pill-tab ${activeTab === "states" ? "active" : ""}`}
                     onClick={() => setActiveTab("states")}
                   >
                     <Layers size={14} />
-                    <span>States</span>
+                    <span>States ({totalStates})</span>
                   </button>
-                  <button
-                    type="button"
-                    className={`pill-tab ${activeTab === "doctors" ? "active" : ""}`}
-                    onClick={() => setActiveTab("doctors")}
-                  >
-                    <Stethoscope size={14} />
-                    <span>Doctors ({totalDoctors})</span>
-                  </button>
+                  {totalDoctors > 0 && (
+                    <button
+                      type="button"
+                      className={`pill-tab ${activeTab === "doctors" ? "active" : ""}`}
+                      onClick={() => setActiveTab("doctors")}
+                    >
+                      <Stethoscope size={14} />
+                      <span>Doctors ({totalDoctors})</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={`pill-tab ${activeTab === "settings" ? "active" : ""}`}
@@ -981,6 +994,16 @@ export const LedgerPage: React.FC<LedgerPageProps> = ({ onNavigate, onUnauthenti
                 </div>
               )}
             </section>
+
+            {/* ================= TAB 0: n8n WEBHOOKS ================= */}
+            {activeTab === "webhooks" && (
+              <WebhooksPanel
+                selectedPersona={selectedPersona}
+                onUnauthenticated={onUnauthenticated}
+                onNavigate={onNavigate}
+                onWebhooksCountChange={setWebhooksCount}
+              />
+            )}
 
             {/* ================= TAB 1: STATES TABLE ================= */}
             {activeTab === "states" && currentPersona && (

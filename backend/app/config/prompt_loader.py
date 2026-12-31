@@ -109,6 +109,14 @@ def resolve_persona_prompt_text(
             except Exception:
                 title = (get_settings().ai_title or "").strip()
         resolved = resolved.replace("{ai_title}", title or "Assistant")
+    if "{ai_name}" in resolved:
+        try:
+            live_s = reload_env_settings()
+            spoken_name = (live_s.ai_name or live_s.ai_title or "").strip()
+        except Exception:
+            s = get_settings()
+            spoken_name = (s.ai_name or s.ai_title or "").strip()
+        resolved = resolved.replace("{ai_name}", spoken_name or "Assistant")
     return resolved
 
 

@@ -1,19 +1,24 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { HomePage } from "./pages/HomePage";
 import { LoginPage } from "./pages/LoginPage";
-import { LedgerPage } from "./pages/LedgerPage";
+import { LedgerPage as FeaturesPage } from "./pages/LedgerPage";
 import { ledgerCheckSession } from "./services/apiClient";
 
 function normalizePath(raw: string): string {
   const cleaned = (raw || "/").replace(/\/+$/, "") || "/";
-  if (cleaned === "/login" || cleaned === "/ledger") {
-    return cleaned;
-  }
+  if (cleaned === "/login") return "/login";
+  if (cleaned === "/features" || cleaned === "/ledger") return "/features";
   return "/";
 }
 
 export const App: React.FC = () => {
-  const [route, setRoute] = useState<string>(() => normalizePath(window.location.pathname));
+  const [route, setRoute] = useState<string>(() => {
+    const normalized = normalizePath(window.location.pathname);
+    if (window.location.pathname.replace(/\/+$/, "") === "/ledger") {
+      window.history.replaceState({}, "", "/features");
+    }
+    return normalized;
+  });
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
 
   const navigate = useCallback((nextPath: string) => {
@@ -32,9 +37,9 @@ export const App: React.FC = () => {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  // Auth gate whenever entering /ledger
+  // Auth gate whenever entering /features
   useEffect(() => {
-    if (route !== "/ledger") return;
+    if (route !== "/features") return;
     if (authenticated === true) return;
     let active = true;
     void ledgerCheckSession().then((res) => {
@@ -61,12 +66,12 @@ export const App: React.FC = () => {
     );
   }
 
-  if (route === "/ledger") {
+  if (route === "/features") {
     if (authenticated !== true) {
       return null;
     }
     return (
-      <LedgerPage
+      <FeaturesPage
         onNavigate={navigate}
         onUnauthenticated={() => setAuthenticated(false)}
       />
