@@ -659,16 +659,33 @@ class LlamaCppLLMService:
         s = re.sub(r"[\u0900-\u097F\u0980-\u0B7F\u0C00-\u0D7F\u1100-\u11FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]+", " ", s)
         return re.sub(r"\s{2,}", " ", s).strip()
 
+    @staticmethod
+    def _scrub_misplaced_user_nickname(text: str) -> str:
+        """Prevent the AI from accidentally calling the USER by the AI's own nickname ('கசிபு')."""
+        if not text or "கசிபு" not in text:
+            return text
+        # Preserve genuine self-introductions ("நான் ஹிரண்யகசிபு", "என் பேர் ஹிரண்யகசிபு", "என்ன கசிபு... கூப்பிடலாம்")
+        if re.search(r"(?:என்\s*பேர்|நான்\s+(?:ஹிரண்ய|இரண்ய)?கசிபு|கூப்பிடலாம்)", text):
+            return text
+        s = re.sub(
+            r"(?:^|(?<=\s))(சரி|வணக்கம்|ஹலோ|ஓகே|நிச்சயமா|கண்டிப்பா)[,\s]+கசிபு[,\s]*",
+            r"\1ங்க, ",
+            text,
+        )
+        s = re.sub(r"\s+கசிபு([.?!,])", r"\1", s)
+        s = re.sub(r"\s+கசிபு\s*$", "", s)
+        return re.sub(r"\s{2,}", " ", s).strip()
+
     @classmethod
     def clean_response_text(cls, text: str) -> str:
         """Strip internal reasoning tags/markdown/foreign scripts and enforce clean Tamil punctuation."""
-        return normalize_tamil_punctuation(cls._scrub_foreign_scripts(text))
+        return normalize_tamil_punctuation(cls._scrub_misplaced_user_nickname(cls._scrub_foreign_scripts(text)))
 
     @classmethod
     def clean_streaming_chunk(cls, text: str) -> str:
         """Strip reasoning tags/markdown/foreign scripts from a mid-stream TTS chunk without forcing terminal punctuation."""
         cleaned = _THOUGHT_TAG_RE.sub("", text or "")
-        cleaned = cls._scrub_foreign_scripts(cleaned)
+        cleaned = cls._scrub_misplaced_user_nickname(cls._scrub_foreign_scripts(cleaned))
         cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
         cleaned = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", cleaned, flags=re.MULTILINE)
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -685,7 +702,7 @@ class LlamaCppLLMService:
         demos: List[Dict[str, Any]] = []
         if "get_system_metrics" in allowed_names:
             demos.extend([
-                {"role": "user", "content": "[example] தற்போதைய நேரம் என்ன?"},
+                {"role": "user", "content": "[example] இப்போ time என்னனு தெரிஞ்சுக்கலாமா?"},
                 {
                     "role": "assistant",
                     "content": "",

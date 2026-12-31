@@ -256,11 +256,31 @@ _STT_TECH_CORRECTIONS: List[Tuple[re.Pattern[str], str]] = [
     # Parakeet-Tamil-Kili common Tanglish tech slips observed in real live voice logs
     (re.compile(r"\bcp\s+(?:utili[sz]\w*)\b", re.IGNORECASE), "CPU utilization"),
     (re.compile(r"\bcp\s+usage\b", re.IGNORECASE), "CPU usage"),
-    (re.compile(r"\butili[sz]e\s+sன்னு", re.IGNORECASE), "utilization"),
+    (re.compile(r"\butr?ili[sz]e\s+sன்னு", re.IGNORECASE), "utilization"),
+    (re.compile(r"\butrili[sz]ation\b", re.IGNORECASE), "utilization"),
+    # "system current utilisation / status" misheard as "sister current utilisation / status"
+    (
+        re.compile(
+            r"\bsister\b(?=\s+(?:current\s+)?(?:utili[sz]\w*|usage|status|metrics|cpu|ram|disk|load|memory)\b)",
+            re.IGNORECASE,
+        ),
+        "system",
+    ),
+    # "இன்னைக்கு என்ன தேதி?" (date) misheard as "இன்னைக்கு என்ன baby?"
+    (re.compile(r"(இன்னைக்கு|இன்னிக்கு|இன்றைய)\s+என்ன\s+baby\b", re.IGNORECASE), r"\1 என்ன தேதி"),
+    # "mail draft பண்ணி குடு" misheard as "mail drop பண்ணி கூட"
+    (re.compile(r"\b(e?mails?|மெயில்|இமெயில்)\s+drop\b", re.IGNORECASE), r"\1 draft"),
+    (re.compile(r"\bdraft\s+பண்ணி\s+கூட\b", re.IGNORECASE), "draft பண்ணி குடு"),
     (re.compile(r"\bfold(?=-?(?:ல|அ|ஐ|க்கு|கு|உள்ள|இல்|உடைய|ஓட))\b", re.IGNORECASE), "folder"),
     (re.compile(r"\bls\s+pci\b", re.IGNORECASE), "lspci"),
-    (re.compile(r"(?:ஹிரண்ய\s*கசிபு|இரண்ய\s+கசிபு)", re.IGNORECASE), "இரண்யகசிபு"),
-    (re.compile(r"(?:கசிப்பு|கஸிபு|கசிம்பு)", re.IGNORECASE), "கசிபு"),
+    (
+        re.compile(
+            r"(?:ஹிரண்ய\s*கசிபு|இரண்ய\s+கசிபு|ஆயிரக்கசிகு|திருநிய\s*கசி[ப்ம]?பு|இறைய\s*கசிவு)",
+            re.IGNORECASE,
+        ),
+        "இரண்யகசிபு",
+    ),
+    (re.compile(r"(?:கசிப்பு|கஸிபு|கசிம்பு|கசிபூ)", re.IGNORECASE), "கசிபு"),
 ]
 
 

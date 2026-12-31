@@ -101,7 +101,7 @@
           "execution_mode": "autonomous_read_only",
           "requires_approval": false,
           "enabled": true,
-          "endpoint_url": "http://127.0.0.1:5678/webhook/ai-check-email",
+          "endpoint_url": "http://192.168.1.8:5678/webhook/ai-check-email",
           "http_method": "POST",
           "auth_header": "Authorization",
           "auth_token": "",

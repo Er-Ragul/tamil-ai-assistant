@@ -78,7 +78,7 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "must": "மஸ்ட்",
     "of": "ஆஃப்",
     "off": "ஆஃப்",
-    "to": "டூ",
+    "to": "டு",
     "too": "டூ",
     "for": "ஃபார்",
     "from": "ஃப்ரம்",
@@ -189,14 +189,49 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "think": "திங்க்",
     "thinking": "திங்கிங்",
     "want": "வான்ட்",
+    "wanted": "வான்டட்",
     "need": "நீட்",
     "needed": "நீடட்",
     "try": "ட்ரை",
     "trying": "ட்ரையிங்",
     "tried": "ட்ரைடு",
-    "say": "சே",
+    "say": "ஸே",
     "saying": "சேயிங்",
     "said": "செட்",
+    "doing": "டூயிங்",
+    "being": "பீயிங்",
+    "seeing": "சீயிங்",
+    "paying": "பேயிங்",
+    "buying": "பையிங்",
+    "flying": "ஃப்ளையிங்",
+    "casual": "கேஷுவல்",
+    "usual": "யூஷுவல்",
+    "visual": "விஷுவல்",
+    "virtual": "வெர்ச்சுவல்",
+    "manual": "மேனுவல்",
+    "greeting": "கிரீட்டிங்",
+    "greetings": "கிரீட்டிங்க்ஸ்",
+    "things": "திங்க்ஸ்",
+    "bookings": "புக்கிங்க்ஸ்",
+    "feelings": "ஃபீலிங்க்ஸ்",
+    "warnings": "வார்னிங்க்ஸ்",
+    "chat": "ட்சாட்",
+    "channel": "ட்சேனல்",
+    "chart": "ட்சார்ட்",
+    "choose": "ட்சூஸ்",
+    "choice": "ட்சாய்ஸ்",
+    "cheap": "ட்சீப்",
+    "checkup": "ட்செக்கப்",
+    "checklist": "ட்செக்லிஸ்ட்",
+    "child": "ட்சைல்ட்",
+    "children": "ட்சில்ட்ரன்",
+    "chair": "ட்சேர்",
+    "chain": "ட்செயின்",
+    "chapter": "ட்சாப்டர்",
+    "cheese": "ட்சீஸ்",
+    "chicken": "ட்சிக்கன்",
+    "chief": "ட்சீஃப்",
+    "chip": "ட்சிப்",
     "tell": "டெல்",
     "ask": "ஆஸ்க்",
     "asked": "ஆஸ்க்டு",
@@ -235,8 +270,9 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "sent": "சென்ட்",
     "speak": "ஸ்பீக்",
     "speaking": "ஸ்பீக்கிங்",
-    "talk": "டாக்",
-    "talking": "டாக்கிங்",
+    "talk": "ட்டாக்",
+    "talking": "ட்டாக்கிங்",
+    "talked": "ட்டாக்டு",
     "wait": "வெயிட்",
     "waiting": "வெயிட்டிங்",
     "work": "வர்க்",
@@ -260,13 +296,13 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "stop": "ஸ்டாப்",
     "stopped": "ஸ்டாப்டு",
     "stopping": "ஸ்டாப்பிங்",
-    "change": "சேஞ்ச்",
-    "changed": "சேஞ்ச்டு",
-    "changes": "சேஞ்சஸ்",
-    "changing": "சேஞ்சிங்",
-    "check": "செக்",
-    "checked": "செக்டு",
-    "checking": "செக்கிங்",
+    "change": "ட்சேஞ்ச்",
+    "changed": "ட்சேஞ்ச்டு",
+    "changes": "ட்சேஞ்சஸ்",
+    "changing": "ட்சேஞ்சிங்",
+    "check": "ட்செக்",
+    "checked": "ட்செக்டு",
+    "checking": "ட்செக்கிங்",
     "help": "ஹெல்ப்",
     "helpful": "ஹெல்ப்ஃபுல்",
     "helping": "ஹெல்ப்பிங்",
@@ -425,12 +461,52 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "hasn't": "ஹாஸன்ட்",
     "hadn't": "ஹேடன்ட்",
 
-    # Tanglish, Tamil identity & everyday office/email/draft vocabulary
-    "tanglish": "தங்லிஷ்",
+    # Tanglish, Tamil identity, Indian names & everyday office/email/draft vocabulary
+    "tanglish": "தாங்க்லிஷ்",
     "tamil": "தமிழ்",
     "english": "இங்கிலீஷ்",
     "rahul": "ராகுல்",
     "ragul": "ராகுல்",
+    "surya": "சூர்யா",
+    "priya": "பிரியா",
+    "karthik": "கார்த்திக்",
+    "arun": "அருண்",
+    "vijay": "விஜய்",
+    "suresh": "சுரேஷ்",
+    "ramesh": "ரமேஷ்",
+    "deepak": "தீபக்",
+    "anand": "ஆனந்த்",
+    "lakshmi": "லக்ஷ்மி",
+    "divya": "திவ்யா",
+    "kavitha": "கவிதா",
+    "santhosh": "சந்தோஷ்",
+    "prakash": "பிரகாஷ்",
+    "vikram": "விக்ரம்",
+    "nithya": "நித்யா",
+    "naveen": "நவீன்",
+    "ganesh": "கணேஷ்",
+    "mahesh": "மகேஷ்",
+    "rajesh": "ராஜேஷ்",
+    "dinesh": "தினேஷ்",
+    "senthil": "செந்தில்",
+    "murugan": "முருகன்",
+    "balaji": "பாலாஜி",
+    "venkatesh": "வெங்கடேஷ்",
+    "praveen": "பிரவீன்",
+    "ashwin": "அஸ்வின்",
+    "gokul": "கோகுல்",
+    "harish": "ஹரிஷ்",
+    "manoj": "மனோஜ்",
+    "rohit": "ரோஹித்",
+    "sanjay": "சஞ்சய்",
+    "varun": "வருண்",
+    "vishnu": "விஷ்ணு",
+    "ravi": "ரவி",
+    "kumar": "குமார்",
+    "shiva": "சிவா",
+    "meena": "மீனா",
+    "anitha": "அனிதா",
+    "keerthi": "கீர்த்தி",
     "hiranyakasipu": "ஹிரண்யகசிபு",
     "hiranyakashipu": "ஹிரண்யகசிபு",
     "iranyakasipu": "இரண்யகசிபு",
@@ -473,7 +549,7 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "project": "பிராஜெக்ட்",
     "projects": "பிராஜெக்ட்ஸ்",
     "meeting": "மீட்டிங்",
-    "meetings": "மீட்டிங்ஸ்",
+    "meetings": "மீட்டிங்க்ஸ்",
     "schedule": "ஷெட்யூல்",
     "scheduled": "ஷெட்யூல்ட்",
     "calendar": "காலண்டர்",
@@ -496,6 +572,11 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "mail": "மெயில்",
     "mails": "மெயில்ஸ்",
     "gmail": "ஜிமெயில்",
+    "com": "காம்",
+    "org": "ஆர்க்",
+    "net": "நெட்",
+    "gov": "கவ்",
+    "edu": "இ டி யூ",
     "inbox": "இன்பாக்ஸ்",
     "unread": "அன்ரீட்",
     "spam": "ஸ்பேம்",
@@ -595,7 +676,7 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "dinner": "டின்னர்",
     "lunch": "லஞ்ச்",
     "breakfast": "பிரேக்ஃபாஸ்ட்",
-    "chocolate": "சாக்லேட்",
+    "chocolate": "ட்சாக்லேட்",
     "sandwich": "சாண்ட்விச்",
     "biryani": "பிரியாணி",
     "biriyani": "பிரியாணி",
@@ -741,7 +822,7 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "backup": "பேக்கப்",
     "config": "கான்ஃபிக்",
     "configuration": "கான்ஃபிகரேஷன்",
-    "settings": "செட்டிங்ஸ்",
+    "settings": "செட்டிங்க்ஸ்",
     "feature": "ஃபீச்சர்",
     "features": "ஃபீச்சர்ஸ்",
     "version": "வெர்ஷன்",
@@ -829,7 +910,7 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "speaker": "ஸ்பீக்கர்",
     "camera": "கேமரா",
     "battery": "பேட்டரி",
-    "charger": "சார்ஜர்",
+    "charger": "ட்சார்ஜர்",
     "browser": "பிரவுசர்",
     "chrome": "குரோம்",
     "website": "வெப்சைட்",
@@ -927,7 +1008,7 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "yahoo": "யாஹூ",
     "apple": "ஆப்பிள்",
     "openai": "ஓபன் ஏ ஐ",
-    "chatgpt": "சாட் ஜி பி டி",
+    "chatgpt": "ட்சாட் ஜி பி டி",
     "anthropic": "ஆன்த்ரோபிக்",
     "claude": "கிளாட்",
     "gemini": "ஜெமினி",
@@ -968,14 +1049,14 @@ TANGLISH_LEXICON: Dict[str, str] = {
     "rom": "ராம்",
     "ssd": "எஸ் எஸ் டி",
     "hdd": "எச் டி டி",
-    "usb": "யூ எஸ் பி",
+    "usb": "யூஎஸ்பி",
     "hdmi": "எச் டி எம் ஐ",
     "vga": "வி ஜி ஏ",
     "pci": "பி சி ஐ",
-    "gb": "ஜி பி",
-    "mb": "எம் பி",
-    "kb": "கே பி",
-    "tb": "டி பி",
+    "gb": "ஜீபி",
+    "mb": "எம்பி",
+    "kb": "கேபி",
+    "tb": "டிபி",
     "ghz": "ஜிகா ஹெர்ட்ஸ்",
     "mhz": "மெகா ஹெர்ட்ஸ்",
     "khz": "கிலோ ஹெர்ட்ஸ்",
@@ -1141,8 +1222,25 @@ def arpabet_to_tamil(phones: List[str], word: str = "") -> str:
             return "ப"
         if ph == "N" and pos == 0:
             return "ந"
-        # Word-initial 'S' before a vowel sounds warmer as 'ச'/'ஸ'; keep 'ஸ' for crystal /s/ clarity
+        # Word-initial CH (/tʃ/) must use 'ட்ச' in Ninada ta.onnx (bare initial 'ச' sounds like /s/)
+        if ph == "CH" and pos == 0:
+            return "ட்ச"
         return _CONSONANT_MAP.get(ph, "")
+
+    _VOWEL_END_CHARS = frozenset("அஆஇஈஉஊஎஏஐஒஓஔாிீுூெேைொோௌ")
+    _ROUND_VOWEL_CHARS = frozenset("உஊஒஓுூொோ")
+
+    def _append_vowel_no_hiatus(indep_vowel: str) -> None:
+        """Append standalone vowel with natural Tamil glide ('ய'/'வ') if previous syllable ended in a vowel."""
+        if out and out[-1] and out[-1][-1] in _VOWEL_END_CHARS:
+            prev_ch = out[-1][-1]
+            v_sign_map = {"அ": "", "ஆ": "ா", "இ": "ி", "ஈ": "ீ", "உ": "ு", "ஊ": "ூ", "எ": "ெ", "ஏ": "ே", "ஐ": "ை", "ஒ": "ொ", "ஓ": "ோ"}
+            sign = v_sign_map.get(indep_vowel)
+            if sign is not None:
+                glide = "வ" if (prev_ch in _ROUND_VOWEL_CHARS and indep_vowel in ("அ", "ஆ", "எ", "ஏ")) else "ய"
+                out.append(glide + sign)
+                return
+        out.append(indep_vowel)
 
     while i < n:
         ph, stress = parsed[i]
@@ -1161,10 +1259,32 @@ def arpabet_to_tamil(phones: List[str], word: str = "") -> str:
 
         # 2. Consonant handling
         if ph not in _ARPABET_VOWELS:
-            # Handle `NG` cleanly: `ங்` before K/G or word-end (`writing` -> `ரைட்டிங்`)
+            # Handle word-initial G/K + R before vowel (`greetings` -> `கிரீட்டிங்க்ஸ்`, `group` -> `குரூப்`)
+            # so Ninada ta.onnx never drops the initial stop in bare `க்ரீ` clusters
+            if i == 0 and ph in ("G", "K") and next_ph == "R" and next2_ph in _ARPABET_VOWELS:
+                out.append("கு" if next2_ph in ("UW", "UH", "OW") else "கி")
+                i += 1
+                continue
+
+            # Handle past-tense `-ted` / `-ded` (`wanted` -> `வான்டட்`, `connected` -> `கனெக்டட்`)
+            if ph in ("T", "D") and next_ph == "IH" and next_stress == 0 and next2_ph == "D" and i + 3 == n:
+                if (
+                    ph == "T"
+                    and i >= 1
+                    and parsed[i - 1][0] in _ARPABET_VOWELS
+                ):
+                    out.append("ட்டட்")
+                else:
+                    out.append("டட்")
+                i += 3
+                continue
+
+            # Handle `NG` cleanly: `ங்க்` before S/Z/L (`greetings` -> `கிரீட்டிங்க்ஸ்`, `Tanglish` -> `தாங்க்லிஷ்`)
             if ph == "NG":
                 if next_ph in _ARPABET_VOWELS:
                     out.append("ங்க" + _TA_PULLI)
+                elif next_ph in ("Z", "S", "L"):
+                    out.append("ங்க்")
                 elif next_ph in ("K", "G"):
                     out.append("ங்")
                 else:
@@ -1187,13 +1307,13 @@ def arpabet_to_tamil(phones: List[str], word: str = "") -> str:
                 i += 1
                 continue
 
-            # Geminate medial voiceless stops after short stressed vowel for crisp Indian-English sound
-            # e.g. `letter` (L EH1 T ER0 -> லெட்டர்), `happy` (HH AE1 P IY0 -> ஹாப்பி), `ticket` (T IH1 K AH0 T -> டிக்கெட்)
+            # Geminate medial voiceless stops after ANY vowel for crisp Indian-English voiceless /p/, /t/, /k/
+            # (single intervocalic ட/ப/க in Tamil sounds voiced /d/, /b/, /g/ in Ninada ta.onnx!)
+            # e.g. `greetings` -> `கிரீட்டிங்க்ஸ்`, `letter` -> `லெட்டர்`, `data` -> `டேட்டா`, `paper` -> `பேப்பர்`
             if (
                 ph in ("P", "T", "K")
-                and i >= 2
-                and parsed[i - 1][0] in ("EH", "IH", "AE", "AH", "UH", "AA")
-                and parsed[i - 1][1] == 1
+                and i >= 1
+                and parsed[i - 1][0] in _ARPABET_VOWELS
                 and next_ph in _ARPABET_VOWELS
             ):
                 out.append(c_base + _TA_PULLI)
@@ -1289,15 +1409,15 @@ def arpabet_to_tamil(phones: List[str], word: str = "") -> str:
             i += 2
             continue
         if ph == "IY" and stress == 0:
-            out.append("இ")
+            _append_vowel_no_hiatus("இ")
             i += 1
             continue
         if ph == "AE":
-            out.append("ஆ" if i == 0 and next_ph in ("P", "B", "K", "T", "D", "L", "R") else "ஏ")
+            _append_vowel_no_hiatus("ஆ" if i == 0 and next_ph in ("P", "B", "K", "T", "D", "L", "R") else "ஏ")
             i += 1
             continue
         indep, _ = _VOWEL_MAP.get(ph, ("அ", ""))
-        out.append(indep)
+        _append_vowel_no_hiatus(indep)
         i += 1
 
     result = "".join(out)

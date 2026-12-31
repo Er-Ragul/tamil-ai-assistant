@@ -296,9 +296,9 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "correct": "கரெக்ட்",
     "slow": "ஸ்லோ",
     "wait": "வெயிட்",
-    "check": "செக்",
+    "check": "ட்செக்",
     "help": "ஹெல்ப்",
-    "change": "சேஞ்ச்",
+    "change": "ட்சேஞ்ச்",
     "open": "ஓபன்",
     "daily": "டெய்லி",
     "time": "டைம்",
@@ -483,7 +483,7 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "or": "ஆர்",
     "for": "ஃபார்",
     "from": "ஃப்ரம்",
-    "to": "டூ",
+    "to": "டு",
     "in": "இன்",
     "on": "ஆன்",
     "at": "அட்",
@@ -545,7 +545,19 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "vga": "வி ஜி ஏ",
     "pci": "பி சி ஐ",
     "lspci": "எல் எஸ் பி சி ஐ",
-    "usb": "யூ எஸ் பி",
+    "usb": "யூஎஸ்பி",
+    "gb": "ஜீபி",
+    "mb": "எம்பி",
+    "kb": "கேபி",
+    "tb": "டிபி",
+    "charger": "ட்சார்ஜர்",
+    "chat": "ட்சாட்",
+    "talk": "ட்டாக்",
+    "say": "ஸே",
+    "tanglish": "தாங்க்லிஷ்",
+    "com": "காம்",
+    "org": "ஆர்க்",
+    "net": "நெட்",
     "hdmi": "எச் டி எம் ஐ",
     "ssd": "எஸ் எஸ் டி",
     "hdd": "எச் டி டி",
@@ -583,7 +595,9 @@ _NINADA_EN_TO_TA: Dict[str, str] = {
     "login": "லாகின்",
     "logout": "லாகவுட்",
     "config": "கான்ஃபிக்",
-    "settings": "செட்டிங்ஸ்",
+    "settings": "செட்டிங்க்ஸ்",
+    "meetings": "மீட்டிங்க்ஸ்",
+    "greetings": "கிரீட்டிங்க்ஸ்",
     "model": "மாடல்",
     "version": "வெர்ஷன்",
     "port": "போர்ட்",
@@ -1680,9 +1694,12 @@ class NinadaTTSService:
         s = re.sub(r"[\u0900-\u097F\u0980-\u0B7F\u0C00-\u0D7F]+", " ", s)
         # Expand brand/tool tokens containing digits like 'n8n' before number expansion turns 8 into 'eight'
         s = re.sub(r"\bn8n\b", "என் எய்ட் என்", s, flags=re.IGNORECASE)
-        # Clean home tilde paths ('~/demo' -> 'home demo') & filenames ('ragul.txt' -> 'ragul dot txt')
+        # Clean home tilde paths ('~/demo' -> 'home demo'), emails ('a@b.com' -> 'a அட் b டாட் com') & filenames ('ragul.txt' -> 'ragul டாட் txt')
         s = re.sub(r"~/", "home ", s)
+        s = re.sub(r"([A-Za-z0-9._%+-])@([A-Za-z0-9-])", r"\1 அட் \2", s)
         s = re.sub(r"\b([A-Za-z][A-Za-z0-9_-]{1,24})\.([A-Za-z]{2,4})\b", r"\1 டாட் \2", s)
+        # Convert label colons ('Subject: ...', 'Body: ...', 'To: ...') into calm breath commas (preserving clock times like 10:30)
+        s = re.sub(r"([A-Za-z\u0B80-\u0BFF])\s*:\s+", r"\1, ", s)
 
         # 1. Expand common honorifics/titles & person initials ('Dr. S. Kumar', 'V. பானு', 'V.Banu')
         s = re.sub(r"\bdr\.?\s+", "டாக்டர் ", s, flags=re.IGNORECASE)
@@ -2051,7 +2068,7 @@ class NinadaTTSService:
         input_ids = self._encode_ninada_ids(cleaned_clause, lang)
         eff_ls = _effective_clause_length_scale(cleaned_clause, float(length_scale), lang)
         noise = 0.50 if lang == "en" else 0.50
-        noise_dp = 0.48 if lang == "en" else 0.42
+        noise_dp = 0.48 if lang == "en" else 0.50
         scales = np.array([eff_ls, noise, noise_dp], dtype=np.float32)
         wav_out = sess.run(None, {"input_ids": input_ids, "scales": scales})[0]
         return np.asarray(wav_out, dtype=np.float32).reshape(-1)

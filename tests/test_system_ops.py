@@ -477,5 +477,35 @@ async def test_voice_automation_session_memory_stt_corrections_and_nickname(tmp_
     assert "empty" in r4["spoken_text"].lower()
 
 
+def test_latest_log_stt_fixes_and_no_self_addressing_hallucination() -> None:
+    from app.services.stt_service import normalize_stt_tech_terms
+
+    # 1. Parakeet live-log STT mishearings fixed cleanly before reaching Gemma
+    assert "system current utilisation" in normalize_stt_tech_terms(
+        "ok, எனக்கு என்னுடைய sister current utilisation status சொல்ல முடியுமா?"
+    )
+    assert "system utilization level" in normalize_stt_tech_terms(
+        "எனக்கு வந்து system utrilization level அப்படின்னு check பண்ணி சொல்ல முடியுமா?"
+    )
+    assert "இன்னைக்கு என்ன தேதி" in normalize_stt_tech_terms("இன்னைக்கு என்ன baby?")
+    assert "mail draft பண்ணி குடு" in normalize_stt_tech_terms(
+        "ஸோ எனக்கு ஒரு casual greeting mail drop பண்ணி கூட."
+    )
+    assert "இரண்யகசிபு" in normalize_stt_tech_terms("ஆயிரக்கசிகு எப்படி இருக்க?")
+    assert "கசிபு" in normalize_stt_tech_terms("hi கசிபூ, இப்ப time என்ன?")
+    # Genuine mention of "sister" (not followed by utilization/metrics) stays untouched
+    assert "sister" in normalize_stt_tech_terms("My sister is coming tomorrow")
+
+    # 2. AI NEVER addresses the user by its own nickname ('கசிபு'), while preserving self-intros
+    assert "கசிபு" not in LlamaCppLLMService.clean_response_text("சரி கசிபு நான் உங்க friend-க்கு mail draft பண்றேன்.")
+    assert "கசிபு" not in LlamaCppLLMService.clean_response_text("நான் நல்லா இருக்கேன். உங்களுக்கு என்ன உதவி வேணும் கசிபு?")
+    assert "கசிபு" not in LlamaCppLLMService.clean_response_text("நீங்க என்ன உதவி செய்யணும் சொல்லுங்க கசிபு.")
+    intro = LlamaCppLLMService.clean_response_text(
+        "என் பேர் ஹிரண்யகசிபுங்க, ஆனா நீங்க என்ன கசிபு இல்ல ஹிரண்ய-ன்னு கூப்பிடலாம்."
+    )
+    assert "ஹிரண்யகசிபுங்க" in intro and "கசிபு" in intro
+
+
+
 
 

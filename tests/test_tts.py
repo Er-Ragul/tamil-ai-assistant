@@ -509,13 +509,38 @@ def test_tanglish_cmudict_phonetics_and_single_voice_lock() -> None:
         assert "ஃஃ" not in got
         assert not re.search(r"்[அஆஇஈஉஊஎஏஐஒஓஔ]", got)
 
-    # 4. Path & extension cleanup ("~/demo/ragul.xd")
+    # 4. Path & extension cleanup ("~/demo/ragul.xd") and email address speech ("ragul@gmail.com")
     norm_path = tts.normalize_clause("~/demo/ragul.xd file-ல Hello World content add பண்ணிட்டேன்.", lang="ta")
     assert "ஹோம்" in norm_path and "டெமோ" in norm_path and "டாட் எக்ஸ் டி" in norm_path
     assert "ஹலோ வேர்ல்ட்" in norm_path
     assert not re.search(r"[A-Za-z]", norm_path)
 
-    # 5. Real Ninada Male & Female synthesis with `force_lang="ta"`
+    # 5. Empirically tuned Ninada ta.onnx English phonology rules:
+    #    - Word-initial CH -> `ட்ச` (`check`, `change`, `chat`, `charger`, `checklist`)
+    #    - `-ings` / `-ngl-` -> `ங்க்ஸ்` / `ங்க்ல` (`greetings`, `settings`, `meetings`, `Tanglish`)
+    #    - Zero vowel hiatus (`doing` -> `டூயிங்`, `casual` -> `கேஷுவல்`)
+    #    - Voiceless `talk` (`ட்டாக்`), voiced-B `GB`/`USB` (`ஜீபி`/`யூஎஸ்பி`), Indian names (`Surya` -> `சூர்யா`),
+    #      colon label pause (`Subject: ...` -> `சப்ஜெக்ட், ...`), and email `@` + `.com` (`அட் ஜிமெயில் டாட் காம்`)
+    norm_draft = tts.normalize_clause(
+        "Subject: Casual Greetings! Body: Hey Surya, just wanted to say hi and hope you are doing great! Talk soon.",
+        lang="ta",
+    )
+    assert "சப்ஜெக்ட், கேஷுவல் கிரீட்டிங்க்ஸ்" in norm_draft
+    assert "பாடி, ஹே சூர்யா" in norm_draft
+    assert "வான்டட் டு ஸே ஹாய்" in norm_draft
+    assert "டூயிங் கிரேட்" in norm_draft
+    assert "ட்டாக் சூன்" in norm_draft
+
+    norm_tools = tts.normalize_clause(
+        "Email sent to ragul@gmail.com. Settings change பண்ணிட்டு, meetings checklist check பண்ணுங்க; 8 GB RAM & USB charger ready.",
+        lang="ta",
+    )
+    assert "ராகுல் அட் ஜிமெயில் டாட் காம்" in norm_tools
+    assert "செட்டிங்க்ஸ் ட்சேஞ்ச்" in norm_tools
+    assert "மீட்டிங்க்ஸ் ட்செக்லிஸ்ட் ட்செக்" in norm_tools
+    assert "ஜீபி" in norm_tools and "யூஎஸ்பி ட்சார்ஜர்" in norm_tools
+
+    # 6. Real Ninada Male & Female synthesis with `force_lang="ta"`
     for spk in (1, 0):
         res = tts.synthesize_wav(
             "Python-ல list comprehension என்பது concise-ஆவும் readable-ஆவும் list create பண்ற ஒரு smart way.",
