@@ -4,6 +4,27 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
+# Prefer portable Node.js and Python binaries installed by setup_linux.sh
+if [ -d "$ROOT_DIR/runtime/node/bin" ]; then
+  export PATH="$ROOT_DIR/runtime/node/bin:$PATH"
+fi
+if [ -d "$ROOT_DIR/runtime/python/bin" ]; then
+  export PATH="$ROOT_DIR/runtime/python/bin:$PATH"
+fi
+
+http_get() {
+  local url="$1"
+  if command -v curl >/dev/null 2>&1; then
+    curl -sf "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- "$url"
+  elif [ -x "$ROOT_DIR/backend/.venv/bin/python" ]; then
+    "$ROOT_DIR/backend/.venv/bin/python" -c "import sys, urllib.request; sys.stdout.write(urllib.request.urlopen(sys.argv[1], timeout=5).read().decode('utf-8', 'replace'))" "$url"
+  else
+    return 1
+  fi
+}
+
 if [ -f "$ROOT_DIR/.env" ]; then
   # Source for local script variables only (do NOT export into uvicorn's os.environ,
   # so live edits to .env are hot-reloaded by the backend without stale env shadowing).
@@ -56,7 +77,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # 1. Start local llama-server bound strictly to 127.0.0.1:8080 if not already running
-if ! curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1; then
+if ! http_get http://127.0.0.1:8080/health >/dev/null 2>&1; then
   if [ -n "$LLAMA_BIN" ] && [ -n "$GGUF_FILE" ]; then
     echo "Starting local llama-server (${RESOLVED_LLM_DISPLAY}) on 127.0.0.1:8080..."
     "$LLAMA_BIN" -m "$GGUF_FILE" --alias "$RESOLVED_LLM_ALIAS" \
@@ -68,7 +89,7 @@ if ! curl -sf http://127.0.0.1:8080/health >/dev/null 2>&1; then
     echo "WARNING: llama-server or GGUF for '${RESOLVED_LLM_ALIAS}' not found. Start llama-server manually on 127.0.0.1:8080."
   fi
 else
-  RUNNING_MODELS="$(curl -sf http://127.0.0.1:8080/v1/models 2>/dev/null || true)"
+  RUNNING_MODELS="$(http_get http://127.0.0.1:8080/v1/models 2>/dev/null || true)"
   if [ -n "$RUNNING_MODELS" ] && ! echo "$RUNNING_MODELS" | grep -qi "$RESOLVED_LLM_ALIAS"; then
     echo "WARNING: llama-server is already running on 127.0.0.1:8080 with a different model than LLM_MODEL=${RESOLVED_LLM_ALIAS}."
     echo "         Stop the existing llama-server process and re-run start_linux.sh to switch models."

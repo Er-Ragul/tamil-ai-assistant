@@ -1,0 +1,36 @@
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: tamil-voice-ai-n8n
+    restart: unless-stopped
+    ports:
+      # Bind on 0.0.0.0 so n8n is accessible via both localhost (127.0.0.1) and the host LAN IP
+      - "0.0.0.0:${N8N_PORT:-5678}:5678"
+    environment:
+      - N8N_LISTEN_ADDRESS=0.0.0.0
+      - N8N_HOST=${N8N_HOST:-0.0.0.0}
+      - N8N_PORT=5678
+      - N8N_PROTOCOL=http
+      # Required so the n8n UI and login session work over plain HTTP via LAN IP as well as localhost
+      - N8N_SECURE_COOKIE=false
+      # Default keeps localhost OAuth2 callbacks working; override with N8N_WEBHOOK_URL=http://<YOUR_IP>:5678/ if needed
+      - WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://localhost:5678/}
+      - GENERIC_TIMEZONE=${TZ:-Asia/Kolkata}
+      - TZ=${TZ:-Asia/Kolkata}
+      - N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS=true
+      - N8N_DIAGNOSTICS_ENABLED=false
+      - N8N_PERSONALIZATION_ENABLED=false
+    volumes:
+      # Persistent local directory for n8n database, encryption key, credentials, and workflows
+      - ./n8n_data:/home/node/.n8n
+      # Mount workflow file read-only for CLI or UI import
+      # - ./email-check-workflow.json:/workflows/email-check-workflow.json:ro
+    extra_hosts:
+      # Allows n8n workflows to reach the host Tamil Voice AI backend if needed
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
