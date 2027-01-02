@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
+  "version": "2.0",
   "default_persona": "GENERAL_ASSISTANT",
   "persona_aliases": {
     "ASSISTANT": "GENERAL_ASSISTANT",
@@ -8,20 +8,34 @@
   "personas": {
     "GENERAL_ASSISTANT": {
       "display_name": "General Tamil / Tanglish Voice Assistant",
-      "description": "Friendly everyday Tamil/Tanglish voice assistant with Autonomous Read-Only system metrics, Human-in-the-Loop command execution, and standardized n8n webhook automations (Email, WhatsApp, Telegram, etc.).",
+      "description": "Friendly everyday Tamil/Tanglish voice assistant with Schema-Driven Dispatch, Session State Management, Self-Verification, Autonomous Read-Only inspection, Human-in-the-Loop write commands, and standardized n8n webhook automations.",
       "hospital_booking_mode": false,
       "enabled_tools": [
         "get_system_metrics",
         "request_command_execution",
+        "draft_email",
+        "recall_email_draft",
         "check_email",
         "send_email"
       ],
       "tools": {
         "get_system_metrics": {
           "action": "system_metrics",
+          "intents": ["system_metrics"],
           "execution_mode": "autonomous_read_only",
           "requires_approval": false,
           "handler": "local_system_metrics",
+          "state_keys": {
+            "reads": [],
+            "writes": ["last_metrics"]
+          },
+          "output_schema": {
+            "type": "object",
+            "properties": {
+              "requested_metrics": { "type": "array", "items": { "type": "string" } },
+              "data": { "type": "object" }
+            }
+          },
           "schema": {
             "type": "function",
             "function": {
@@ -57,14 +71,29 @@
         },
         "request_command_execution": {
           "action": "command_approval",
-          "execution_mode": "human_in_the_loop",
+          "intents": ["command_execution", "approval_response"],
+          "execution_mode": "adaptive_readonly_or_hitl",
           "requires_approval": true,
           "handler": "local_command_approval",
+          "state_keys": {
+            "reads": ["last_path", "pending_approval_id"],
+            "writes": ["last_command", "pending_approval_id"]
+          },
+          "output_schema": {
+            "type": "object",
+            "properties": {
+              "command": { "type": "string" },
+              "execution_mode": { "type": "string" },
+              "approval_id": { "type": "string" },
+              "exit_code": { "type": ["integer", "null"] },
+              "status": { "type": "string" }
+            }
+          },
           "schema": {
             "type": "function",
             "function": {
               "name": "request_command_execution",
-              "description": "Propose a Linux command for files/folders, hardware (lspci/lsusb), or packages for user approval.",
+              "description": "Run a Linux command for files/folders, OS/hardware inspection (ls, cat /etc/os-release, uname, lspci, lsusb), or write/package ops. Read-only commands execute immediately without confirmation; write/install/delete/sudo commands require user approval.",
               "parameters": {
                 "type": "object",
                 "properties": {
@@ -92,20 +121,115 @@
             }
           }
         },
+        "draft_email": {
+          "action": "draft",
+          "channel": "email",
+          "intents": ["draft_email", "revise_email_draft"],
+          "execution_mode": "autonomous_read_only",
+          "requires_approval": false,
+          "handler": "local_email_draft",
+          "state_keys": {
+            "reads": ["active_draft_id"],
+            "writes": ["active_draft_id", "draft_flow_status", "drafts_by_id"]
+          },
+          "output_schema": {
+            "type": "object",
+            "properties": {
+              "draft_id": { "type": "integer" },
+              "subject": { "type": "string" },
+              "body": { "type": "string" },
+              "to_addr": { "type": "string" },
+              "status": { "type": "string" }
+            },
+            "required": ["draft_id", "subject", "body", "status"]
+          },
+          "schema": {
+            "type": "function",
+            "function": {
+              "name": "draft_email",
+              "description": "Create or revise an email draft and store its draft_id in state. Never use to recall a saved draft.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "topic": { "type": "string" },
+                  "recipient_hint": { "type": "string" },
+                  "to": { "type": "string" },
+                  "tone": { "type": "string", "enum": ["formal", "casual", "short"] },
+                  "draft_id": { "type": "integer" },
+                  "revision_instructions": { "type": "string" }
+                },
+                "required": ["topic"]
+              }
+            }
+          }
+        },
+        "recall_email_draft": {
+          "action": "recall",
+          "channel": "email",
+          "intents": ["recall_email_draft", "read_email_draft", "hold_email_draft"],
+          "execution_mode": "autonomous_read_only",
+          "requires_approval": false,
+          "handler": "local_email_draft_recall",
+          "state_keys": {
+            "reads": ["active_draft_id", "drafts_by_id"],
+            "writes": ["active_draft_id", "draft_flow_status"]
+          },
+          "output_schema": {
+            "type": "object",
+            "properties": {
+              "draft_id": { "type": ["integer", "null"] },
+              "subject": { "type": "string" },
+              "body": { "type": "string" },
+              "to_addr": { "type": "string" },
+              "status": { "type": "string" },
+              "found": { "type": "boolean" }
+            },
+            "required": ["found", "status"]
+          },
+          "schema": {
+            "type": "function",
+            "function": {
+              "name": "recall_email_draft",
+              "description": "Retrieve or hold a saved email draft by draft_id or query without creating duplicates. Set read_full_content=true ONLY if user explicitly asks to read the full draft body.",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "draft_id": { "type": "integer" },
+                  "query": { "type": "string" },
+                  "action": { "type": "string", "enum": ["recall", "hold", "send"] },
+                  "read_full_content": { "type": "boolean" }
+                }
+              }
+            }
+          }
+        },
         "check_email": {
           "handler": "n8n_webhook",
           "display_name": "Check Email",
           "channel": "email",
           "action": "check",
+          "intents": ["check_email"],
           "description": "Check recent or unread emails from the user's inbox via n8n webhook using the standard JSON contract v1.0.",
           "execution_mode": "autonomous_read_only",
           "requires_approval": false,
           "enabled": true,
-          "endpoint_url": "http://192.168.1.8:5678/webhook/ai-check-email",
+          "endpoint_url": "http://192.168.122.87:5678/webhook/ai-check-email",
           "http_method": "POST",
           "auth_header": "Authorization",
           "auth_token": "",
           "timeout_seconds": 15.0,
+          "state_keys": {
+            "reads": [],
+            "writes": ["last_inbox_check"]
+          },
+          "output_schema": {
+            "type": "object",
+            "properties": {
+              "ok": { "type": "boolean" },
+              "count": { "type": "integer" },
+              "items": { "type": "array" }
+            }
+          },
           "trigger_keywords": [
             "check email",
             "check mail",
@@ -166,15 +290,30 @@
           "display_name": "Send Email",
           "channel": "email",
           "action": "send",
+          "intents": ["send_email", "provide_email_recipient", "confirm_send_email"],
           "description": "Send an email with To, optional Cc, optional Bcc, subject, and body via n8n Gmail webhook AFTER the user confirms the drafted content and provides recipient addresses.",
           "execution_mode": "autonomous_read_only",
           "requires_approval": false,
           "enabled": true,
-          "endpoint_url": "http://127.0.0.1:5678/webhook/ai-send-email",
+          "endpoint_url": "http://192.168.122.87:5678/webhook/ai-send-email",
           "http_method": "POST",
           "auth_header": "Authorization",
           "auth_token": "",
           "timeout_seconds": 20.0,
+          "state_keys": {
+            "reads": ["active_draft_id", "drafts_by_id"],
+            "writes": ["active_draft_id", "draft_flow_status", "last_sent_email"]
+          },
+          "output_schema": {
+            "type": "object",
+            "properties": {
+              "ok": { "type": "boolean" },
+              "draft_id": { "type": ["integer", "null"] },
+              "to": { "type": "string" },
+              "subject": { "type": "string" },
+              "status": { "type": "string" }
+            }
+          },
           "trigger_keywords": [
             "send email",
             "send mail",
@@ -194,30 +333,19 @@
             "type": "function",
             "function": {
               "name": "send_email",
-              "description": "Send email via n8n once user confirmed the draft and gave the To address. Cc and Bcc are optional (pass '' if only To is provided).",
+              "description": "Send email via n8n once confirmed with To address. Pass draft_id to use saved Subject and Body.",
               "parameters": {
                 "type": "object",
                 "properties": {
-                  "to": {
-                    "type": "string"
-                  },
-                  "cc": {
-                    "type": "string"
-                  },
-                  "bcc": {
-                    "type": "string"
-                  },
-                  "subject": {
-                    "type": "string"
-                  },
-                  "body": {
-                    "type": "string"
-                  }
+                  "draft_id": { "type": "integer" },
+                  "to": { "type": "string" },
+                  "cc": { "type": "string" },
+                  "bcc": { "type": "string" },
+                  "subject": { "type": "string" },
+                  "body": { "type": "string" }
                 },
                 "required": [
-                  "to",
-                  "subject",
-                  "body"
+                  "to"
                 ]
               }
             }

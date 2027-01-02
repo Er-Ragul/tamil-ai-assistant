@@ -22,6 +22,7 @@ runtime/
 *.log
 logs/
 certs/
+data/memory/
 n8n_api/n8n_data/
 
 # MinOS build outputs & temporary staging

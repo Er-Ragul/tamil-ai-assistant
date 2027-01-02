@@ -11,11 +11,12 @@ interface MicOrbProps {
 
 const STATE_HINT: Record<ConversationState, string> = {
   IDLE: "பேச மைக் அழுத்தவும் · Tap mic to start call",
-  LISTENING: "கேட்டுக் கொண்டிருக்கிறேன்...",
+  STANDBY: "Standby — பேச Hey Hiranyakashipu இல்ல Kashipu சொல்லுங்க",
+  LISTENING: "கேட்டுட்டு இருக்கேங்க...",
   PROCESSING_SPEECH: "கேட்டதை புரிஞ்சுக்கிறேன்...",
   GENERATING_RESPONSE: "பதில் தயாராகுது...",
-  SPEAKING: "பேசுகிறேன்...",
-  ERROR: "மீண்டும் முயற்சிக்கவும் · Tap to retry",
+  SPEAKING: "பேசிட்டு இருக்கேங்க...",
+  ERROR: "மறுபடியும் try பண்ணுங்க · Tap to retry",
 };
 
 export const MicOrb: React.FC<MicOrbProps> = ({

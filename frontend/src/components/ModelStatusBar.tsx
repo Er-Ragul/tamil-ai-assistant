@@ -22,7 +22,7 @@ export const ModelStatusBar: React.FC<ModelStatusBarProps> = ({
       : "LLM";
   const items = [
     { label: "VAD", status: m?.silero_vad?.status ?? "loading" },
-    { label: "STT", status: m?.parakeet_tamil_stt?.status ?? "loading" },
+    { label: "STT", status: (m?.tinyasr_stt ?? m?.parakeet_tamil_stt)?.status ?? "loading" },
     { label: llmLabel, status: llmInfo?.status ?? "loading" },
     { label: "TTS", status: m?.ninada_tts?.status ?? "loading" },
   ];

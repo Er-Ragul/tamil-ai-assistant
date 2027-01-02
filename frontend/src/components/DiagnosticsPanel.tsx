@@ -30,7 +30,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <span className="diag-v">{metrics?.vadDetectionMs !== undefined ? `${metrics.vadDetectionMs} ms` : "—"}</span>
         </div>
         <div className="diag-item">
-          <span className="diag-k">STT (Parakeet)</span>
+          <span className="diag-k">STT (TinyASR)</span>
           <span className="diag-v">{metrics?.sttRecognitionMs !== undefined ? `${metrics.sttRecognitionMs} ms` : "—"}</span>
         </div>
         <div className="diag-item">

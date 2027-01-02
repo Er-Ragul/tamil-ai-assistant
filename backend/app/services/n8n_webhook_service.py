@@ -466,12 +466,14 @@ def extract_email_params_from_text(user_text: str) -> Dict[str, Any]:
             params["limit"] = max(1, min(20, int(raw_n)))
 
     m_from = re.search(
-        r"\bfrom\s+([A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]+)?)|\b([A-Za-z0-9._-]+)\s+(?:அனுப்பிய|கிட்ட\s*இருந்து)\s+(?:email|mail|மெயில்)",
+        r"\bfrom\s+([A-Za-z0-9._%+-]+(?:@[A-Za-z0-9.-]+)?)"
+        r"|\b([A-Za-z0-9._]+)\s+(?:அனுப்பிய|கிட்ட\s*இருந்து)\s+(?:email|mail|மெயில்)"
+        r"|\b([A-Za-z0-9._]+)(?:-?ல|\s+கிட்ட)\s+இருந்து(?![\u0B80-\u0BFF])",
         txt,
         re.IGNORECASE,
     )
     if m_from:
-        sender = (m_from.group(1) or m_from.group(2) or "").strip()
+        sender = (m_from.group(1) or m_from.group(2) or m_from.group(3) or "").strip()
         if sender.lower() not in ("my", "the", "a", "inbox", "gmail", "email", "mail"):
             params["sender"] = sender
 
@@ -492,19 +494,23 @@ _EMAIL_ADDR_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:
 
 
 def _normalize_single_spoken_email(raw_token: str) -> str:
-    """Convert spoken email phrases (e.g. 'ragul at gmail dot com') into clean RFC-style addresses."""
+    """Convert spoken email phrases (e.g. 'ragul at gmail dot com', 'ஓகே Rahul online 4 gmail dot come.') into clean RFC addresses."""
     s = str(raw_token or "").strip().strip("<>\"'()[]{}")
+    s = re.sub(r"[.!?]+$", "", s).strip()
     if not s:
         return ""
     if s.lower() in _NONE_EMAIL_TOKENS:
         return ""
-    # Replace Tamil/English spoken email separators & common domains
+    # Replace Tamil/English spoken email separators, common domains & frequent Tamil local-part words
+    s = re.sub(r"ராகுல்", "ragul", s)
     s = re.sub(r"ஜிமெயில்|ஜீமெயில்", "gmail", s)
     s = re.sub(r"யாஹூ", "yahoo", s)
     s = re.sub(r"அவுட்லுக்", "outlook", s)
-    s = re.sub(r"(?<![\u0B80-\u0BFF])காம்(?![\u0B80-\u0BFF])", "com", s)
+    s = re.sub(r"(?<![\u0B80-\u0BFF])(?:காம்|கம்)(?![\u0B80-\u0BFF])", "com", s)
     s = re.sub(r"(?<![\u0B80-\u0BFF])இன்(?![\u0B80-\u0BFF])", "in", s)
     s = re.sub(r"(?<![\u0B80-\u0BFF])ஓஆர்ஜி(?![\u0B80-\u0BFF])", "org", s)
+    # TinyASR frequently transcribes "dot com" as "dot come" / "dot calm"
+    s = re.sub(r"\s+(?:dot|டாட்)\s+(?:come|calm)\b", ".com", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:at|அட்)\s+", "@", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:dot|டாட்)\s+", ".", s, flags=re.IGNORECASE)
     s = re.sub(r"\s+(?:underscore|அண்டர்ஸ்கோர்)\s+", "_", s, flags=re.IGNORECASE)
@@ -512,21 +518,34 @@ def _normalize_single_spoken_email(raw_token: str) -> str:
     # Remove spaces around @ and . inside an email-like token (e.g. "ragulonline4@gmail. com")
     s = re.sub(r"\s*@\s*", "@", s)
     s = re.sub(r"\s*\.\s*", ".", s)
+    # If STT dropped "at" right before a major email provider (e.g. "Rahul online 4 gmail.com"), insert '@'
+    if "@" not in s:
+        s = re.sub(
+            r"([A-Za-z0-9])\s+((?:gmail|yahoo|outlook|hotmail|icloud|protonmail|zoho|live|ymail)\.(?:com|in|co\.in|org|net))\b",
+            r"\1@\2",
+            s,
+            flags=re.IGNORECASE,
+        )
     # Collapse spaces inside spoken local part before @ (e.g. "ragul online 4@gmail.com" -> "ragulonline4@gmail.com")
     m_spoken = re.search(r"([A-Za-z0-9][A-Za-z0-9._%+\- ]{0,48})@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)", s)
     if m_spoken:
         local_raw = m_spoken.group(1).strip()
-        domain_raw = m_spoken.group(2).strip()
-        # Strip leading filler words like "to ", "2 ", "mail ", "email " before the actual username
-        local_clean = re.sub(r"^(?:(?:to|cc|bcc|only|email|mail|is|2)\s+)+", "", local_raw, flags=re.IGNORECASE)
-        local_clean = re.sub(r"\s+", "", local_clean)
+        domain_raw = m_spoken.group(2).strip().lower()
+        # Strip leading filler words like "ok ", "okay ", "so ", "to ", "2 ", "send ", "mail ", "email ", "id "
+        local_clean = re.sub(
+            r"^(?:(?:ok|okay|so|to|cc|bcc|only|send|email|mail|id|is|2|it|the|address)\s+)+",
+            "",
+            local_raw,
+            flags=re.IGNORECASE,
+        )
+        local_clean = re.sub(r"\s+", "", local_clean).lower()
         candidate = f"{local_clean}@{domain_raw}"
         if _EMAIL_ADDR_RE.match(candidate):
             return candidate
     # If an explicit email address is embedded in extra words (e.g. "to ragul@gmail.com"), extract it
     m_embed = re.search(r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", s)
     if m_embed:
-        return m_embed.group(0).strip()
+        return m_embed.group(0).strip().lower()
     return s.strip()
 
 

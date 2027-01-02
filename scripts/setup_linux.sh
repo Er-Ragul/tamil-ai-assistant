@@ -168,12 +168,12 @@ export PATH="$NODE_DIR/bin:$PYTHON_DIR/bin:$PATH"
 echo "    Node.js ready: $("$NODE_BIN" --version) (npm v$("$NPM_BIN" --version))"
 
 # ---------------------------------------------------------------------------
-# 4. Install standalone llama.cpp (llama-server) binary into ./runtime/llama.cpp
+# 4. Install standalone llama.cpp (llama-server) & TinyASR WASM runtimes
 # ---------------------------------------------------------------------------
 LLAMA_DIR="$RUNTIME_DIR/llama.cpp"
 LLAMA_BIN="$LLAMA_DIR/llama-server"
 echo ""
-echo "[4/7] Setting up portable llama.cpp ${LLAMA_CPP_TAG} (${LLAMA_ARCH})..."
+echo "[4/7] Setting up portable llama.cpp ${LLAMA_CPP_TAG} (${LLAMA_ARCH}) & TinyASR runtime..."
 if [ "$FORCE_BINARIES" -eq 1 ] || [ ! -x "$LLAMA_BIN" ]; then
   LLAMA_ARCHIVE="$TMP_DIR/llama.tar.gz"
   LLAMA_STAGE="$TMP_DIR/llama_extract"
@@ -189,6 +189,16 @@ else
 fi
 LLAMA_VER="$(LD_LIBRARY_PATH="$LLAMA_DIR:${LD_LIBRARY_PATH:-}" "$LLAMA_BIN" --version 2>&1 | head -n 1 || echo "installed")"
 echo "    llama-server ready: $LLAMA_VER"
+
+TINYASR_DIR="$RUNTIME_DIR/tinyasr"
+mkdir -p "$TINYASR_DIR"
+for wasm_file in tinyasr-relaxed.wasm tinyasr.wasm; do
+  if [ "$FORCE_BINARIES" -eq 1 ] || [ ! -s "$TINYASR_DIR/$wasm_file" ]; then
+    download_file "https://raw.githubusercontent.com/dkaraush/tinyasr/main/web/${wasm_file}" "$TMP_DIR/${wasm_file}"
+    mv "$TMP_DIR/${wasm_file}" "$TINYASR_DIR/${wasm_file}"
+  fi
+done
+echo "    TinyASR runtime ready at $TINYASR_DIR"
 
 # ---------------------------------------------------------------------------
 # 5. Create backend virtual environment & install Python dependencies
@@ -241,7 +251,7 @@ else
   PYTHONPATH="$ROOT_DIR/backend" "$VENV_DIR/bin/python" -c '
 from app.models.manager import get_model_manager
 mgr = get_model_manager()
-for mid in ["silero_vad", "parakeet_tamil_stt", "ninada_tts", "llm"]:
+for mid in ["silero_vad", "tinyasr_stt", "ninada_tts", "llm"]:
     print(f"    --> Verifying/downloading {mid} ...", flush=True)
     mgr.ensure_downloaded(mid)
 print("    All 4 models are cached in:", mgr.settings.resolved_model_cache_dir, flush=True)

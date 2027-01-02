@@ -193,6 +193,54 @@ class PersonaToolsRegistry:
             return ""
         return str(entry.get("execution_mode") or "").strip().lower()
 
+    def get_tool_capability_metadata(self, tool_name: str, persona: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Return full JSON Schema capability descriptor (handler, schemas, state_keys, execution_mode)."""
+        entry = self.get_tool_entry(tool_name, persona)
+        if not entry:
+            return None
+        schema = entry.get("schema") if isinstance(entry.get("schema"), dict) else {}
+        fn_def = schema.get("function") if isinstance(schema.get("function"), dict) else {}
+        params_schema = fn_def.get("parameters") if isinstance(fn_def.get("parameters"), dict) else {"type": "object", "properties": {}}
+        output_schema = entry.get("output_schema") if isinstance(entry.get("output_schema"), dict) else {"type": "object", "properties": {}}
+        state_keys = entry.get("state_keys") if isinstance(entry.get("state_keys"), dict) else {"reads": [], "writes": []}
+        intents = [str(i).strip().lower() for i in (entry.get("intents") or []) if str(i).strip()]
+        if not intents:
+            # Auto-derive default intent binding for user-created n8n webhooks (e.g. tool_name)
+            intents = [tool_name.strip().lower()]
+        return {
+            "name": tool_name,
+            "handler": str(entry.get("handler") or "").strip().lower(),
+            "action": str(entry.get("action") or "").strip().lower(),
+            "channel": str(entry.get("channel") or "").strip().lower(),
+            "intents": intents,
+            "execution_mode": str(entry.get("execution_mode") or "autonomous_read_only").strip().lower(),
+            "requires_approval": bool(entry.get("requires_approval", False)),
+            "description": str(fn_def.get("description") or entry.get("description") or ""),
+            "parameters_schema": copy.deepcopy(params_schema),
+            "output_schema": copy.deepcopy(output_schema),
+            "state_keys": copy.deepcopy(state_keys),
+            "entry": entry,
+        }
+
+    def list_tool_capabilities(self, persona: Optional[str] = None) -> List[Dict[str, Any]]:
+        """List JSON Schema capability descriptors for all permitted tools in `persona`."""
+        caps: List[Dict[str, Any]] = []
+        for name in self.get_permitted_tool_names(persona):
+            cap = self.get_tool_capability_metadata(name, persona=persona)
+            if cap is not None:
+                caps.append(cap)
+        return caps
+
+    def resolve_tool_by_intent(self, intent: str, persona: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Map an NLP intent name to its matching permitted JSON Schema capability."""
+        target = (intent or "").strip().lower()
+        if not target:
+            return None
+        for cap in self.list_tool_capabilities(persona=persona):
+            if target in (cap.get("intents") or []):
+                return cap
+        return None
+
     def has_remote_webhook_tools(self, persona: Optional[str] = None) -> bool:
         """Return True if the persona has legacy non-standard external HTTP webhook tools."""
         for name in self.get_permitted_tool_names(persona):
@@ -281,8 +329,8 @@ class PersonaToolsRegistry:
         tool_name = _re.sub(r"[^a-z0-9_]+", "_", raw_name).strip("_")
         if not tool_name:
             raise ValueError("`tool_name` must contain letters, digits, or underscores (e.g. 'check_email').")
-        if tool_name in ("get_system_metrics", "request_command_execution"):
-            raise ValueError(f"Tool name '{tool_name}' is reserved for built-in local system operations.")
+        if tool_name in ("get_system_metrics", "request_command_execution", "draft_email", "recall_email_draft"):
+            raise ValueError(f"Tool name '{tool_name}' is reserved for built-in local capabilities.")
 
         endpoint_url = str(webhook_data.get("endpoint_url") or "").strip()
         if not endpoint_url or not endpoint_url.startswith(("http://", "https://")):

@@ -23,7 +23,7 @@ set GGUF_FILE=%RESOLVED_LLM_GGUF%
 
 if defined LLAMA_BIN if defined GGUF_FILE (
   echo Starting local llama-server (%RESOLVED_LLM_DISPLAY%) on 127.0.0.1:8080...
-  start "TamilVoiceAI-LLM" "%LLAMA_BIN%" -m "%GGUF_FILE%" --alias "%RESOLVED_LLM_ALIAS%" --host 127.0.0.1 --port 8080 -c 2048 -np 1 --threads 4 --jinja --reasoning off --reasoning-budget 0
+  start "TamilVoiceAI-LLM" "%LLAMA_BIN%" -m "%GGUF_FILE%" --alias "%RESOLVED_LLM_ALIAS%" --host 127.0.0.1 --port 8080 -c 4096 -np 1 --threads 4 --jinja --reasoning off --reasoning-budget 0
   timeout /t 3 /nobreak >nul
 ) else (
   echo WARNING: llama-server.exe or GGUF for %RESOLVED_LLM_ALIAS% not found. Start llama-server manually on 127.0.0.1:8080.

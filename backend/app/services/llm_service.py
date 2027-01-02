@@ -60,6 +60,12 @@ from app.services.conversation_memory import (
     parse_state_templates,
     render_state_template,
 )
+from app.services.dual_memory import (
+    DualMemoryManager,
+    MemoryContextBundle,
+    SavedEmailDraft,
+    get_dual_memory_manager,
+)
 from app.services.n8n_webhook_service import (
     execute_n8n_webhook,
     extract_email_params_from_text,
@@ -82,7 +88,18 @@ from app.services.system_ops_service import (
     formulate_command_heuristically,
     get_system_ops_manager,
     infer_command_category,
+    is_readonly_shell_command,
     sanitize_proposed_command,
+)
+from app.services.intent_entity_parser import (
+    IntentEntityParser,
+    ParsedTurn,
+)
+from app.services.tool_dispatcher import (
+    DispatchResult,
+    SchemaDrivenDispatcher,
+    SessionStateManager,
+    VerificationResult,
 )
 
 TOOL_ACTION_CODES = frozenset(
@@ -126,6 +143,466 @@ def _estimate_gemma_tokens(text: str) -> int:
     tamil_chars = sum(1 for ch in text if "\u0B80" <= ch <= "\u0BFF")
     other_chars = len(text) - tamil_chars
     return max(1, int(tamil_chars * 0.46 + other_chars * 0.28) + 6)
+
+
+# Surgical literary-Tamil (செந்தமிழ்) -> respectful colloquial spoken Tamil (மரியாதையான பேச்சுத் தமிழ்)
+# softener for small local LLM outputs so spoken replies always sound natural and respectful.
+_FORMAL_TO_COLLOQUIAL_TAMIL: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"என்னுடைய\s+நீண்ட\s+கால\s+நினைவகத்தில்"), "பழைய chat-ல"),
+    (re.compile(r"நீண்ட\s+கால\s+நினைவகத்தில்"), "பழைய chat-ல"),
+    (re.compile(r"நினைவகத்தில்"), "பழைய chat-ல"),
+    (re.compile(r"மின்னஞ்சலின்\s+முழு\s+உள்ளடக்கத்தையும்"), "email-ஓட முழு content-ஐயும்"),
+    (re.compile(r"மின்னஞ்சல்\s+உள்ளடக்கத்தைப்"), "email content-ஐ"),
+    (re.compile(r"மின்னஞ்சல்\s+உள்ளடக்கத்தை"), "email content-ஐ"),
+    (re.compile(r"மின்னஞ்சலின்\s+தலைப்பு\s+மற்றும்\s+உள்ளடக்கத்தின்\s+சுருக்கம்"), "email-ஓட subject-உம் short summary-யும்"),
+    (re.compile(r"மின்னஞ்சல்களில்"), "emails-ல"),
+    (re.compile(r"மின்னஞ்சலின்"), "email-ஓட"),
+    (re.compile(r"மின்னஞ்சலில்"), "email-ல"),
+    (re.compile(r"மின்னஞ்சலாக"), "email-ஆ"),
+    (re.compile(r"மின்னஞ்சல்கள்"), "emails"),
+    (re.compile(r"மின்னஞ்சல்"), "email"),
+    (re.compile(r"உள்ளடக்கத்தில்"), "content-ல"),
+    (re.compile(r"உள்ளடக்கத்தை"), "content-ஐ"),
+    (re.compile(r"உள்ளடக்கம்"), "content"),
+    (re.compile(r"வேறு\s+ஏதாவது\s+உதவி\s+வேண்டுமானால்\s+சொல்லுங்கள்"), "வேற ஏதாவது help வேணும்னா சொல்லுங்க"),
+    (re.compile(r"வேறு\s+ஏதாவது\s+உதவி\s+வேண்டுமா"), "வேற ஏதாவது help வேணுமா"),
+    (re.compile(r"வேறு\s+ஏதாவது"), "வேற ஏதாவது"),
+    (re.compile(r"மன்னிக்கவும்"), "சாரிங்க"),
+    (re.compile(r"தயவுசெய்து"), "கொஞ்சம்"),
+    (re.compile(r"வேண்டுமானால்"), "வேணும்னா"),
+    (re.compile(r"வேண்டுமா(?=\?|\s|$)"), "வேணுமா"),
+    (re.compile(r"பேசவில்லை\s+என்றால்(?![\u0B80-\u0BFF])"), "பேசலைன்னா"),
+    (re.compile(r"என்றால்(?![\u0B80-\u0BFF])"), "அப்படின்னா"),
+    (re.compile(r"என்பதற்கு\s+தமிழில்"), "அப்படின்னா தமிழ்ல"),
+    (re.compile(r"என்று\s+பொருள்"), "னு அர்த்தம்ங்க"),
+    (re.compile(r"உதவ\s+முடியும்"), "help பண்ண முடியும்ங்க"),
+    (re.compile(r"உதவ\s+வேண்டுமா"), "help பண்ணணுமா"),
+    (re.compile(r"உதவ\s+முடிஞ்சதில்\s+எனக்கு\s+மகிழ்ச்சி"), "help பண்ண முடிஞ்சதுல ரொம்ப சந்தோஷம்ங்க"),
+    (re.compile(r"கவனித்துக்\s+கொண்டேன்"), "கவனிச்சுக்கிட்டேன்ங்க"),
+    (re.compile(r"முயற்சிக்கிறேன்"), "try பண்றேன்ங்க"),
+    (re.compile(r"சிறப்பாகப்\s+பேச"), "நல்லா பேச"),
+    (re.compile(r"சரியாகப்\s+பேசவில்லை"), "சரியா பேசல"),
+    (re.compile(r"தெளிவாக\s+சொல்ல"), "தெளிவா சொல்ல"),
+    (re.compile(r"சரியாகச்\s+சொல்ல"), "சரியா சொல்ல"),
+    (re.compile(r"நேரடியாக(?![\u0B80-\u0BFF])"), "நேரடியா"),
+    (re.compile(r"விரும்புகிறீர்கள்\s+என்று"), "நினைக்கிறீங்கன்னு"),
+    (re.compile(r"விரும்புகிறீர்கள்"), "நினைக்கிறீங்க"),
+    (re.compile(r"கேட்கிறீர்கள்\s+என்று"), "கேக்குறீங்கன்னு"),
+    (re.compile(r"கேட்கிறீர்கள்"), "கேக்குறீங்க"),
+    (re.compile(r"நினைக்கிறீர்கள்"), "நினைக்கிறீங்க"),
+    (re.compile(r"சொல்லுங்கள்"), "சொல்லுங்க"),
+    (re.compile(r"கேளுங்கள்"), "கேளுங்க"),
+    (re.compile(r"பாருங்கள்"), "பாருங்க"),
+    (re.compile(r"இருங்கள்"), "இருங்க"),
+    (re.compile(r"செய்யுங்கள்"), "பண்ணுங்க"),
+    (re.compile(r"கூறுங்கள்"), "சொல்லுங்க"),
+    (re.compile(r"கொடுங்கள்"), "குடுங்க"),
+    (re.compile(r"அனுப்புங்கள்"), "அனுப்புங்க"),
+    (re.compile(r"நீங்கள்(?![\u0B80-\u0BFF])"), "நீங்க"),
+    (re.compile(r"என்னால்(?![\u0B80-\u0BFF])"), "என்னால"),
+    (re.compile(r"உங்களால்(?![\u0B80-\u0BFF])"), "உங்களால"),
+    (re.compile(r"என்னுடைய(?![\u0B80-\u0BFF])"), "என்னோட"),
+    (re.compile(r"உங்களுடைய(?![\u0B80-\u0BFF])"), "உங்களோட"),
+    (re.compile(r"உள்ளது(?=\.|,|\s|$)"), "இருக்குங்க"),
+    (re.compile(r"முடியாது(?=\.|!|\s|$)"), "முடியாதுங்க"),
+    (re.compile(r"நிச்சயமாக,"), "கண்டிப்பாங்க,"),
+    (re.compile(r"என்று\s+சொன்னால்"), "னு சொன்னீங்கன்னா"),
+    (re.compile(r"பற்றி\s+எனக்குத்\s+தெரிந்த\s+தகவல்கள்\s+எதுவும்\s+இல்லை"), "பத்தி என்கிட்ட இப்போ வேற details இல்லைங்க"),
+)
+
+
+def soften_formal_tamil_to_colloquial(text: str) -> str:
+    """Convert stiff literary Tamil phrases into warm, respectful colloquial spoken Tamil."""
+    if not text or not any("\u0B80" <= ch <= "\u0BFF" for ch in text):
+        return text
+    # Preserve formal email drafts and classical Thirukkural quotes verbatim
+    if "Subject:" in text or "Body:" in text or "திருக்குறள்" in text:
+        return text
+    s = text
+    for pat, repl in _FORMAL_TO_COLLOQUIAL_TAMIL:
+        s = pat.sub(repl, s)
+    return re.sub(r"[ \t]{2,}", " ", s).strip()
+
+
+_EMAIL_CHECK_CUE_RE = re.compile(
+    r"(?:\b(?:check|read|unread|inbox|recent|latest|received|new)\s+(?:my\s+)?(?:e?mails?|gmails?|messages?)\b"
+    r"|\b(?:e?mails?|gmails?)\s+(?:check|inbox|unread|received)\b"
+    r"|(?:மெயில்|இமெயில்|email|mail)\s*(?:வந்திருக்கா|வந்துருக்கா|செக்|check|இன்பாக்ஸ்|படிக்காத)"
+    r"|(?:வந்திருக்க|வந்திருக்கு|படிக்காத)\s*(?:மெயில்|இமெயில்|email|mail))",
+    re.IGNORECASE,
+)
+_EMAIL_DRAFT_EXPLICIT_RE = re.compile(
+    r"(?:\b(?:draft|compose|write)\b.*\b(?:e?mail|mail|letter)\b"
+    r"|\b(?:e?mail|mail|letter)\b.*(?:draft|drop|wrap|wrestle|compose|write|ready\s*(?:pann|பண்)|எழுது|எழுதி|ரெடி|பண்ணிவை|பண்ணி\s*வை|பண்ணி\s*வயி|பண்ணி\s*குடு|பண்ணி\s*காமி|பண்ணு|வேணும்)"
+    r"|(?:மெயில்|இமெயில்).*(?:draft|drop|wrap|wrestle|ready|எழுது|எழுதி|ரெடி|பண்ணிவை|பண்ணி\s*வை|பண்ணி\s*வயி|பண்ணி\s*குடு|பண்ணி\s*காமி|வேணும்)"
+    r"|\bdraft\s*(?:பண்ணி|பண்ணு|காமி|எழுது|போடு|ready|pann))",
+    re.IGNORECASE,
+)
+_EMAIL_REVISION_CUE_RE = re.compile(
+    r"(?:\b(?:change|edit|revise|rewrite|modify|update|shorter|longer|formal|casual|polish|re-?draft)\b"
+    r"|(?:மாத்து|மாத்தி|அப்டேட்|சேர்|சேர்த்து|வேற\s*மாதிரி|இன்னும்\s*கொஞ்சம்|திருத்து|மறுபடியும்\s*draft|draft\s*பண்ணி\s*காமி|actual-?ஆ))",
+    re.IGNORECASE,
+)
+_EMAIL_CONTEXT_KEYWORD_RE = re.compile(
+    r"(?:\b(?:e?mail|mail|draft|leave|sick|manager|friend|wish|wishes|subject|body|letter|planned|boss|hr|colleague|client|meeting|office|recipient|gmail|yahoo|outlook)\b"
+    r"|(?:மெயில்|இமெயில்|சிக்\s*லீவ்|சிக்லீவ்|சிக்கலிட்|லீவு|லீவ்|மேனேஜர்|வாழ்த்து|அனுப்ப|அனுப்பு|எழுது|கடிதம்))",
+    re.IGNORECASE,
+)
+_EMAIL_META_STALL_RE = re.compile(
+    r"(?:"
+    r"let\s+me\s+know\s+(?:the\s+specific\s+details|what\s+you\s+would\s+like)|"
+    r"so\s+i\s+can\s+draft\s+it|"
+    r"ready\s+to\s+prepare\s+the\s+.*email|"
+    r"provide\s+the\s+necessary\s+information|"
+    r"please\s+provide\s+more\s+details|"
+    r"what\s+details\s+would\s+you\s+like|"
+    r"tell\s+me\s+what\s+you\s+want\s+to\s+write|"
+    r"^\s*email\s+draft\s+(?:for|request)\b|"
+    r"நீங்க\s+என்ன\s+(?:சொல்ல\s+வர்றீங்க|எழுதணும்|மாதிரி\s+email)"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _is_meta_stall_email_draft(subject: str, body: str) -> bool:
+    """Detect when a small LLM stuffed a 'tell me what to write' stall inside Subject:/Body:."""
+    subj_clean = (subject or "").strip()
+    body_clean = (body or "").strip()
+    if not subj_clean or len(body_clean) < 25:
+        return True
+    if _EMAIL_META_STALL_RE.search(subj_clean) or _EMAIL_META_STALL_RE.search(body_clean):
+        return True
+    return False
+
+
+def _normalize_draft_topic_text(text: str) -> str:
+    """Normalize Tamil phonetic loanwords so small LLMs never misread e.g. 'சிக்லீவ்' as 'cycling'."""
+    s = (text or "").strip()
+    if not s:
+        return s
+    s = re.sub(r"(?:சிக்\s*லீவுக்காக|சிக்லீவுக்காக|சிக்கலிட்(?:டுக்காக|ுக்காக))", "sick leave-க்காக", s)
+    s = re.sub(r"(?:சிக்\s*லீவுக்கு|சிக்லீவுக்கு|சிக்கலிட்(?:டுக்கு|ுக்கு))", "sick leave-க்கு", s)
+    s = re.sub(r"(?:சிக்\s*லீவ்|சிக்லீவ்|சிக்\s*லீவு|சிக்லீவு|சிக்கலிட்)", "sick leave", s)
+    s = re.sub(r"ரெக்வெஸ்ட்க்காக", "request-க்காக", s)
+    s = re.sub(r"ரெக்வெஸ்ட்டுக்கு", "request-க்கு", s)
+    s = re.sub(r"ரெக்வெஸ்ட்", "request", s)
+    s = re.sub(r"\b(e?mails?|மெயில்|இமெயில்)\s+(?:drop|wrap|wrestle|raft|graph)\b", r"\1 draft", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bready\s+பண்ணி\s+வயி\b", "ready பண்ணி வை", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bmanager-த்து\b", "manager-க்கு", s, flags=re.IGNORECASE)
+    return s
+
+
+def _history_has_completed_email_draft(history: Optional[List[Dict[str, str]]]) -> bool:
+    """Return True ONLY if a recent assistant turn output a genuine, non-stalled Subject: + Body: draft."""
+    if not history:
+        return False
+    for msg in reversed(history[-8:]):
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        txt = str(msg.get("content") or "")
+        subj, body = _extract_subject_and_body(txt)
+        if subj and body and not _is_meta_stall_email_draft(subj, body):
+            return True
+    return False
+
+
+def _extract_known_recipient_from_turns(
+    user_text: str,
+    history: Optional[List[Dict[str, str]]] = None,
+) -> str:
+    """Extract a valid spoken/typed recipient email address from the user's recent email turns."""
+    candidates: List[str] = [user_text or ""]
+    if history:
+        for msg in reversed(history[-8:]):
+            if isinstance(msg, dict) and msg.get("role") == "user":
+                candidates.append(str(msg.get("content") or ""))
+    for utt in candidates:
+        if not user_turns_contain_email_cue([utt]):
+            continue
+        cleaned, _ = normalize_spoken_email_addresses(utt)
+        if cleaned:
+            addrs = [
+                a.strip()
+                for a in cleaned.split(",")
+                if a.strip() and not is_placeholder_email_address(a.strip())
+            ]
+            if addrs:
+                return addrs[0]
+    return ""
+
+
+_EMAIL_RECALL_OR_SAVED_REF_RE = re.compile(
+    r"(?:"
+    r"(?:already|earlier|previous|previously|before|earlier|old|saved|last)\b.{0,45}\b(?:draft|drafted|e?mail|mail)\b"
+    r"|\b(?:recall|remember|read\s+back|show\s+me|what\s+was\s+in)\b.{0,45}\b(?:draft|e?mail|mail)\b"
+    r"|\b(?:send|forward)\s+(?:that|the)\s+(?:draft|drafted|earlier|previous|saved|planned\s+leave|sick\s+leave)\b.{0,30}\b(?:e?mail|mail|draft)?\b"
+    r"|(?:already|ஏற்கனவே|முன்னாடி|கொஞ்ச\s*நேரத்துக்கு\s*முன்னாடி|பழைய|அந்த).{0,55}(?:draft\s*பண்ணி\s*வச்ச|draft\s*பண்ண|draft\s*பண்ணி|எழுதி\s*வச்ச|எழுதி\s*இருந்த|ரெடி\s*பண்ணி\s*வச்ச)"
+    r"|(?:draft|e?mail|mail|மெயில்|இமெயில்).{0,35}(?:ஞாபகம்\s*இருக்கா|நினைவிருக்கா|நினைவு\s*இருக்கா|என்ன\s*content|என்ன\s*எழுதி|படிச்சு\s*காமி|படிச்சு\s*சொல்லு|மறுபடியும்\s*படி)"
+    r"|(?:அந்த|already|ஏற்கனவே).{0,45}(?:e?mail|mail|draft|மெயில்).{0,30}(?:தான்\s*சோ|அதை\s*(?:இப்போ\s*)?(?:send|அனுப்))"
+    r")",
+    re.IGNORECASE,
+)
+_EMAIL_HOLD_FOR_LATER_RE = re.compile(
+    r"(?:"
+    r"(?:அப்படியே\s*(?:வச்சிரு|வச்சுக்கோ|வச்சிக்கோ|வைச்சுக்கோ|வச்சுக்க|வச்சிக்க)|வச்சிரு|வச்சுக்கோ|வச்சிக்கோ|வைச்சுக்கோ|பத்திரமா\s*வை|இப்போதைக்கு.{0,35}(?:வச்சிரு|வச்சுக்கோ|வச்சிக்கோ|வை|வேண்டாம்|அனுப்ப\s*வேண்டாம்))"
+    r"|(?:நான்\s*சொல்லும்\s*போது\s*அனுப்ப|கொஞ்சம்\s*நேரம்\s*கழிச்சு.{0,20}(?:send|அனுப்ப)|அப்புறமா\s*அனுப்ப|பிறகு\s*அனுப்ப)"
+    r"|\b(?:keep\s+it\s+(?:ready|for\s+now|saved)|hold\s+(?:it|the\s+draft)|save\s+it\s+for\s+later|send\s+(?:it\s+)?later|i(?:'ll|\s+will)\s+tell\s+you\s+when\s+to\s+send)\b"
+    r")",
+    re.IGNORECASE,
+)
+_EMAIL_FULL_READ_CUE_RE = re.compile(
+    r"(?:"
+    r"\b(?:read\s+(?:out\s+|aloud\s+)?(?:the\s+|that\s+|my\s+)?(?:whole|full|entire|complete)\s+(?:e?mail|mail|draft|content|body|message))\b"
+    r"|\b(?:read\s+(?:out\s+|aloud\s+)?(?:the\s+|that\s+|my\s+)?(?:draft\s+(?:body|content)|e?mail\s+(?:body|content)|whole\s+draft|full\s+draft|body|content))\b"
+    r"|\b(?:what(?:'s|\s+is)\s+(?:written\s+)?in\s+(?:the\s+|that\s+)?(?:e?mail|mail|draft|body))\b"
+    r"|(?:முழுசா|முழு\s*content|முழு\s*draft|முழு\s*(?:e?mail|மெயில்)|full\s*(?:content|draft|e?mail|mail|body)|full-?ஆ|whole\s*(?:draft|e?mail|mail)|எல்லாத்தையும்).{0,25}(?:படி|படிச்சு|சொல்லு|காமி|read)"
+    r"|(?:படிச்சு\s*காமி|படிச்சு\s*சொல்லு|மறுபடியும்\s*படி|என்ன\s*எழுதி\s*இருக்|என்ன\s*content|content\s*என்ன|body\s*என்ன|body-?ஐ\s*படி|content-?ஐ\s*படி)"
+    r")",
+    re.IGNORECASE,
+)
+
+_ORDINAL_WORD_TO_NUM: Dict[str, str] = {
+    "first": "1st", "second": "2nd", "third": "3rd", "fourth": "4th", "fifth": "5th",
+    "sixth": "6th", "seventh": "7th", "eighth": "8th", "ninth": "9th", "tenth": "10th",
+    "eleventh": "11th", "twelfth": "12th", "thirteenth": "13th", "fourteenth": "14th",
+    "fifteenth": "15th", "sixteenth": "16th", "seventeenth": "17th", "eighteenth": "18th",
+    "nineteenth": "19th", "twentieth": "20th", "twenty-first": "21st", "twenty first": "21st",
+    "twenty-second": "22nd", "twenty second": "22nd", "twenty-third": "23rd", "twenty third": "23rd",
+    "twenty-fourth": "24th", "twenty fourth": "24th", "twenty-fifth": "25th", "twenty fifth": "25th",
+    "twenty-sixth": "26th", "twenty sixth": "26th", "twenty-seventh": "27th", "twenty seventh": "27th",
+    "twenty-eighth": "28th", "twenty eighth": "28th", "twenty-ninth": "29th", "twenty ninth": "29th",
+    "thirtieth": "30th", "thirty-first": "31st", "thirty first": "31st",
+}
+_MONTH_NAMES_PATTERN = (
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+    r"Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+)
+_ORDINAL_WORDS_ALT = "|".join(sorted((re.escape(k) for k in _ORDINAL_WORD_TO_NUM), key=len, reverse=True))
+_DATE_ORDINAL_AFTER_MONTH_RE = re.compile(
+    rf"\b({_MONTH_NAMES_PATTERN})\s+({_ORDINAL_WORDS_ALT})\b",
+    re.IGNORECASE,
+)
+_DATE_ORDINAL_PAIR_RE = re.compile(
+    rf"\b({_ORDINAL_WORDS_ALT}|\d{{1,2}}(?:st|nd|rd|th))\s+(and|to|-|&)\s+({_ORDINAL_WORDS_ALT}|\d{{1,2}}(?:st|nd|rd|th))\b",
+    re.IGNORECASE,
+)
+_DATE_ORDINAL_FOR_RE = re.compile(
+    rf"\b(on|from|for|of|the)\s+({_ORDINAL_WORDS_ALT})\b(?=\s+(?:of\s+{_MONTH_NAMES_PATTERN}|and|to|next\s+month|this\s+month|\.|,|$))",
+    re.IGNORECASE,
+)
+
+
+def normalize_email_numbers_to_digits(text: str) -> str:
+    """Keep date ordinals in numerical form (e.g. 'February fifth to tenth' -> 'February 5th to 10th')."""
+    if not text:
+        return text
+
+    def _to_num(tok: str) -> str:
+        return _ORDINAL_WORD_TO_NUM.get(tok.lower(), tok)
+
+    s = _DATE_ORDINAL_AFTER_MONTH_RE.sub(lambda m: f"{m.group(1)} {_to_num(m.group(2))}", text)
+    s = _DATE_ORDINAL_PAIR_RE.sub(lambda m: f"{_to_num(m.group(1))} {m.group(2)} {_to_num(m.group(3))}", s)
+    s = _DATE_ORDINAL_FOR_RE.sub(lambda m: f"{m.group(1)} {_to_num(m.group(2))}", s)
+    return s
+
+
+def is_full_draft_read_request(user_text: str) -> bool:
+    """Return True ONLY when the user explicitly asks to read the full draft email body/content."""
+    txt = _normalize_draft_topic_text(user_text)
+    if not txt:
+        return False
+    return bool(_EMAIL_FULL_READ_CUE_RE.search(txt))
+_EMAIL_SEND_CONFIRM_RE = re.compile(
+    r"(?:"
+    r"^\s*(?:ஆ|ஆமா|ஆமாம்|ஆமாங்க|எஸ்|யெஸ்|சரி|சரிங்க|ஓகே|ok|okay|yes|yeah|sure)?[,\s]*"
+    r"(?:அதை\s*|இதை\s*|அந்த\s*email-?ஐ?\s*|அந்த\s*draft-?ஐ?\s*|இப்போ\s*)?"
+    r"(?:அனுப்பலாம்|அனுப்பிடு|அனுப்பிடுங்க|அனுப்பு|அனுப்புங்க|send\s*பண்ணு|send\s*பண்ணுங்க|send\s*பண்ணலாம்|send\s*பண்ணிடு|send\s*பண்ணிடுங்க|send\s*it|send\s*now|yes\s*send)\s*[.!?]*\s*$"
+    r"|\b(?:yes\s+send\s+it|go\s+ahead\s+and\s+send|send\s+that\s+email|send\s+the\s+draft)\b"
+    r"|(?:அதை|இதை)\s*(?:இப்போ\s*)?(?:send\s*பண்ணணும்|send\s*பண்ணு|அனுப்பிடு|அனுப்புங்க|அனுப்பலாம்)"
+    r")",
+    re.IGNORECASE,
+)
+_EMAIL_SEND_NEGATE_RE = re.compile(
+    r"(?:\b(?:no|nope|don'?t|do\s+not|cancel|stop|never|wait|not\s+yet)\b|"
+    r"வேண்டாம்|வேணாம்|இல்ல|இல்லை|கேன்சல்|அப்புறமா|பிறகு|இப்போதைக்கு)",
+    re.IGNORECASE,
+)
+
+
+def is_email_draft_recall_request(user_text: str) -> bool:
+    """Return True when the user asks to recall, read back, or send a previously drafted email."""
+    txt = _normalize_draft_topic_text(user_text)
+    if not txt:
+        return False
+    if _EMAIL_CHECK_CUE_RE.search(txt):
+        return False
+    return bool(_EMAIL_RECALL_OR_SAVED_REF_RE.search(txt))
+
+
+def _is_draft_hold_for_later_request(user_text: str) -> bool:
+    txt = _normalize_draft_topic_text(user_text)
+    if not txt:
+        return False
+    return bool(_EMAIL_HOLD_FOR_LATER_RE.search(txt))
+
+
+def _is_draft_send_confirmation(user_text: str) -> bool:
+    txt = _normalize_draft_topic_text(user_text)
+    if not txt:
+        return False
+    if _EMAIL_SEND_NEGATE_RE.search(txt) or _EMAIL_HOLD_FOR_LATER_RE.search(txt):
+        return False
+    return bool(_EMAIL_SEND_CONFIRM_RE.search(txt))
+
+
+def _extract_to_cc_bcc_from_utterance(user_text: str) -> Tuple[str, str, str, List[str]]:
+    """Parse spoken/typed To, optional Cc, and optional Bcc email addresses from a single utterance."""
+    txt = (user_text or "").strip()
+    if not txt:
+        return "", "", "", []
+
+    # Split if explicit Cc / Bcc labels exist in the utterance
+    m_cc = re.search(r"\bcc\b\s*(?:is|வந்து|வந்துட்டு|:)?\s*", txt, re.IGNORECASE)
+    m_bcc = re.search(r"\bbcc\b\s*(?:is|வந்து|வந்துட்டு|:)?\s*", txt, re.IGNORECASE)
+
+    to_part = txt
+    cc_part = ""
+    bcc_part = ""
+
+    if m_cc or m_bcc:
+        markers = sorted(
+            [(m.start(), m.end(), lbl) for m, lbl in ((m_cc, "cc"), (m_bcc, "bcc")) if m is not None],
+            key=lambda x: x[0],
+        )
+        to_part = txt[: markers[0][0]].strip()
+        for idx, (_st, en, lbl) in enumerate(markers):
+            nxt_st = markers[idx + 1][0] if idx + 1 < len(markers) else len(txt)
+            seg = txt[en:nxt_st].strip()
+            # Ignore phrases like "so cc and bcc எதுவும் இல்ல"
+            if re.search(r"(?:எதுவும்\s*இல்ல|இல்லை|இல்ல|வேண்டாம்|none|nothing|no\s+one)", seg, re.IGNORECASE) and not user_turns_contain_email_cue([seg]):
+                seg = ""
+            if lbl == "cc":
+                cc_part = seg
+            else:
+                bcc_part = seg
+
+    to_clean, to_inv = normalize_spoken_email_addresses(to_part)
+    cc_clean, cc_inv = normalize_spoken_email_addresses(cc_part) if cc_part else ("", [])
+    bcc_clean, bcc_inv = normalize_spoken_email_addresses(bcc_part) if bcc_part else ("", [])
+    return to_clean, cc_clean, bcc_clean, [*to_inv, *cc_inv, *bcc_inv]
+
+
+def is_email_draft_request(
+    user_text: str,
+    history: Optional[List[Dict[str, str]]] = None,
+) -> bool:
+    """Detect when the user is asking to draft or revise an email (never matches check_email, recall, or send)."""
+    txt = _normalize_draft_topic_text(user_text)
+    if not txt:
+        return False
+    if _EMAIL_CHECK_CUE_RE.search(txt):
+        return False
+    if is_email_draft_recall_request(txt) or _is_draft_hold_for_later_request(txt):
+        return False
+
+    has_completed_draft = _history_has_completed_email_draft(history)
+
+    # If a valid Subject/Body draft ALREADY exists:
+    # - Re-draft if the user explicitly asks to draft/edit/revise/re-write a new or updated email
+    # - Let pure confirmation / recipient email / send command go to saved-draft handler / `send_email`!
+    if has_completed_draft:
+        if _EMAIL_REVISION_CUE_RE.search(txt):
+            return True
+        # Also allow starting a brand-new draft even after an earlier completed draft in the same session
+        if _EMAIL_DRAFT_EXPLICIT_RE.search(txt) and not user_turns_contain_email_cue([txt]):
+            return True
+        return False
+
+    # No completed draft exists yet:
+    if _EMAIL_DRAFT_EXPLICIT_RE.search(txt):
+        return True
+
+    # Follow-up like "நீ எனக்கு draft பண்ணி காமி" / "என்னுடைய manager-க்கு" after an earlier draft request
+    if re.search(r"(?:\bdraft\b|எழுதி\s*காமி|எழுதி\s*குடு|பண்ணி\s*காமி|ரெடி\s*பண்ணி|ready\s*பண்ணி|manager|மேனேஜர்)", txt, re.IGNORECASE):
+        if history and any(
+            isinstance(m, dict) and _EMAIL_CONTEXT_KEYWORD_RE.search(str(m.get("content") or ""))
+            for m in history[-6:]
+        ):
+            return True
+
+    return False
+
+
+def _extract_subject_and_body(raw: str) -> Tuple[str, str]:
+    """Parse `Subject:` and `Body:` cleanly from LLM draft output."""
+    cleaned = _THOUGHT_TAG_RE.sub("", raw or "").replace("**", "").replace("__", "").replace("`", "").strip()
+    m_subj = re.search(r"(?:^|\n)\s*Subject\s*:\s*(.+?)(?:\n|$)", cleaned, re.IGNORECASE)
+    m_body = re.search(r"(?:^|\n)\s*Body\s*:\s*(.+)$", cleaned, re.IGNORECASE | re.DOTALL)
+    if m_subj and m_body:
+        subj = re.sub(r"\s+", " ", m_subj.group(1)).strip()
+        body = m_body.group(1).strip()
+        # Strip any trailing meta confirmation line the LLM may have appended after the body
+        body = re.split(r"\n\s*(?:இந்த\s+email\s+draft|இந்த\s+draft|is\s+this\s+draft|shall\s+i\s+send)", body, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+        return subj, body
+    return "", ""
+
+
+def _build_deterministic_fallback_draft(context_turns: List[str]) -> Tuple[str, str]:
+    """Guaranteed non-stalling fallback draft built strictly from the user's stated facts."""
+    joined = _normalize_draft_topic_text(" ".join(context_turns))
+    low = joined.lower()
+    recipient_greeting = "Dear Manager," if any(k in low for k in ("manager", "மேனேஜர்", "boss")) else "Hello,"
+
+    if any(k in low for k in ("sick", "unwell", "fever", "ill", "காய்ச்சல்", "உடம்பு சரியில்ல")):
+        subj = "Sick Leave Request"
+        body = (
+            f"{recipient_greeting}\n"
+            "I am not feeling well today and would like to request sick leave. "
+            "I will keep you updated on my recovery and ensure my urgent tasks are handled as soon as possible. "
+            "Thank you for your understanding.\n"
+            "Best regards."
+        )
+        return subj, body
+
+    if any(k in low for k in ("leave", "லீவு", "லீவ்", "vacation", "off")):
+        # Extract date hint if mentioned (e.g. "next month 5th and 6th", "5 and 6", "tomorrow")
+        date_phrase = "the requested dates"
+        m_dates = re.search(
+            r"(?:next\s+month\s+)?(?:\d{1,2}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)"
+            r"(?:\s*(?:and|to|&|-)\s*(?:\d{1,2}(?:st|nd|rd|th)?|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth))?",
+            joined,
+            re.IGNORECASE,
+        )
+        if m_dates:
+            date_phrase = normalize_email_numbers_to_digits(m_dates.group(0).strip())
+        subj = f"Planned Leave Request - {date_phrase}" if date_phrase != "the requested dates" else "Planned Leave Request"
+        body = (
+            f"{recipient_greeting}\n"
+            f"I would like to request planned leave for {date_phrase}. "
+            f"I will ensure all my tasks are properly handed over before my leave. "
+            f"Please let me know if you approve this request.\n"
+            f"Thank you."
+        )
+        return subj, body
+
+    if any(k in low for k in ("new year", "புத்தாண்டு", "birthday", "பிறந்தநாள்", "wish", "வாழ்த்து")):
+        subj = "Warm Wishes!"
+        body = (
+            "Hi,\n"
+            "Wishing you lots of happiness, good health, and great success ahead. "
+            "Hope you have a wonderful time!\n"
+            "Warm regards."
+        )
+        return subj, body
+
+    subj = "Quick Update"
+    body = (
+        "Hello,\n"
+        "I am writing regarding the update we discussed. "
+        "Please let me know your thoughts when you get a chance.\n"
+        "Thank you."
+    )
+    return subj, body
 
 
 def normalize_tamil_punctuation(text: str) -> str:
@@ -334,6 +811,7 @@ class LlamaCppLLMService:
         tools_registry: Optional[PersonaToolsRegistry] = None,
         states_registry: Optional[PersonaStatesRegistry] = None,
         state_processor: Optional[NLPStateProcessor] = None,
+        dual_memory: Optional[DualMemoryManager] = None,
     ) -> None:
         self._explicit_settings = settings is not None
         self.settings = settings or get_settings()
@@ -351,7 +829,23 @@ class LlamaCppLLMService:
             if (settings is not None or states_registry is not None)
             else get_state_processor()
         )
+        self.dual_memory = dual_memory or (
+            DualMemoryManager(settings=self.settings) if settings is not None else get_dual_memory_manager()
+        )
+        self.dispatcher = SchemaDrivenDispatcher(
+            llm_service=self,
+            tools_registry=self.tools_registry,
+            dual_memory=self.dual_memory,
+            intent_parser=IntentEntityParser(),
+            normalize_email_numbers_fn=normalize_email_numbers_to_digits,
+            extract_subject_body_fn=_extract_subject_and_body,
+            is_meta_stall_fn=_is_meta_stall_email_draft,
+        )
         self._validate_local_endpoint(self.settings.llama_cpp_base_url)
+
+    @property
+    def session_state_manager(self) -> SessionStateManager:
+        return self.dispatcher.state_manager
 
     @property
     def active_model_name(self) -> str:
@@ -537,6 +1031,7 @@ class LlamaCppLLMService:
         memory_state: Optional[AppointmentMemoryState] = None,
         state_context: Optional[NLPStateContext] = None,
         reserved_prompt_tokens: int = 0,
+        recalled_memory_block: Optional[str] = None,
     ) -> List[Dict[str, str]]:
         """Assemble strict-alternating, context-bounded chat messages using the lean persona prompt
         and ONLY the focused active-state main context from the local NLP State Processor."""
@@ -609,10 +1104,13 @@ class LlamaCppLLMService:
             # of raw dialogue to prevent Q&A pattern imitation & keep prefill ultra-fast!
             effective_turns = min(turns, 2)
         else:
-            # GENERAL_ASSISTANT: Zero NLP middleware! Send lean system prompt + recent history + user utterance
-            # directly so Gemma 4 E2B keeps multi-turn flows (e.g. draft email -> confirm -> To/Cc/Bcc -> send_email) intact.
+            # GENERAL_ASSISTANT: Dual Memory active working window (default 10 turns, token-budgeted)
+            # + optional KV-cache-friendly long-term episodic memory block prepended to the current user turn.
             effective_system_prompt = self._build_compact_system_prompt(system_prompt)
-            effective_turns = min(turns, 6)
+            working_cap = getattr(live_settings, "working_memory_max_turns", turns)
+            effective_turns = min(turns, working_cap)
+            if recalled_memory_block and recalled_memory_block.strip():
+                final_user_content = f"{recalled_memory_block.strip()}\n\n{cleaned_user}"
 
         # Keep last N turns (pairs of user+assistant)
         if len(normalized_hist) > effective_turns * 2:
@@ -678,14 +1176,17 @@ class LlamaCppLLMService:
 
     @classmethod
     def clean_response_text(cls, text: str) -> str:
-        """Strip internal reasoning tags/markdown/foreign scripts and enforce clean Tamil punctuation."""
-        return normalize_tamil_punctuation(cls._scrub_misplaced_user_nickname(cls._scrub_foreign_scripts(text)))
+        """Strip internal reasoning tags/markdown/foreign scripts and enforce respectful colloquial Tamil."""
+        cleaned = cls._scrub_misplaced_user_nickname(cls._scrub_foreign_scripts(text))
+        return normalize_tamil_punctuation(soften_formal_tamil_to_colloquial(cleaned))
 
     @classmethod
     def clean_streaming_chunk(cls, text: str) -> str:
         """Strip reasoning tags/markdown/foreign scripts from a mid-stream TTS chunk without forcing terminal punctuation."""
         cleaned = _THOUGHT_TAG_RE.sub("", text or "")
-        cleaned = cls._scrub_misplaced_user_nickname(cls._scrub_foreign_scripts(cleaned))
+        cleaned = soften_formal_tamil_to_colloquial(
+            cls._scrub_misplaced_user_nickname(cls._scrub_foreign_scripts(cleaned))
+        )
         cleaned = cleaned.replace("**", "").replace("__", "").replace("`", "")
         cleaned = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s+", "", cleaned, flags=re.MULTILINE)
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
@@ -807,6 +1308,237 @@ class LlamaCppLLMService:
             logger.debug("LLM warmup skipped: %s", exc)
         return False
 
+    async def generate_email_draft(
+        self,
+        user_text: str,
+        *,
+        history: Optional[List[Dict[str, str]]] = None,
+        cancel_event: Optional[asyncio.Event] = None,
+        session_id: Optional[str] = None,
+        existing_draft_id: Optional[int] = None,
+    ) -> LLMGenerationResult:
+        """Dedicated, noise-free, zero-tool email draft generator.
+
+        Prevents 2B LLMs from stalling/hallucinating ("tell me what to write") by isolating
+        ONLY the user's relevant email request context, disabling distracting tool schemas &
+        episodic memory pollution, allowing `max_tokens=320`, and guaranteeing `Subject:` + `Body:`.
+        """
+        t_start = time.perf_counter()
+
+        # Collect only relevant recent email-context turns (ignoring casual chat & old stalls)
+        relevant_user_turns: List[str] = []
+        prior_draft_msg = ""
+        if history:
+            for msg in history[-10:]:
+                if not isinstance(msg, dict):
+                    continue
+                role = msg.get("role")
+                content = (msg.get("content") or "").strip()
+                if not content:
+                    continue
+                if role == "user" and _EMAIL_CONTEXT_KEYWORD_RE.search(content):
+                    relevant_user_turns.append(_normalize_draft_topic_text(content))
+                elif role == "assistant":
+                    p_subj, p_body = _extract_subject_and_body(content)
+                    if p_subj and p_body and not _is_meta_stall_email_draft(p_subj, p_body):
+                        prior_draft_msg = content
+
+        norm_user = _normalize_draft_topic_text(user_text)
+        if norm_user and (not relevant_user_turns or relevant_user_turns[-1] != norm_user):
+            relevant_user_turns.append(norm_user)
+
+        # Verify there is at least some topic/purpose to draft; if completely empty ("draft an email"), ask politely
+        topic_blob = " ".join(relevant_user_turns)
+        has_substance = bool(
+            re.search(
+                r"(?:\b(?:leave|sick|manager|boss|hr|friend|wish|wishes|new\s*year|birthday|meeting|project|resign|invoice|client|colleague|planned|thanks|apology|update|follow|job|interview|schedule|holiday|vacation)\b"
+                r"|(?:லீவு|லீவ்|சிக்|மேனேஜர்|வாழ்த்து|புத்தாண்டு|பிறந்தநாள்|மீட்டிங்|விடுப்பு|வேலை|நண்பர்|ஆபீஸ்))",
+                topic_blob,
+                re.IGNORECASE,
+            )
+            or len(topic_blob.split()) >= 10
+        )
+        if not has_substance and not prior_draft_msg:
+            ask_reply = "சரிங்க, யாருக்கு எந்த விஷயத்துக்காக email draft பண்ணணும்னு சொல்லுங்க, உடனே எழுதி காட்டுறேன்."
+            elapsed = round((time.perf_counter() - t_start) * 1000.0, 2)
+            return LLMGenerationResult(
+                text=ask_reply,
+                first_token_ms=elapsed,
+                completion_ms=elapsed,
+                tokens_estimated=_estimate_gemma_tokens(ask_reply),
+                cancelled=False,
+            )
+
+        known_to = _extract_known_recipient_from_turns(norm_user, history)
+
+        draft_system_prompt = (
+            "You are an expert email drafting assistant. Write a READY-TO-SEND email immediately.\n"
+            "STRICT RULES:\n"
+            "1. Output ONLY in this exact format:\n"
+            "Subject: <clear concise subject line>\n"
+            "Body:\n"
+            "<polite 2-4 sentence ready-to-send email body>\n"
+            "2. NEVER write meta-text like 'Please let me know the details so I can draft it' or 'Email Draft for...'. Write the ACTUAL email body addressed to the recipient!\n"
+            "3. Use ONLY the facts provided by the user. For office/manager/leave emails, write clean professional English unless Tamil was requested.\n"
+            "4. EXAMPLE:\n"
+            "Request: sick leave email for my manager in English\n"
+            "Output:\n"
+            "Subject: Sick Leave Request\n"
+            "Body:\n"
+            "Dear Manager,\n"
+            "I am not feeling well today and would like to request sick leave. I will ensure my urgent tasks are updated and will keep you informed about my return.\n"
+            "Thank you for your understanding.\n"
+        )
+
+        context_lines = [f"- {t}" for t in relevant_user_turns[-4:]]
+        user_prompt_parts = ["User's email request details:\n" + "\n".join(context_lines)]
+        if prior_draft_msg:
+            user_prompt_parts.append(f"Previous draft to revise:\n{prior_draft_msg}")
+        user_prompt_parts.append("Write the complete Subject and Body now.")
+
+        payload: Dict[str, Any] = {
+            "model": self.active_model_name,
+            "messages": [
+                {"role": "system", "content": draft_system_prompt},
+                {"role": "user", "content": "\n\n".join(user_prompt_parts)},
+            ],
+            "temperature": 0.30,
+            "top_p": self.settings.llm_top_p,
+            "top_k": self.settings.llm_top_k,
+            "min_p": self.settings.llm_min_p,
+            "repeat_penalty": 1.06,
+            "max_tokens": max(280, self.settings.llm_max_tokens),
+            "stream": False,
+            "cache_prompt": False,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+
+        raw_out = ""
+        cancelled = False
+        try:
+            timeout = httpx.Timeout(self.settings.llama_cpp_timeout_seconds, connect=5.0)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                else:
+                    resp = await client.post(f"{self.base_url}/v1/chat/completions", json=payload)
+                    if resp.status_code == 200:
+                        data = resp.json()
+                        choices = data.get("choices") or []
+                        if choices:
+                            raw_out = str(((choices[0].get("message") or {}).get("content")) or "").strip()
+                    else:
+                        logger.warning("Email draft LLM returned HTTP %d; using fallback draft.", resp.status_code)
+        except Exception as exc:
+            logger.warning("Email draft LLM call failed (%s); using structured fallback draft.", exc)
+
+        subj, body = _extract_subject_and_body(raw_out)
+        # Self-Verification on generated draft: reject meta-stalls AND topic drift before persisting/returning
+        draft_ok, draft_reason = self.dispatcher.verifier.verify_generated_draft(
+            subject=subj,
+            body=body,
+            user_text=norm_user,
+            context_turns=relevant_user_turns,
+        )
+        if not draft_ok:
+            logger.warning(
+                "Self-Verification rejected LLM email draft (%s; raw=%r); building structured fallback.",
+                draft_reason,
+                raw_out[:140],
+            )
+            subj, body = _build_deterministic_fallback_draft(relevant_user_turns)
+
+        # Ensure dates/numbers stay consistently numerical (e.g. 'February 6th to 10th', never 'sixth to tenth')
+        subj = normalize_email_numbers_to_digits(subj)
+        body = normalize_email_numbers_to_digits(body)
+
+        # Persist full untruncated draft in SQLite (updating in-place on revision to prevent duplicates)
+        # and store its `draft_id` + metadata in SessionStateManager!
+        sid = (session_id or "default").strip() or "default"
+        try:
+            saved_draft: Optional[SavedEmailDraft] = None
+            if existing_draft_id is not None:
+                saved_draft = self.dual_memory.episodic.update_email_draft(
+                    int(existing_draft_id),
+                    subject=subj,
+                    body=body,
+                    to_addr=known_to,
+                    topic_hint=" ".join(relevant_user_turns[-3:]),
+                )
+            if saved_draft is None:
+                saved_draft = self.dual_memory.episodic.save_email_draft(
+                    session_id=sid,
+                    subject=subj,
+                    body=body,
+                    to_addr=known_to,
+                    topic_hint=" ".join(relevant_user_turns[-3:]),
+                )
+            self.dispatcher.state_manager.record_draft(sid, saved_draft, status="drafted")
+        except Exception as save_exc:
+            logger.warning("Failed persisting saved email draft to SQLite/SessionState: %s", save_exc)
+
+        if known_to:
+            confirm_line = (
+                f"இந்த email draft உங்களுக்கு ஓகே-ஆ? ஏதாவது மாற்றம் வேணும்னா சொல்லுங்க, "
+                f"இல்ல ஓகே-னா {known_to}-க்கு அனுப்பிடட்டுமா?"
+            )
+        else:
+            confirm_line = (
+                "இந்த email draft உங்களுக்கு ஓகே-ஆ? ஏதாவது மாற்றம் வேணும்னா சொல்லுங்க, "
+                "இல்ல ஓகே-னா யாருக்கு அனுப்பணும்னு email address சொல்லுங்க."
+            )
+
+        final_reply = f"Subject: {subj}\nBody:\n{body}\n\n{confirm_line}"
+        elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+        return LLMGenerationResult(
+            text=final_reply,
+            first_token_ms=elapsed_ms,
+            completion_ms=elapsed_ms,
+            tokens_estimated=_estimate_gemma_tokens(final_reply),
+            cancelled=cancelled,
+        )
+
+    async def dispatch_preflight_turn(
+        self,
+        user_text: str,
+        *,
+        session_id: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        persona: Optional[str] = None,
+        has_screen: bool = True,
+        cancel_event: Optional[asyncio.Event] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Unified Schema-Driven preflight dispatcher (HITL approvals + stateful draft lifecycle + self-verification)."""
+        res = await self.dispatcher.dispatch_turn_preflight(
+            user_text,
+            session_id=session_id,
+            history=history,
+            persona=persona,
+            has_screen=has_screen,
+            cancel_event=cancel_event,
+        )
+        return res.to_legacy_dict() if res is not None else None
+
+    async def handle_saved_email_draft_turn(
+        self,
+        user_text: str,
+        *,
+        session_id: str,
+        history: Optional[List[Dict[str, str]]] = None,
+        persona: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Backwards-compatible facade delegating saved email draft recall/hold/send to SchemaDrivenDispatcher."""
+        res = await self.dispatcher.dispatch_turn_preflight(
+            user_text,
+            session_id=session_id,
+            history=history,
+            persona=persona,
+            has_screen=True,
+        )
+        if res is None or res.tool_name not in ("recall_email_draft", "send_email"):
+            return None
+        return res.to_legacy_dict()
+
     async def stream_chat_with_tools(
         self,
         user_text: str,
@@ -816,6 +1548,8 @@ class LlamaCppLLMService:
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         cancel_event: Optional[asyncio.Event] = None,
+        session_id: Optional[str] = None,
+        use_dual_memory: bool = True,
     ) -> AsyncIterator[Dict[str, Any]]:
         """Single-pass native Gemma 4 E2B streaming with OpenAI-compatible `tools`.
 
@@ -836,16 +1570,78 @@ class LlamaCppLLMService:
             if isinstance(t, dict) and (t.get("function") or {}).get("name")
         }
 
+        mem_bundle: Optional[MemoryContextBundle] = None
+        effective_history = history
+        recalled_block = ""
+        if (
+            use_dual_memory
+            and session_id
+            and not self.is_hospital_booking_prompt(persona=active_persona)
+        ):
+            mem_bundle = self.dual_memory.prepare_context(
+                session_id,
+                user_text,
+                client_history=history,
+                persona=active_persona,
+            )
+            effective_history = mem_bundle.working_messages
+            recalled_block = mem_bundle.context_block
+
+        # Inject compact Session State anchor ONLY when an active draft/approval exists
+        # AND the user is NOT asking to check their inbox (prevents 2B LLM from confusing inbox check with saved drafts!)
+        state_anchor = ""
+        if (
+            session_id
+            and not self.is_hospital_booking_prompt(persona=active_persona)
+            and not _EMAIL_CHECK_CUE_RE.search(user_text or "")
+            and not re.search(r"\b(?:inbox|received|unread)\b|வந்திருக்|ரிசீவ்|இன்பாக்ஸ்", user_text or "", re.IGNORECASE)
+        ):
+            state_anchor = self.dispatcher.state_manager.format_state_summary_for_llm(session_id)
+            if state_anchor:
+                recalled_block = f"{state_anchor}\n{recalled_block}".strip() if recalled_block else state_anchor
+
         few_shot = self._build_native_tool_few_shot(allowed_names) if tools else []
-        reserved_toks = (
-            int(len(json.dumps(tools, ensure_ascii=False)) * 0.22)
-            + int(len(json.dumps(few_shot, ensure_ascii=False)) * 0.24)
-        ) if tools else 0
+        eff_max_tokens = max_tokens if max_tokens is not None else self.settings.llm_max_tokens
+        ctx_limit = self.settings.llm_context_length
+
+        # Gemma 4's Jinja tool-declaration template uses ~0.42 tok/char of JSON schema + ~0.35 tok/char for few-shot
+        tools_toks = int(len(json.dumps(tools, ensure_ascii=False)) * 0.42) + 80 if tools else 0
+        few_shot_toks = int(len(json.dumps(few_shot, ensure_ascii=False)) * 0.35) if few_shot else 0
+
+        def _estimate_total_prompt_tokens(msgs: List[Dict[str, Any]], fs_toks: int) -> int:
+            return tools_toks + fs_toks + sum(_estimate_gemma_tokens(str(m.get("content") or "")) for m in msgs)
+
+        reserved_toks = tools_toks + few_shot_toks
         base_messages = self.build_messages(
             user_text,
-            history=history,
+            history=effective_history,
             reserved_prompt_tokens=reserved_toks,
+            recalled_memory_block=recalled_block,
         )
+        max_prompt_tokens = max(512, ctx_limit - eff_max_tokens - 96)
+
+        # Graceful overflow protection: never exceed llama-server's context window!
+        # Step 1: Trim episodic recalled_block (preserving compact [SESSION_STATE] anchor) if over budget.
+        if _estimate_total_prompt_tokens(base_messages, few_shot_toks) > max_prompt_tokens and recalled_block != state_anchor:
+            recalled_block = state_anchor
+            base_messages = self.build_messages(
+                user_text,
+                history=effective_history,
+                reserved_prompt_tokens=reserved_toks,
+                recalled_memory_block=recalled_block,
+            )
+        # Step 2: If STILL tight (e.g. llama-server started with -c 2048 and many tools), drop few-shot demos.
+        if few_shot and _estimate_total_prompt_tokens(base_messages, few_shot_toks) > max_prompt_tokens:
+            logger.info("Dropping native tool few-shot demos to stay safely inside LLM_CONTEXT_LENGTH=%d", ctx_limit)
+            few_shot = []
+            few_shot_toks = 0
+            base_messages = self.build_messages(
+                user_text,
+                history=effective_history,
+                reserved_prompt_tokens=tools_toks,
+                recalled_memory_block=recalled_block,
+            )
+
         messages: List[Dict[str, Any]] = (
             [base_messages[0], *few_shot, *base_messages[1:]]
             if (few_shot and base_messages)
@@ -859,7 +1655,7 @@ class LlamaCppLLMService:
             "top_k": self.settings.llm_top_k,
             "min_p": self.settings.llm_min_p,
             "repeat_penalty": self.settings.llm_repeat_penalty,
-            "max_tokens": max_tokens if max_tokens is not None else self.settings.llm_max_tokens,
+            "max_tokens": eff_max_tokens,
             "stream": True,
             "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": False},
@@ -1018,13 +1814,23 @@ class LlamaCppLLMService:
         final_text = self.clean_response_text(full_raw)
         if self.settings.log_conversation_text:
             logger.info("LLM completed in %.1fms (ttft=%.1fms): %s", completion_ms, first_token_ms or 0.0, final_text)
-        yield {
+        done_ev: Dict[str, Any] = {
             "type": "done",
             "text": final_text,
             "first_token_ms": round(first_token_ms or completion_ms, 2),
             "completion_ms": round(completion_ms, 2),
             "cancelled": False,
         }
+        if mem_bundle is not None:
+            done_ev["memory_retrieval"] = {
+                "mode": mem_bundle.decision.mode,
+                "reason": mem_bundle.decision.reason,
+                "recalled_count": len(mem_bundle.recalled_episodes),
+                "injected_tokens": mem_bundle.injected_tokens,
+                "retrieval_ms": mem_bundle.retrieval_ms,
+                "episodes": [ep.to_dict() for ep in mem_bundle.recalled_episodes],
+            }
+        yield done_ev
 
     async def handle_pending_hitl_approval_turn(
         self,
@@ -1034,100 +1840,15 @@ class LlamaCppLLMService:
         persona: Optional[str] = None,
         has_screen: bool = True,
     ) -> Optional[Dict[str, Any]]:
-        """Deterministic Python Human-in-the-Loop approval gate (ONLY active when a command/webhook is pending).
-
-        Guarantees an unapproved shell command or write-mode n8n webhook can NEVER execute without
-        explicit user consent, while letting unrelated turns pass straight through to the LLM.
-        """
+        """Deterministic Python Human-in-the-Loop approval gate via SchemaDrivenDispatcher."""
         active_persona = self.tools_registry.get_active_persona(persona)
-        sys_ops = get_system_ops_manager()
-
-        pending = sys_ops.get_pending_approval(session_id)
-        if pending is not None:
-            decision = classify_approval_response(user_text)
-            if decision == "approve":
-                exec_res = await sys_ops.execute_approved_command(
-                    session_id,
-                    approval_id=pending.approval_id,
-                )
-                return {
-                    "kind": "command_executed",
-                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                    "reply_text": exec_res.display_summary or exec_res.spoken_summary,
-                    "spoken_text": exec_res.spoken_summary,
-                    "event_payload": exec_res.to_event_dict(),
-                    "approval_payload": {
-                        **pending.to_event_dict(),
-                        "status": "executed" if exec_res.ok else "failed",
-                        "exit_code": exec_res.exit_code,
-                        "stdout": exec_res.stdout,
-                        "stderr": exec_res.stderr,
-                    },
-                    "execution_result": exec_res,
-                }
-            if decision == "reject":
-                rejected = sys_ops.reject_pending_command(session_id, approval_id=pending.approval_id)
-                cmd_label = rejected.command if rejected else pending.command
-                return {
-                    "kind": "command_rejected",
-                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                    "reply_text": f"சரிங்க, `{cmd_label}` command-ஐ cancel பண்ணிட்டேன். எதுவும் execute ஆகல.",
-                    "spoken_text": "சரிங்க, அந்த command-ஐ cancel பண்ணிட்டேன். எதுவும் execute ஆகல.",
-                    "event_payload": {
-                        **(rejected.to_event_dict() if rejected else pending.to_event_dict()),
-                        "status": "rejected",
-                    },
-                }
-            if decision == "repeat":
-                return {
-                    "kind": "command_approval_request",
-                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                    "reply_text": format_approval_request_message(pending),
-                    "spoken_text": format_approval_spoken_message(pending, has_screen=has_screen),
-                    "event_payload": pending.to_event_dict(),
-                    "pending_approval": pending,
-                }
-
-        wh_mgr = get_n8n_approval_manager()
-        pending_wh = wh_mgr.get_pending(session_id)
-        if pending_wh is not None:
-            decision = classify_approval_response(user_text)
-            if decision == "approve":
-                consumed = wh_mgr.consume(session_id, approval_id=pending_wh.approval_id)
-                if consumed is not None:
-                    wh_res = await execute_n8n_webhook(
-                        consumed.webhook,
-                        user_text=consumed.user_text,
-                        params=consumed.params,
-                        session_id=session_id,
-                        persona=active_persona,
-                    )
-                    return {
-                        "kind": "n8n_webhook_result",
-                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                        "reply_text": wh_res.display_text,
-                        "spoken_text": wh_res.spoken_text,
-                        "event_payload": wh_res.to_event_dict(),
-                        "approval_payload": {
-                            **consumed.to_event_dict(),
-                            "status": "executed" if wh_res.ok else "failed",
-                        },
-                    }
-            elif decision == "reject":
-                rej_wh = wh_mgr.reject(session_id, approval_id=pending_wh.approval_id)
-                lbl = str((rej_wh or pending_wh).webhook.get("display_name") or "n8n action")
-                return {
-                    "kind": "command_rejected",
-                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                    "reply_text": f"சரிங்க, {lbl} cancel பண்ணிட்டேன். எதுவும் send ஆகல.",
-                    "spoken_text": f"சரிங்க, {lbl} cancel பண்ணிட்டேன். எதுவும் send ஆகல.",
-                    "event_payload": {
-                        **(rej_wh.to_event_dict() if rej_wh else pending_wh.to_event_dict()),
-                        "status": "rejected",
-                    },
-                }
-
-        return None
+        res = await self.dispatcher._handle_pending_hitl(
+            user_text,
+            session_id=session_id,
+            persona=active_persona,
+            has_screen=has_screen,
+        )
+        return res.to_legacy_dict() if res is not None else None
 
     async def execute_llm_tool_call(
         self,
@@ -1139,234 +1860,20 @@ class LlamaCppLLMService:
         persona: Optional[str] = None,
         has_screen: bool = True,
         history: Optional[List[Dict[str, str]]] = None,
+        cancel_event: Optional[asyncio.Event] = None,
     ) -> Optional[Dict[str, Any]]:
-        """Execute (autonomous read-only) or stage (HITL approval) a native tool call emitted by Gemma 4 E2B."""
-        active_persona = self.tools_registry.get_active_persona(persona)
-        if not self.tools_registry.is_tool_permitted(tool_name, active_persona):
-            logger.warning("Blocked unauthorized LLM tool call '%s' for persona '%s'", tool_name, active_persona)
-            return None
-
-        args = arguments if isinstance(arguments, dict) else {}
-
-        # 1. Autonomous Read-Only system metrics (date, time, CPU, RAM, disk)
-        if tool_name == "get_system_metrics":
-            raw_metrics = args.get("metrics")
-            if isinstance(raw_metrics, str):
-                req_keys = [m.strip() for m in raw_metrics.split(",") if m.strip()]
-            elif isinstance(raw_metrics, list):
-                req_keys = [str(m).strip() for m in raw_metrics if str(m).strip()]
-            else:
-                req_keys = ["all"]
-            disk_path = str(args.get("path") or "/").strip() or "/"
-            res = await asyncio.to_thread(fetch_system_metrics, req_keys, path=disk_path)
-            return {
-                "kind": "system_metrics",
-                "execution_mode": EXECUTION_MODE_AUTONOMOUS_READ_ONLY,
-                "reply_text": res.spoken_summary,
-                "spoken_text": res.spoken_summary,
-                "event_payload": res.to_event_dict(),
-                "metrics_result": res,
-            }
-
-        # 2. Human-in-the-Loop command execution (ALWAYS stage for explicit user approval — NEVER execute!)
-        if tool_name == "request_command_execution":
-            sys_ops = get_system_ops_manager()
-            ctx = sys_ops.get_context(session_id)
-            cmd = str(args.get("command") or "").strip()
-            if not cmd:
-                clarify = (
-                    "எந்த exact command இல்ல folder இல்ல package-க்கு action பண்ணணும்னு "
-                    "கொஞ்சம் தெளிவா சொல்லுங்க; உங்க approval வாங்காம நான் எதுவும் run பண்ண மாட்டேன்."
-                )
-                return {
-                    "kind": "command_clarification",
-                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                    "reply_text": clarify,
-                    "spoken_text": clarify,
-                    "event_payload": {"execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP, "status": "needs_clarification"},
-                }
-            # Expand `~` cleanly to the session's home directory and ensure `mkdir` uses `-p`
-            home_dir = ctx.home_dir or os.path.expanduser("~")
-            cmd = re.sub(r"(?<=\s)~(?=/|\s|$)", home_dir, cmd)
-            if re.match(r"^mkdir\s+(?!-p\b)", cmd):
-                cmd = re.sub(r"^mkdir\s+", "mkdir -p ", cmd, count=1)
-
-            summary = str(args.get("action_summary") or f"Execute {cmd}").strip()
-            raw_cat = str(args.get("category") or "system_command").strip().lower()
-            category: CommandCategory = (
-                raw_cat  # type: ignore[assignment]
-                if raw_cat in ("system_command", "directory_operation", "package_installation")
-                else "system_command"
-            )
-            staged = sys_ops.stage_command_approval(
-                session_id,
-                command=cmd,
-                action_summary=summary,
-                category=category,
-            )
-            return {
-                "kind": "command_approval_request",
-                "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                "reply_text": format_approval_request_message(staged),
-                "spoken_text": format_approval_spoken_message(staged, has_screen=has_screen),
-                "event_payload": staged.to_event_dict(),
-                "pending_approval": staged,
-            }
-
-        # 3. Any n8n webhook configured in `tools_config.json` / `/features` (check_email, send_whatsapp, send_telegram, custom)
-        wh = self.tools_registry.get_n8n_webhook(tool_name, persona=active_persona)
-        if wh is not None:
-            defaults = wh.get("default_params") if isinstance(wh.get("default_params"), dict) else {}
-            merged_params = {**defaults, **args}
-            # Normalize email params if check_email omitted optional values
-            if str(wh.get("channel") or "").lower() == "email" and str(wh.get("action") or "").lower() in ("check", "list", "search", "read"):
-                if "limit" in merged_params:
-                    try:
-                        merged_params["limit"] = max(1, min(20, int(merged_params["limit"])))
-                    except Exception:
-                        merged_params["limit"] = 5
-                if "unread_only" in merged_params and isinstance(merged_params["unread_only"], str):
-                    merged_params["unread_only"] = merged_params["unread_only"].strip().lower() not in ("false", "0", "no")
-
-            # Normalize & strictly validate `send_email` payloads before invoking n8n
-            if str(wh.get("channel") or "").lower() == "email" and str(wh.get("action") or "").lower() == "send":
-                to_clean, to_invalid = normalize_spoken_email_addresses(merged_params.get("to") or merged_params.get("recipient"))
-                cc_clean, cc_invalid = normalize_spoken_email_addresses(merged_params.get("cc"))
-                bcc_clean, bcc_invalid = normalize_spoken_email_addresses(merged_params.get("bcc"))
-                subj_clean = str(merged_params.get("subject") or "").strip()
-                body_clean = str(merged_params.get("body") or merged_params.get("message") or "").strip()
-
-                if not subj_clean or not body_clean:
-                    clarify = "முதல்ல email-க்கான subject மற்றும் content draft பண்ணி confirm பண்ணிக்கலாமா? என்ன விஷயம் எழுதணும்னு சொல்லுங்க."
-                    return {
-                        "kind": "command_clarification",
-                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                        "reply_text": clarify,
-                        "spoken_text": clarify,
-                        "event_payload": {"execution_mode": "validation", "status": "needs_draft"},
-                    }
-                if not to_clean:
-                    if to_invalid:
-                        clarify = (
-                            f"சாரிங்க, {', '.join(to_invalid)} சரியான email address மாதிரி தெரியல. "
-                            "To email address-ஐ தெளிவா சொல்லுங்க, அப்படியே Cc இல்ல Bcc இருந்தாலும் சொல்லுங்க."
-                        )
-                    else:
-                        clarify = "இந்த email-ஐ யாருக்கு அனுப்பணும்? To email address சொல்லுங்க, அப்படியே Cc இல்ல Bcc-ல யாரையாவது add பண்ணணுமா?"
-                    return {
-                        "kind": "command_clarification",
-                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                        "reply_text": clarify,
-                        "spoken_text": clarify,
-                        "event_payload": {"execution_mode": "validation", "status": "needs_recipient"},
-                    }
-                if cc_invalid or bcc_invalid:
-                    bad = ", ".join([*cc_invalid, *bcc_invalid])
-                    clarify = f"சாரிங்க, Cc இல்ல Bcc-ல சொன்ன {bad} சரியான email address மாதிரி தெரியல. மறுபடியும் தெளிவா சொல்லுங்க."
-                    return {
-                        "kind": "command_clarification",
-                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                        "reply_text": clarify,
-                        "spoken_text": clarify,
-                        "event_payload": {"execution_mode": "validation", "status": "invalid_cc_bcc"},
-                    }
-
-                # Anti-hallucination guard:
-                # 1. User MUST have spoken/typed an email address or domain cue (including Tamil+English STT like
-                #    "ராகுல் online 4 at gmail dot com") OR explicitly confirmed an address shown in history.
-                # 2. Block synthetic placeholder domains (user@example.com, a@b.com) unless literally typed by user.
-                user_utterances: List[str] = [user_text or ""]
-                if history:
-                    user_utterances.extend(
-                        str(m.get("content") or "")
-                        for m in history
-                        if isinstance(m, dict) and m.get("role") == "user"
-                    )
-                raw_user_blob_low = " ".join(user_utterances).lower()
-                has_email_cue = user_turns_contain_email_cue(user_utterances)
-                to_list = [addr.strip() for addr in to_clean.split(",") if addr.strip()]
-                has_unrequested_placeholder = any(
-                    is_placeholder_email_address(addr) and addr.lower() not in raw_user_blob_low
-                    for addr in to_list
-                )
-                if not has_email_cue or has_unrequested_placeholder:
-                    logger.warning(
-                        "Blocked send_email (has_email_cue=%s, placeholder=%s, to=%s)",
-                        has_email_cue,
-                        has_unrequested_placeholder,
-                        to_clean,
-                    )
-                    clarify = "கண்டிப்பாங்க! இந்த email-ஐ யாருக்கு அனுப்பணும்? To email address சொல்லுங்க; Cc இல்ல Bcc தேவைப்பட்டா அதையும் சொல்லுங்க."
-                    return {
-                        "kind": "command_clarification",
-                        "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                        "reply_text": clarify,
-                        "spoken_text": clarify,
-                        "event_payload": {"execution_mode": "validation", "status": "needs_recipient"},
-                    }
-                # Drop any placeholder CC/BCC that the user never typed
-                if cc_clean:
-                    cc_clean = ", ".join(
-                        a.strip()
-                        for a in cc_clean.split(",")
-                        if a.strip() and (not is_placeholder_email_address(a) or a.strip().lower() in raw_user_blob_low)
-                    )
-                if bcc_clean:
-                    bcc_clean = ", ".join(
-                        a.strip()
-                        for a in bcc_clean.split(",")
-                        if a.strip() and (not is_placeholder_email_address(a) or a.strip().lower() in raw_user_blob_low)
-                    )
-
-                merged_params = {
-                    **merged_params,
-                    "to": to_clean,
-                    "cc": cc_clean,
-                    "bcc": bcc_clean,
-                    "subject": subj_clean,
-                    "body": body_clean,
-                }
-
-            if str(wh.get("execution_mode") or "").lower() == EXECUTION_MODE_HUMAN_IN_THE_LOOP:
-                wh_mgr = get_n8n_approval_manager()
-                staged_wh = wh_mgr.stage(
-                    session_id,
-                    webhook=wh,
-                    params=merged_params,
-                    user_text=user_text,
-                    persona=active_persona,
-                )
-                d_name = str(wh.get("display_name") or wh.get("tool_name"))
-                return {
-                    "kind": "command_approval_request",
-                    "execution_mode": EXECUTION_MODE_HUMAN_IN_THE_LOOP,
-                    "reply_text": (
-                        f"Approval தேவைங்க: {d_name} action-ஐ n8n webhook வழியா run பண்ணணும். "
-                        f"இதை proceed பண்ணட்டுமா? Approve பண்ண Yes சொல்லுங்க, இல்லனா Cancel சொல்லுங்க."
-                    ),
-                    "spoken_text": (
-                        f"Approval தேவைங்க. {d_name} run பண்ணட்டுமா? "
-                        f"Approve பண்ண Yes சொல்லுங்க, இல்லனா Cancel சொல்லுங்க."
-                    ),
-                    "event_payload": staged_wh.to_event_dict(),
-                }
-
-            wh_res = await execute_n8n_webhook(
-                wh,
-                user_text=user_text,
-                params=merged_params,
-                session_id=session_id,
-                persona=active_persona,
-            )
-            return {
-                "kind": "n8n_webhook_result",
-                "execution_mode": EXECUTION_MODE_AUTONOMOUS_READ_ONLY,
-                "reply_text": wh_res.display_text,
-                "spoken_text": wh_res.spoken_text,
-                "event_payload": wh_res.to_event_dict(),
-            }
-
-        return None
+        """Dispatch a tool call through SchemaDrivenDispatcher (JSON Schema -> Self-Verification -> State Capture)."""
+        res = await self.dispatcher.dispatch_tool_call(
+            tool_name,
+            arguments if isinstance(arguments, dict) else {},
+            user_text=user_text,
+            session_id=session_id,
+            history=history,
+            persona=persona,
+            has_screen=has_screen,
+            cancel_event=cancel_event,
+        )
+        return res.to_legacy_dict() if res is not None else None
 
     async def stream_chat(
         self,
@@ -1378,6 +1885,8 @@ class LlamaCppLLMService:
         cancel_event: Optional[asyncio.Event] = None,
         memory_state: Optional[AppointmentMemoryState] = None,
         state_context: Optional[NLPStateContext] = None,
+        session_id: Optional[str] = None,
+        use_dual_memory: bool = True,
     ) -> AsyncIterator[Dict[str, Any]]:
         """Stream response deltas from llama.cpp /v1/chat/completions.
 
@@ -1388,11 +1897,26 @@ class LlamaCppLLMService:
         if not user_text or not user_text.strip():
             raise LLMServiceError("Cannot generate response for empty text.")
 
+        mem_bundle: Optional[MemoryContextBundle] = None
+        effective_history = history
+        recalled_block = ""
+        if use_dual_memory and session_id and memory_state is None and not self.is_hospital_booking_prompt():
+            active_persona = self.tools_registry.get_active_persona()
+            mem_bundle = self.dual_memory.prepare_context(
+                session_id,
+                user_text,
+                client_history=history,
+                persona=active_persona,
+            )
+            effective_history = mem_bundle.working_messages
+            recalled_block = mem_bundle.context_block
+
         messages = self.build_messages(
             user_text,
-            history=history,
+            history=effective_history,
             memory_state=memory_state,
             state_context=state_context,
+            recalled_memory_block=recalled_block,
         )
         payload = {
             "model": self.active_model_name,
@@ -1504,6 +2028,8 @@ class LlamaCppLLMService:
         cancel_event: Optional[asyncio.Event] = None,
         memory_state: Optional[AppointmentMemoryState] = None,
         state_context: Optional[NLPStateContext] = None,
+        session_id: Optional[str] = None,
+        use_dual_memory: bool = True,
     ) -> LLMGenerationResult:
         """Non-streaming convenience wrapper that still consumes llama.cpp stream for latency metrics."""
         result_text = ""
@@ -1520,6 +2046,8 @@ class LlamaCppLLMService:
             cancel_event=cancel_event,
             memory_state=memory_state,
             state_context=state_context,
+            session_id=session_id,
+            use_dual_memory=use_dual_memory,
         ):
             if event["type"] == "delta":
                 token_chunks += 1
@@ -2481,6 +3009,21 @@ class LlamaCppLLMService:
                         },
                     }
                 cmd, summary, category = formulated
+                if is_readonly_shell_command(cmd):
+                    exec_res = await sys_ops.execute_readonly_command(
+                        session_id,
+                        command=cmd,
+                        action_summary=summary,
+                        category=category,
+                    )
+                    return {
+                        "kind": "command_executed",
+                        "execution_mode": EXECUTION_MODE_AUTONOMOUS_READ_ONLY,
+                        "reply_text": exec_res.display_summary or exec_res.spoken_summary,
+                        "spoken_text": exec_res.spoken_summary,
+                        "event_payload": exec_res.to_event_dict(),
+                        "execution_result": exec_res,
+                    }
                 staged = sys_ops.stage_command_approval(
                     session_id,
                     command=cmd,

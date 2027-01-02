@@ -58,6 +58,11 @@ from app.services.tanglish_phonetics import (
     TANGLISH_LEXICON,
     transliterate_english_word_for_ninada,
 )
+from app.services.tts_streaming_preprocessor import (
+    NinadaTTSClause,
+    SSMLMode,
+    StreamingTTSPreprocessor,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1859,6 +1864,24 @@ class NinadaTTSService:
 
         stripped = text.strip()
         utterance_lang = force_lang if force_lang in ("ta", "en") else self._detect_clause_lang(stripped)
+
+        # If input contains SSML markup, format/strip it cleanly via StreamingTTSPreprocessor for Ninada
+        if "<" in stripped and re.search(
+            r"</?(?:speak|break|prosody|sub|say-as|phoneme|emphasis|voice|p|s)\b",
+            stripped,
+            re.IGNORECASE,
+        ):
+            pp = self.create_streaming_preprocessor(
+                force_lang=utterance_lang if utterance_lang in ("ta", "en") else "ta",
+                ssml_mode="ninada",
+                max_clause_chars=max_clause_chars,
+            )
+            return [
+                (cl.ninada_text, cl.pause_after_s, cl.lang)
+                for cl in pp.process_text(stripped)
+                if cl.ninada_text
+            ]
+
         if utterance_lang == "en":
             parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|\n+", stripped) if p.strip()]
             out_en: List[Tuple[str, float, str]] = []
@@ -2072,6 +2095,76 @@ class NinadaTTSService:
         scales = np.array([eff_ls, noise, noise_dp], dtype=np.float32)
         wav_out = sess.run(None, {"input_ids": input_ids, "scales": scales})[0]
         return np.asarray(wav_out, dtype=np.float32).reshape(-1)
+
+    def create_streaming_preprocessor(
+        self,
+        *,
+        force_lang: Optional[str] = "ta",
+        ssml_mode: SSMLMode = "ninada",
+        lexicon_overrides: Optional[Dict[str, str]] = None,
+        max_clause_chars: int = 180,
+    ) -> StreamingTTSPreprocessor:
+        """Create a real-time `StreamingTTSPreprocessor` configured with Ninada's static lexicon."""
+        merged_overrides = {**_NINADA_EN_TO_TA, **(lexicon_overrides or {})}
+        fl = force_lang if force_lang in ("ta", "en") else None
+        return StreamingTTSPreprocessor(
+            force_lang=fl,  # type: ignore[arg-type]
+            ssml_mode=ssml_mode,
+            lexicon_overrides=merged_overrides,
+            max_clause_chars=max_clause_chars,
+        )
+
+    def synthesize_preprocessed_clause(
+        self,
+        clause: NinadaTTSClause,
+        *,
+        speaker_id: Optional[int] = None,
+        emotion_id: Optional[int] = None,
+        length_scale: Optional[float] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Iterator[Tuple[np.ndarray, int, float]]:
+        """Synthesize a single `NinadaTTSClause`, honoring SSML rate multiplier and pause."""
+        if not clause.ninada_text:
+            return
+        live = reload_env_settings()
+        base_ls = float(length_scale) if length_scale is not None else float(live.tts_length_scale)
+        eff_ls = max(0.55, min(1.8, base_ls * float(clause.length_scale_multiplier or 1.0)))
+        voice, tier, _, _ = self._resolve_voice_and_tier(speaker_id, emotion_id)
+
+        with self._lock:
+            if not self.is_loaded:
+                self.load(download_if_missing=True)
+            if cancel_check is not None and cancel_check():
+                return
+            t0 = time.perf_counter()
+            raw_wav = self._synthesize_single_clause(
+                clause.ninada_text,
+                lang=clause.lang,
+                voice=voice,
+                tier=tier,
+                length_scale=eff_ls,
+            )
+            if raw_wav.size < 64:
+                return
+            polished = self._polish_waveform(raw_wav, self._sample_rate)
+            if clause.pause_after_s > 0:
+                polished = np.concatenate(
+                    [polished, np.zeros(int(self._sample_rate * clause.pause_after_s), dtype=np.float32)]
+                )
+            gen_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            slice_samples = int(self._sample_rate * 0.48)
+            pos = 0
+            first_sub = True
+            while pos < polished.size:
+                if cancel_check is not None and cancel_check():
+                    return
+                end = min(polished.size, pos + slice_samples)
+                if polished.size - end < int(self._sample_rate * 0.12):
+                    end = polished.size
+                chunk = np.ascontiguousarray(polished[pos:end], dtype=np.float32)
+                yield chunk, self._sample_rate, (gen_ms if first_sub else 0.0)
+                first_sub = False
+                pos = end
 
     def synthesize_waveform_stream(
         self,

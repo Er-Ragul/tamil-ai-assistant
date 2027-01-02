@@ -21,7 +21,7 @@ interface HomePageProps {
   onNavigate?: (path: string) => void;
 }
 
-type HoloCoreMode = "idle" | "listening" | "thinking" | "speaking" | "error";
+type HoloCoreMode = "idle" | "standby" | "listening" | "thinking" | "speaking" | "error";
 
 const WAVE_BAR_INDICES = Array.from({ length: 24 }, (_, i) => i);
 
@@ -32,12 +32,15 @@ function resolveCoreMode(
   if (state === "ERROR") return "error";
   if (state === "SPEAKING") return "speaking";
   if (state === "PROCESSING_SPEECH" || state === "GENERATING_RESPONSE") return "thinking";
+  if (state === "STANDBY") return "standby";
   if (state === "LISTENING" || isMicActive) return "listening";
   return "idle";
 }
 
 function getCoreStateLabel(mode: HoloCoreMode, vadSpeaking: boolean): string {
   switch (mode) {
+    case "standby":
+      return vadSpeaking ? "HEARING // WAKE CHECK" : "STANDBY // HEY KASHIPU";
     case "listening":
       return vadSpeaking ? "VOICE DETECTED" : "SILERO VAD // LISTENING";
     case "thinking":
@@ -53,6 +56,8 @@ function getCoreStateLabel(mode: HoloCoreMode, vadSpeaking: boolean): string {
 
 function getStatusPillLabel(mode: HoloCoreMode, vadSpeaking: boolean): string {
   switch (mode) {
+    case "standby":
+      return "STANDBY";
     case "listening":
       return vadSpeaking ? "HEARING" : "LISTENING";
     case "thinking":
@@ -320,11 +325,13 @@ export const HomePage: React.FC<HomePageProps> = ({ onNavigate }) => {
               <div className="holo-corner br" />
               <div className="holo-caption-label">
                 <span>
-                  {latestMsg
-                    ? latestMsg.role === "user"
-                      ? "USER VOICE INPUT"
-                      : "HOLOGRAPHIC VOICE PROJECTION"
-                    : "VOICE STANDBY"}
+                  {coreMode === "standby"
+                    ? "STANDBY — SAY \"HEY HIRANYAKASHIPU\" OR \"KASHIPU\" TO WAKE"
+                    : latestMsg
+                      ? latestMsg.role === "user"
+                        ? "USER VOICE INPUT"
+                        : "HOLOGRAPHIC VOICE PROJECTION"
+                      : "VOICE STANDBY"}
                 </span>
               </div>
               {captionText ? (

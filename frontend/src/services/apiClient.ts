@@ -9,7 +9,10 @@ export interface HealthResponse {
   status: string;
   app: string;
   ai_title?: string;
+  ai_name?: string;
+  persona?: string;
   user_response_wait_seconds?: number;
+  standby_timeout_seconds?: number;
   tts_speaker_id?: number;
   tts_emotion_id?: number;
   tts_voice_speed?: number;

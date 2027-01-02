@@ -539,18 +539,35 @@ class CellularCallSession:
 
                 def _produce_slices() -> None:
                     try:
-                        for pcm_slice, sr_val, g_ms in tts.synthesize_waveform_stream(
-                            text,
-                            speaker_id=settings.tts_speaker_id,
-                            emotion_id=settings.tts_emotion_id,
-                            length_scale=settings.tts_length_scale,
-                            phone_lang="en",
-                            force_lang="ta",
-                            cancel_check=cancel_event.is_set,
-                        ):
-                            if cancel_event.is_set():
-                                break
-                            loop.call_soon_threadsafe(slice_q.put_nowait, (pcm_slice, sr_val, g_ms))
+                        pp = tts.create_streaming_preprocessor(force_lang="ta", ssml_mode="ninada")
+                        clauses = pp.process_text(text)
+                        if clauses:
+                            for cl in clauses:
+                                if cancel_event.is_set():
+                                    break
+                                for pcm_slice, sr_val, g_ms in tts.synthesize_preprocessed_clause(
+                                    cl,
+                                    speaker_id=settings.tts_speaker_id,
+                                    emotion_id=settings.tts_emotion_id,
+                                    length_scale=settings.tts_length_scale,
+                                    cancel_check=cancel_event.is_set,
+                                ):
+                                    if cancel_event.is_set():
+                                        break
+                                    loop.call_soon_threadsafe(slice_q.put_nowait, (pcm_slice, sr_val, g_ms))
+                        else:
+                            for pcm_slice, sr_val, g_ms in tts.synthesize_waveform_stream(
+                                text,
+                                speaker_id=settings.tts_speaker_id,
+                                emotion_id=settings.tts_emotion_id,
+                                length_scale=settings.tts_length_scale,
+                                phone_lang="en",
+                                force_lang="ta",
+                                cancel_check=cancel_event.is_set,
+                            ):
+                                if cancel_event.is_set():
+                                    break
+                                loop.call_soon_threadsafe(slice_q.put_nowait, (pcm_slice, sr_val, g_ms))
                     except TTSServiceError as exc:
                         logger.warning("Cellular TTS error on %s: %s", self.call_id, exc)
                     except Exception as exc:
@@ -919,13 +936,14 @@ class CellularCallSession:
                     )
                     should_end_session = mem_state.action_code == "GOODBYE"
             else:
-                # GENERAL_ASSISTANT: Zero NLP middleware!
-                # 1. Deterministic Python HITL approval gate (only when a command/webhook is pending)
-                sys_ops_res = await llm.handle_pending_hitl_approval_turn(
+                # GENERAL_ASSISTANT: Unified Schema-Driven Intent Dispatch + Session State + Self-Verification
+                sys_ops_res = await llm.dispatch_preflight_turn(
                     user_text,
                     session_id=self.call_id,
+                    history=self.history,
                     persona=active_persona,
                     has_screen=False,
+                    cancel_event=cancel_event,
                 )
 
                 # 2. Single-pass native Gemma 4 E2B call with all permitted tools
@@ -939,6 +957,7 @@ class CellularCallSession:
                             history=self.history,
                             persona=active_persona,
                             cancel_event=cancel_event,
+                            session_id=self.call_id,
                         ):
                             if cancel_event.is_set():
                                 return
@@ -1022,6 +1041,7 @@ class CellularCallSession:
                         user_text,
                         history=self.history,
                         memory_state=mem_state,
+                        session_id=self.call_id,
                     )
                 reply_text = gen.text
                 metrics["llm_first_token_ms"] = gen.first_token_ms
@@ -1037,6 +1057,19 @@ class CellularCallSession:
             self.history.append({"role": "assistant", "content": reply_text})
             if len(self.history) > 20:
                 self.history = self.history[-20:]
+            if not is_hospital and user_text and reply_text:
+                try:
+                    from app.services.dual_memory import get_dual_memory_manager
+
+                    get_dual_memory_manager().record_turn(
+                        self.call_id,
+                        user_text,
+                        reply_text,
+                        persona=active_persona,
+                        metadata={"turn_id": turn_id, "transport": "cellular"},
+                    )
+                except Exception as dm_exc:
+                    logger.warning("Cellular DualMemory record_turn failed (%s): %s", self.call_id, dm_exc)
 
             await self.emit_json({
                 "type": "llm_done",

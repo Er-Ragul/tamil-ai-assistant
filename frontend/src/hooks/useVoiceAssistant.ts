@@ -167,6 +167,10 @@ export function useVoiceAssistant() {
   const pendingEndSessionTurnRef = useRef<string | null>(null);
   const endSessionTimerRef = useRef<number | null>(null);
   const userResponseWaitSecondsRef = useRef<number>(5);
+  const standbyTimeoutSecondsRef = useRef<number>(12);
+  const activePersonaRef = useRef<string>("GENERAL_ASSISTANT");
+  const hasIntroducedRef = useRef<boolean>(false);
+  const inStandbyRef = useRef<boolean>(false);
   const silenceWaitTimerRef = useRef<number | null>(null);
   const silencePromptCountRef = useRef<number>(0);
   const drainFallbackTimerRef = useRef<number | null>(null);
@@ -199,16 +203,19 @@ export function useVoiceAssistant() {
 
   const scheduleSilenceTimer = useCallback(() => {
     clearSilenceTimer();
-    const waitSec = userResponseWaitSecondsRef.current;
+    const isGeneral = activePersonaRef.current === "GENERAL_ASSISTANT";
+    const waitSec = isGeneral
+      ? standbyTimeoutSecondsRef.current
+      : userResponseWaitSecondsRef.current;
     if (!Number.isFinite(waitSec) || waitSec <= 0) return;
     if (!micRef.current || !wsClientRef.current?.isConnected) return;
-    if (pendingEndSessionTurnRef.current) return;
+    if (pendingEndSessionTurnRef.current || inStandbyRef.current) return;
     if (stateRef.current !== "LISTENING" || activeTurnIdRef.current !== null) return;
 
     silenceWaitTimerRef.current = window.setTimeout(() => {
       silenceWaitTimerRef.current = null;
       if (!micRef.current || !wsClientRef.current?.isConnected) return;
-      if (pendingEndSessionTurnRef.current) return;
+      if (pendingEndSessionTurnRef.current || inStandbyRef.current) return;
       if (stateRef.current !== "LISTENING" || activeTurnIdRef.current !== null) return;
       if (vadRef.current?.isInSpeech) return;
 
@@ -218,8 +225,14 @@ export function useVoiceAssistant() {
       activeTurnIdRef.current = turnId;
       turnStartPerfRef.current = performance.now();
       turnVadMsRef.current = undefined;
-      stateRef.current = "SPEAKING";
-      setState("SPEAKING");
+      if (isGeneral) {
+        inStandbyRef.current = true;
+        stateRef.current = "STANDBY";
+        setState("STANDBY");
+      } else {
+        stateRef.current = "SPEAKING";
+        setState("SPEAKING");
+      }
 
       const history = messagesRef.current
         .filter((m) => m.text.trim().length > 0 && !m.streaming && !m.clarification)
@@ -279,7 +292,11 @@ export function useVoiceAssistant() {
       }
       if (activeTurnIdRef.current === turnId) {
         activeTurnIdRef.current = null;
-        const nextState: ConversationState = micRef.current ? "LISTENING" : "IDLE";
+        const nextState: ConversationState = !micRef.current
+          ? "IDLE"
+          : inStandbyRef.current
+            ? "STANDBY"
+            : "LISTENING";
         stateRef.current = nextState;
         setState(nextState);
         if (nextState === "LISTENING") {
@@ -300,6 +317,12 @@ export function useVoiceAssistant() {
       }
       if (typeof h.user_response_wait_seconds === "number" && Number.isFinite(h.user_response_wait_seconds)) {
         userResponseWaitSecondsRef.current = Math.max(0, h.user_response_wait_seconds);
+      }
+      if (typeof h.standby_timeout_seconds === "number" && Number.isFinite(h.standby_timeout_seconds)) {
+        standbyTimeoutSecondsRef.current = Math.max(0, h.standby_timeout_seconds);
+      }
+      if (typeof h.persona === "string" && h.persona.trim()) {
+        activePersonaRef.current = h.persona.trim().toUpperCase();
       }
       const patch: Partial<AppSettings> = {};
       if (typeof h.tts_speaker_id === "number" && Number.isFinite(h.tts_speaker_id)) {
@@ -683,12 +706,43 @@ export function useVoiceAssistant() {
     });
 
     const unsubEvent = client.onEvent((ev: WsIncomingEvent) => {
+      if (ev.type === "standby_state") {
+        inStandbyRef.current = Boolean(ev.in_standby);
+        if (ev.in_standby) {
+          clearSilenceTimer();
+          if (micRef.current && stateRef.current !== "SPEAKING") {
+            stateRef.current = "STANDBY";
+            setState("STANDBY");
+          }
+        } else {
+          hasIntroducedRef.current = true;
+          silencePromptCountRef.current = 0;
+        }
+        return;
+      }
+
+      if (ev.type === "standby_ignored") {
+        if (ev.turn_id && ev.turn_id === activeTurnIdRef.current) {
+          activeTurnIdRef.current = null;
+        }
+        inStandbyRef.current = true;
+        if (micRef.current) {
+          stateRef.current = "STANDBY";
+          setState("STANDBY");
+        }
+        return;
+      }
+
       if (ev.type === "state") {
         if (ev.turn_id && ev.turn_id !== activeTurnIdRef.current) return;
         const st = ev.state as ConversationState;
-        if (st === "IDLE" && micRef.current) {
-          stateRef.current = "LISTENING";
-          setState("LISTENING");
+        if (st === "STANDBY") {
+          inStandbyRef.current = true;
+          stateRef.current = micRef.current ? "STANDBY" : "IDLE";
+          setState(stateRef.current);
+        } else if (st === "IDLE" && micRef.current) {
+          stateRef.current = inStandbyRef.current ? "STANDBY" : "LISTENING";
+          setState(stateRef.current);
         } else {
           stateRef.current = st;
           setState(st);
@@ -926,6 +980,13 @@ export function useVoiceAssistant() {
       if (ev.type === "turn_complete") {
         if (ev.turn_id !== activeTurnIdRef.current) return;
 
+        if (ev.is_greeting) {
+          hasIntroducedRef.current = true;
+        }
+        if (typeof ev.in_standby === "boolean") {
+          inStandbyRef.current = ev.in_standby;
+        }
+
         // If this turn completes the booking/reschedule/cancel/revoke or goodbye,
         // mute the microphone immediately while letting the final spoken audio finish cleanly!
         if (ev.end_session) {
@@ -1048,8 +1109,11 @@ export function useVoiceAssistant() {
       activeTurnIdRef.current = turnId;
       turnStartPerfRef.current = performance.now();
       turnVadMsRef.current = segment.avgVadInferenceMs;
-      stateRef.current = "PROCESSING_SPEECH";
-      setState("PROCESSING_SPEECH");
+      // Keep HUD calmly in STANDBY while backend checks whether speech contains the wake word
+      if (!inStandbyRef.current) {
+        stateRef.current = "PROCESSING_SPEECH";
+        setState("PROCESSING_SPEECH");
+      }
 
       const history = buildHistoryPayload();
       const turnSettings = buildTurnSettingsPayload();
@@ -1090,11 +1154,15 @@ export function useVoiceAssistant() {
       clearDrainTimer();
     }
 
-    // Starting a brand-new phone call session: clear previous call transcript cleanly
+    // Keep existing conversation messages when resuming mic (so AI does not re-introduce itself);
+    // only clear when explicitly starting a fresh conversation after a call ended or Clear was clicked.
+    inStandbyRef.current = false;
     setCallEnded(false);
-    audioObjectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
-    audioObjectUrlsRef.current = [];
-    setMessages([]);
+    if (!hasIntroducedRef.current) {
+      audioObjectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+      audioObjectUrlsRef.current = [];
+      setMessages([]);
+    }
 
     let mic: MicrophoneCapture | null = null;
     try {
@@ -1107,10 +1175,10 @@ export function useVoiceAssistant() {
         onFrame: (frame) => {
           // Stream live 16 kHz mic PCM continuously as binary WebSocket frames
           wsClientRef.current?.sendMicPcmFrame(frame);
-          // Keep Silero VAD active during SPEAKING & GENERATING_RESPONSE for natural mid-speech barge-in!
+          // Keep Silero VAD active during LISTENING, STANDBY (wake-word), SPEAKING & GENERATING_RESPONSE (barge-in)!
           const cur = stateRef.current;
-          if (cur !== "LISTENING" && cur !== "SPEAKING" && cur !== "GENERATING_RESPONSE") return;
-          if (cur === "LISTENING" && Date.now() < vadResumeAfterRef.current) return;
+          if (cur !== "LISTENING" && cur !== "STANDBY" && cur !== "SPEAKING" && cur !== "GENERATING_RESPONSE") return;
+          if ((cur === "LISTENING" || cur === "STANDBY") && Date.now() < vadResumeAfterRef.current) return;
           if (!vadRef.current?.isLoaded) return;
           vadRef.current.setBargeInMode(cur === "SPEAKING" || cur === "GENERATING_RESPONSE");
           vadRef.current.pushFrame(frame);
@@ -1190,15 +1258,21 @@ export function useVoiceAssistant() {
         vadRef.current.resetState();
       }
 
-      // 4. Proactively greet the caller as soon as the mic turns on (phone-call style!)
+      // 4. Introduce ONCE on the very first conversation start — never repeat introductions!
       if (connected && micRef.current && wsClientRef.current?.isConnected) {
-        const greetTurnId = `greet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        activeTurnIdRef.current = greetTurnId;
-        turnStartPerfRef.current = performance.now();
-        turnVadMsRef.current = undefined;
-        stateRef.current = "SPEAKING";
-        setState("SPEAKING");
-        wsClientRef.current.sendStartGreeting(greetTurnId, buildTurnSettingsPayload());
+        if (!hasIntroducedRef.current) {
+          const greetTurnId = `greet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+          activeTurnIdRef.current = greetTurnId;
+          turnStartPerfRef.current = performance.now();
+          turnVadMsRef.current = undefined;
+          stateRef.current = "SPEAKING";
+          setState("SPEAKING");
+          wsClientRef.current.sendStartGreeting(greetTurnId, buildTurnSettingsPayload(), false);
+        } else {
+          stateRef.current = "LISTENING";
+          setState("LISTENING");
+          scheduleSilenceTimer();
+        }
       }
     } catch (err) {
       if (mic) {
@@ -1329,6 +1403,8 @@ export function useVoiceAssistant() {
 
   const clearConversation = useCallback(() => {
     stopSpeakingAndCancel();
+    hasIntroducedRef.current = false;
+    inStandbyRef.current = false;
     audioObjectUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
     audioObjectUrlsRef.current = [];
     setMessages([]);

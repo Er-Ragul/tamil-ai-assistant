@@ -44,7 +44,13 @@ from app.services.conversation_memory import (
     parse_state_templates,
     validate_reply_against_state,
 )
-from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm_service
+from app.services.dual_memory import get_dual_memory_manager
+from app.services.llm_service import (
+    LLMServiceError,
+    TOOL_ACTION_CODES,
+    get_llm_service,
+    is_email_draft_request,
+)
 from app.services.pipeline_queue import get_inference_queue
 from app.services.session_store import get_session_store
 from app.services.stt_service import STTServiceError, assess_speech_clarity, get_stt_service
@@ -52,6 +58,13 @@ from app.services.n8n_webhook_service import execute_n8n_webhook, get_n8n_approv
 from app.services.system_ops_service import get_system_ops_manager
 from app.services.tamil_normalizer import detect_spoken_phone_language
 from app.services.tts_service import TTSServiceError, get_tts_service
+from app.services.tts_streaming_preprocessor import NinadaTTSClause
+from app.services.wake_word import (
+    STANDBY_ACK_REPLY,
+    detect_wake_word,
+    is_standby_command,
+    pick_wake_reply,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -187,6 +200,8 @@ class WsVoiceSession:
         self.phone_digit_style: str = "ta"
         self._cancelled_phone_prefix: str = ""
         self._cancelled_phone_ts: float = 0.0
+        self.in_standby: bool = False
+        self.has_introduced: bool = False
         self._closed = False
 
     def get_status(self) -> Dict[str, Any]:
@@ -194,6 +209,8 @@ class WsVoiceSession:
             "session_id": self.session_id,
             "transport": "websocket-binary",
             "connected": not self._closed,
+            "in_standby": self.in_standby,
+            "has_introduced": self.has_introduced,
             "outbound_chunks_sent": self._outbound_chunks_sent,
             "inbound_audio": self.incoming_audio.stats,
             "age_s": round(time.time() - self.created_at, 1),
@@ -274,7 +291,20 @@ class WsVoiceSession:
         if msg_type == "cancel":
             await self.cancel_active_turn()
             await self.send_event({"type": "cancelled"})
-            await self.send_event({"type": "state", "state": "IDLE"})
+            await self.send_event({"type": "state", "state": "STANDBY" if self.in_standby else "IDLE"})
+            return
+
+        if msg_type == "enter_standby":
+            await self.cancel_active_turn()
+            self.in_standby = True
+            await self.send_event({"type": "standby_state", "in_standby": True, "reason": "manual"})
+            await self.send_event({"type": "state", "state": "STANDBY"})
+            return
+
+        if msg_type == "wake_up":
+            self.in_standby = False
+            await self.send_event({"type": "standby_state", "in_standby": False, "woke_up": True})
+            await self.send_event({"type": "state", "state": "LISTENING"})
             return
 
         if msg_type == "speech_start":
@@ -364,6 +394,25 @@ class WsVoiceSession:
         try:
             active_persona = llm.tools_registry.get_active_persona()
             is_hospital = llm.is_hospital_booking_prompt(persona=active_persona)
+            already_introduced = bool(msg.get("already_introduced", False))
+
+            # Only introduce ONCE at the start of a General Assistant conversation — never repeat!
+            if not is_hospital and (self.has_introduced or already_introduced):
+                self.has_introduced = True
+                self.in_standby = False
+                await self.send_event({"type": "state", "turn_id": turn_id, "state": "LISTENING"})
+                await self.send_event({
+                    "type": "turn_complete",
+                    "turn_id": turn_id,
+                    "is_greeting": True,
+                    "skipped_intro": True,
+                    "end_session": False,
+                    "tts_chunks_sent": 0,
+                    "audio_via_ws": False,
+                    "metrics": {"transport": "websocket"},
+                })
+                return
+
             prompt_text = llm.prompt_manager.get_system_prompt(persona=active_persona)
             templates = parse_state_templates(prompt_text, persona=active_persona)
             ai_title = (settings.ai_title or "").strip()
@@ -376,11 +425,11 @@ class WsVoiceSession:
                 ]
             elif ai_name:
                 fallback_greetings = [
-                    f"வணக்கம்! நான் {ai_name}. சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
+                    f"வணக்கம்ங்க! நான் {ai_name}. சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
                 ]
             else:
                 fallback_greetings = [
-                    "வணக்கம்! சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
+                    "வணக்கம்ங்க! சொல்லுங்க, இன்னைக்கு உங்களுக்கு எப்படி help பண்ணலாம்?"
                 ]
             greeting_pool = templates.get("Greeting") or fallback_greetings
             greeting_text = (
@@ -388,6 +437,8 @@ class WsVoiceSession:
                 .replace("{ai_name}", ai_name or ai_title or "Assistant")
                 .replace("{ai_title}", ai_title or "Assistant")
             )
+            self.has_introduced = True
+            self.in_standby = False
 
             if is_hospital:
                 session_store.load_session(self.session_id, reset=True)
@@ -521,6 +572,44 @@ class WsVoiceSession:
         t0 = time.perf_counter()
         try:
             active_persona = llm.tools_registry.get_active_persona()
+            is_hospital = llm.is_hospital_booking_prompt(persona=active_persona)
+
+            # GENERAL_ASSISTANT: When user is not responding, enter quiet STANDBY mode instead of
+            # nagging with repeated prompts or hanging up the mic. Wakes up when user calls AI's name!
+            if not is_hospital:
+                self.in_standby = True
+                metrics = {
+                    "transport": "websocket",
+                    "standby_wait_s": wait_seconds,
+                    "silence_count": silence_count,
+                    "end_to_end_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+                log_conversation_event({
+                    "event": "standby_entered",
+                    "session_id": self.session_id,
+                    "turn_id": turn_id,
+                    "reason": "user_idle",
+                    "wait_seconds": wait_seconds,
+                    "metrics": metrics,
+                })
+                await self.send_event({
+                    "type": "standby_state",
+                    "turn_id": turn_id,
+                    "in_standby": True,
+                    "reason": "user_idle",
+                })
+                await self.send_event({"type": "state", "turn_id": turn_id, "state": "STANDBY"})
+                await self.send_event({
+                    "type": "turn_complete",
+                    "turn_id": turn_id,
+                    "in_standby": True,
+                    "end_session": False,
+                    "tts_chunks_sent": 0,
+                    "audio_via_ws": False,
+                    "metrics": metrics,
+                })
+                return
+
             prompt_text = llm.prompt_manager.get_system_prompt(persona=active_persona)
             templates = parse_state_templates(prompt_text, persona=active_persona)
             should_end_session = silence_count >= 3
@@ -687,7 +776,8 @@ class WsVoiceSession:
 
             # Step 1: STT from continuous binary WebSocket mic stream (speech_end) or fallback audio_utterance
             if msg_type in ("speech_end", "audio_utterance"):
-                await self.send_event({"type": "state", "turn_id": turn_id, "state": "PROCESSING_SPEECH"})
+                if not self.in_standby:
+                    await self.send_event({"type": "state", "turn_id": turn_id, "state": "PROCESSING_SPEECH"})
                 waveform: Optional[np.ndarray] = None
                 duration_s = 0.0
 
@@ -710,6 +800,11 @@ class WsVoiceSession:
                             raw_pcm_sample_rate=msg.get("sample_rate"),
                         )
                     elif waveform.size < int(settings.stt_sample_rate * 0.12):
+                        if self.in_standby:
+                            await self.send_event({"type": "standby_ignored", "turn_id": turn_id, "in_standby": True, "reason": "empty_speech"})
+                            await self.send_event({"type": "state", "turn_id": turn_id, "state": "STANDBY"})
+                            await self.send_event({"type": "turn_complete", "turn_id": turn_id, "in_standby": True, "ignored": True, "audio_via_ws": False, "metrics": metrics})
+                            return
                         await self.send_event({
                             "type": "error",
                             "turn_id": turn_id,
@@ -731,6 +826,11 @@ class WsVoiceSession:
                             raw_pcm_sample_rate=msg.get("sample_rate"),
                         )
                     except (ValueError, AudioValidationError) as exc:
+                        if self.in_standby:
+                            await self.send_event({"type": "standby_ignored", "turn_id": turn_id, "in_standby": True, "reason": "invalid_audio"})
+                            await self.send_event({"type": "state", "turn_id": turn_id, "state": "STANDBY"})
+                            await self.send_event({"type": "turn_complete", "turn_id": turn_id, "in_standby": True, "ignored": True, "audio_via_ws": False, "metrics": metrics})
+                            return
                         await self.send_event({
                             "type": "error",
                             "turn_id": turn_id,
@@ -762,6 +862,24 @@ class WsVoiceSession:
 
                 clarity = assess_speech_clarity(waveform, user_text, sample_rate=settings.stt_sample_rate)
                 if not clarity.is_clear:
+                    if self.in_standby:
+                        # Ignore background noise/unclear chatter silently while in STANDBY
+                        await self.send_event({
+                            "type": "standby_ignored",
+                            "turn_id": turn_id,
+                            "in_standby": True,
+                            "reason": clarity.reason,
+                        })
+                        await self.send_event({"type": "state", "turn_id": turn_id, "state": "STANDBY"})
+                        await self.send_event({
+                            "type": "turn_complete",
+                            "turn_id": turn_id,
+                            "in_standby": True,
+                            "ignored": True,
+                            "audio_via_ws": False,
+                            "metrics": metrics,
+                        })
+                        return
                     logger.info(
                         "Unclear speech detected (%s, rms=%.4f, snr=%.1fdB, text=%r) — asking user to repeat.",
                         clarity.reason,
@@ -796,13 +914,82 @@ class WsVoiceSession:
                     )
                     return
 
-                await self.send_event({
-                    "type": "transcript",
-                    "turn_id": turn_id,
-                    "text": user_text,
-                    "stt_recognition_ms": stt_res.recognition_ms,
-                    "audio_duration_s": round(duration_s, 3),
-                })
+                # STANDBY Wake-Word Gate: only respond when the user calls the AI by name/nickname!
+                is_hospital_now = llm.is_hospital_booking_prompt()
+                if self.in_standby and not is_hospital_now:
+                    wake_match = detect_wake_word(user_text, ai_name=settings.ai_name)
+                    if not wake_match.matched:
+                        logger.info("Standby ignored speech without wake word (%s): %r", self.session_id, user_text)
+                        log_conversation_event({
+                            "event": "standby_ignored",
+                            "session_id": self.session_id,
+                            "turn_id": turn_id,
+                            "user_text": user_text,
+                            "metrics": metrics,
+                        })
+                        await self.send_event({
+                            "type": "standby_ignored",
+                            "turn_id": turn_id,
+                            "in_standby": True,
+                            "reason": "no_wake_word",
+                        })
+                        await self.send_event({"type": "state", "turn_id": turn_id, "state": "STANDBY"})
+                        await self.send_event({
+                            "type": "turn_complete",
+                            "turn_id": turn_id,
+                            "in_standby": True,
+                            "ignored": True,
+                            "audio_via_ws": False,
+                            "metrics": metrics,
+                        })
+                        return
+
+                    # Wake word matched -> exit standby without re-introducing!
+                    self.in_standby = False
+                    self.has_introduced = True
+                    metrics["wake_word_matched"] = wake_match.matched_phrase
+                    await self.send_event({
+                        "type": "standby_state",
+                        "turn_id": turn_id,
+                        "in_standby": False,
+                        "woke_up": True,
+                        "matched_phrase": wake_match.matched_phrase,
+                    })
+                    await self.send_event({
+                        "type": "transcript",
+                        "turn_id": turn_id,
+                        "text": user_text,
+                        "stt_recognition_ms": stt_res.recognition_ms,
+                        "audio_duration_s": round(duration_s, 3),
+                    })
+                    if not wake_match.remaining_text:
+                        wake_reply = pick_wake_reply(is_ready_check=wake_match.is_ready_check)
+                        await self._respond_direct_colloquial(
+                            turn_id=turn_id,
+                            user_text=user_text,
+                            reply_text=wake_reply,
+                            event_name="wake_word_reply",
+                            voice_playback=voice_playback,
+                            tts_mode=tts_mode,
+                            speaker_id=speaker_id,
+                            emotion_id=emotion_id,
+                            length_scale=length_scale,
+                            metrics=metrics,
+                            t_e2e_start=t_e2e_start,
+                            cancel_event=cancel_event,
+                            in_standby_after=False,
+                        )
+                        return
+                    # User woke AI AND gave a command/question in the same sentence -> process immediately!
+                    user_text = wake_match.remaining_text
+                else:
+                    await self.send_event({
+                        "type": "transcript",
+                        "turn_id": turn_id,
+                        "text": user_text,
+                        "stt_recognition_ms": stt_res.recognition_ms,
+                        "audio_duration_s": round(duration_s, 3),
+                    })
             else:
                 user_text = (msg.get("text") or "").strip()
                 if not user_text:
@@ -813,6 +1000,16 @@ class WsVoiceSession:
                         "message": "Message cannot be empty.",
                     })
                     return
+                if self.in_standby:
+                    self.in_standby = False
+                    self.has_introduced = True
+                    await self.send_event({
+                        "type": "standby_state",
+                        "turn_id": turn_id,
+                        "in_standby": False,
+                        "woke_up": True,
+                        "matched_phrase": "text_input",
+                    })
                 if not history:
                     self.phone_digit_style = "ta"
                 typed_phone_lang = detect_spoken_phone_language(user_text)
@@ -827,9 +1024,63 @@ class WsVoiceSession:
             if cancel_event.is_set():
                 return
 
+            # Active-mode explicit standby command or pure wake/readiness call ("hey kashipu", "hiranyakashipu ready ya")
+            if not llm.is_hospital_booking_prompt():
+                if is_standby_command(user_text):
+                    self.in_standby = True
+                    await self.send_event({
+                        "type": "standby_state",
+                        "turn_id": turn_id,
+                        "in_standby": True,
+                        "reason": "voice_command",
+                    })
+                    await self._respond_direct_colloquial(
+                        turn_id=turn_id,
+                        user_text=user_text,
+                        reply_text=STANDBY_ACK_REPLY,
+                        event_name="standby_command_reply",
+                        voice_playback=voice_playback,
+                        tts_mode=tts_mode,
+                        speaker_id=speaker_id,
+                        emotion_id=emotion_id,
+                        length_scale=length_scale,
+                        metrics=metrics,
+                        t_e2e_start=t_e2e_start,
+                        cancel_event=cancel_event,
+                        in_standby_after=True,
+                    )
+                    return
+
+                active_wake = detect_wake_word(user_text, ai_name=settings.ai_name)
+                if active_wake.matched and not active_wake.remaining_text:
+                    self.has_introduced = True
+                    metrics["wake_word_matched"] = active_wake.matched_phrase
+                    wake_reply = pick_wake_reply(is_ready_check=active_wake.is_ready_check)
+                    await self._respond_direct_colloquial(
+                        turn_id=turn_id,
+                        user_text=user_text,
+                        reply_text=wake_reply,
+                        event_name="wake_word_reply",
+                        voice_playback=voice_playback,
+                        tts_mode=tts_mode,
+                        speaker_id=speaker_id,
+                        emotion_id=emotion_id,
+                        length_scale=length_scale,
+                        metrics=metrics,
+                        t_e2e_start=t_e2e_start,
+                        cancel_event=cancel_event,
+                        in_standby_after=False,
+                    )
+                    return
+                if active_wake.matched and active_wake.remaining_text:
+                    # Strip leading wake phrase so LLM / tool routing sees the clean request directly
+                    user_text = active_wake.remaining_text
+                    metrics["wake_word_matched"] = active_wake.matched_phrase
+
             # Step 2: Fast local NLP State Processor (<2 ms between STT & LLM) + Session JSON update
             await self.send_event({"type": "state", "turn_id": turn_id, "state": "GENERATING_RESPONSE"})
             reply_text = ""
+            spoken_tts_text = ""
             raw_llm_text = ""
             guardrail_reason: Optional[str] = None
             llm_decision: Optional[Dict[str, Any]] = None
@@ -889,12 +1140,14 @@ class WsVoiceSession:
                 )
             sys_ops_result: Optional[Dict[str, Any]] = None
             if mem_state is None:
-                # GENERAL_ASSISTANT: Zero NLP middleware! Only run the deterministic Python HITL approval gate
-                # when a staged command or write-mode n8n webhook is waiting for explicit Yes/Cancel consent.
-                sys_ops_result = await llm.handle_pending_hitl_approval_turn(
+                # GENERAL_ASSISTANT: Unified Schema-Driven preflight dispatch
+                # (HITL approvals + stateful draft lifecycle + Self-Verification).
+                sys_ops_result = await llm.dispatch_preflight_turn(
                     user_text,
                     session_id=self.session_id,
+                    history=history,
                     has_screen=True,
+                    cancel_event=cancel_event,
                 )
                 if cancel_event.is_set():
                     return
@@ -911,6 +1164,27 @@ class WsVoiceSession:
 
             sentence_q: asyncio.Queue[Optional[Any]] = asyncio.Queue()
             tts_worker_task: Optional[asyncio.Task[None]] = None
+            tts_preprocessor = (
+                tts.create_streaming_preprocessor(force_lang="ta", ssml_mode="ninada")
+                if stream_backend_tts
+                else None
+            )
+
+            def _enqueue_preprocessed_text(raw_text: str) -> int:
+                """Run `StreamingTTSPreprocessor` over complete text and enqueue `NinadaTTSClause` items."""
+                nonlocal sentences_enqueued
+                if not raw_text or tts_preprocessor is None:
+                    return 0
+                tts_preprocessor.reset()
+                clauses = tts_preprocessor.process_text(raw_text)
+                if clauses:
+                    for cl in clauses:
+                        sentence_q.put_nowait(cl)
+                        sentences_enqueued += 1
+                    return len(clauses)
+                sentence_q.put_nowait(raw_text)
+                sentences_enqueued += 1
+                return 1
 
             if stream_backend_tts:
                 if not tts.is_loaded and not cancel_event.is_set():
@@ -950,17 +1224,27 @@ class WsVoiceSession:
                             continue
                         slice_q: asyncio.Queue[Optional[Tuple[np.ndarray, int, float]]] = asyncio.Queue()
 
-                        def _produce_slices(text_in: str = sentence) -> None:
+                        def _produce_slices(item_in: Any = sentence) -> None:
                             try:
-                                for pcm_slice, sr_val, g_ms in tts.synthesize_waveform_stream(
-                                    text_in,
-                                    speaker_id=speaker_id,
-                                    emotion_id=emotion_id,
-                                    length_scale=length_scale,
-                                    phone_lang="en",
-                                    force_lang="ta",
-                                    cancel_check=cancel_event.is_set,
-                                ):
+                                if isinstance(item_in, NinadaTTSClause):
+                                    gen_iter = tts.synthesize_preprocessed_clause(
+                                        item_in,
+                                        speaker_id=speaker_id,
+                                        emotion_id=emotion_id,
+                                        length_scale=length_scale,
+                                        cancel_check=cancel_event.is_set,
+                                    )
+                                else:
+                                    gen_iter = tts.synthesize_waveform_stream(
+                                        str(item_in),
+                                        speaker_id=speaker_id,
+                                        emotion_id=emotion_id,
+                                        length_scale=length_scale,
+                                        phone_lang="en",
+                                        force_lang="ta",
+                                        cancel_check=cancel_event.is_set,
+                                    )
+                                for pcm_slice, sr_val, g_ms in gen_iter:
                                     if cancel_event.is_set():
                                         break
                                     loop.call_soon_threadsafe(slice_q.put_nowait, (pcm_slice, sr_val, g_ms))
@@ -1190,6 +1474,14 @@ class WsVoiceSession:
                     ev_payload = sys_ops_result.get("event_payload") or {}
                     metrics["execution_mode"] = exec_mode
                     metrics["system_ops_kind"] = kind
+                    if sys_ops_result.get("tool_name"):
+                        metrics["dispatched_tool"] = sys_ops_result["tool_name"]
+                    if isinstance(sys_ops_result.get("parsed_turn"), dict):
+                        metrics["parsed_turn"] = sys_ops_result["parsed_turn"]
+                    if isinstance(sys_ops_result.get("verification"), dict):
+                        metrics["self_verification"] = sys_ops_result["verification"]
+                    if kind == "email_draft_created":
+                        metrics["email_draft_mode"] = True
 
                     if kind == "system_metrics":
                         await self.send_event({
@@ -1205,11 +1497,12 @@ class WsVoiceSession:
                         })
                     elif kind == "command_executed":
                         approval_payload = sys_ops_result.get("approval_payload") or {}
-                        await self.send_event({
-                            "type": "command_approval_resolved",
-                            "turn_id": turn_id,
-                            "approval": approval_payload,
-                        })
+                        if isinstance(approval_payload, dict) and approval_payload:
+                            await self.send_event({
+                                "type": "command_approval_resolved",
+                                "turn_id": turn_id,
+                                "approval": approval_payload,
+                            })
                         await self.send_event({
                             "type": "system_command_result",
                             "turn_id": turn_id,
@@ -1251,8 +1544,7 @@ class WsVoiceSession:
                         "metrics": metrics,
                     })
                     if stream_backend_tts and spoken_tts_text:
-                        sentence_q.put_nowait(spoken_tts_text)
-                        sentences_enqueued += 1
+                        _enqueue_preprocessed_text(spoken_tts_text)
                         sentence_q.put_nowait(None)
                         if tts_worker_task is not None:
                             await tts_worker_task
@@ -1260,7 +1552,7 @@ class WsVoiceSession:
                 elif mem_state is None:
                     # Single-pass native Gemma 4 E2B streaming with all permitted tools
                     # (get_system_metrics, request_command_execution, check_email, and all /features n8n webhooks).
-                    # Normal chat/drafting streams straight to Ninada TTS; native tool calls execute/stage cleanly!
+                    # Real-time LLM deltas stream directly through StreamingTTSPreprocessor -> Ninada TTS!
                     tool_call_ev: Optional[Dict[str, Any]] = None
                     async with queue.acquire("llm"):
                         async for ev in llm.stream_chat_with_tools(
@@ -1269,6 +1561,7 @@ class WsVoiceSession:
                             temperature=temperature,
                             max_tokens=max_tokens,
                             cancel_event=cancel_event,
+                            session_id=self.session_id,
                         ):
                             if cancel_event.is_set():
                                 return
@@ -1280,17 +1573,11 @@ class WsVoiceSession:
                                     "token": tok,
                                     "first_token_ms": ev["first_token_ms"],
                                 })
-                                if overlap_llm_tts:
-                                    stream_buf += tok
-                                    ready_sents, stream_buf = _extract_continuous_sentences(
-                                        stream_buf,
-                                        is_first=(sentences_enqueued == 0),
-                                    )
-                                    for sent in ready_sents:
-                                        cleaned_sent = llm.clean_streaming_chunk(sent)
-                                        if cleaned_sent:
-                                            sentence_q.put_nowait(cleaned_sent)
-                                            sentences_enqueued += 1
+                                if overlap_llm_tts and tts_preprocessor is not None:
+                                    # Stream token deltas directly into StreamingTTSPreprocessor
+                                    for clause in tts_preprocessor.push(tok):
+                                        sentence_q.put_nowait(clause)
+                                        sentences_enqueued += 1
                             elif ev["type"] == "tool_call":
                                 tool_call_ev = ev
                                 metrics["llm_first_token_ms"] = ev["first_token_ms"]
@@ -1301,6 +1588,17 @@ class WsVoiceSession:
                                 reply_text = raw_llm_text
                                 metrics["llm_first_token_ms"] = ev["first_token_ms"]
                                 metrics["llm_completion_ms"] = ev["completion_ms"]
+                                mem_ret = ev.get("memory_retrieval")
+                                if isinstance(mem_ret, dict):
+                                    metrics["episodic_memory_recalled"] = mem_ret.get("recalled_count", 0)
+                                    metrics["episodic_retrieval_ms"] = mem_ret.get("retrieval_ms", 0.0)
+                                    metrics["episodic_mode"] = mem_ret.get("mode", "skip")
+                                    if mem_ret.get("recalled_count", 0) > 0:
+                                        await self.send_event({
+                                            "type": "memory_recalled",
+                                            "turn_id": turn_id,
+                                            "retrieval": mem_ret,
+                                        })
 
                     if cancel_event.is_set():
                         return
@@ -1322,6 +1620,10 @@ class WsVoiceSession:
                             spoken_tts_text = str(sys_ops_result.get("spoken_text") or reply_text).strip()
                             metrics["execution_mode"] = str(sys_ops_result.get("execution_mode") or "")
                             metrics["system_ops_kind"] = kind
+                            if sys_ops_result.get("tool_name"):
+                                metrics["dispatched_tool"] = sys_ops_result["tool_name"]
+                            if isinstance(sys_ops_result.get("verification"), dict):
+                                metrics["self_verification"] = sys_ops_result["verification"]
                             ev_payload = sys_ops_result.get("event_payload") or {}
 
                             if kind == "system_metrics":
@@ -1335,6 +1637,12 @@ class WsVoiceSession:
                                     "type": "command_approval_request",
                                     "turn_id": turn_id,
                                     "approval": ev_payload,
+                                })
+                            elif kind == "command_executed":
+                                await self.send_event({
+                                    "type": "system_command_result",
+                                    "turn_id": turn_id,
+                                    "result": ev_payload,
                                 })
                             elif kind == "n8n_webhook_result":
                                 await self.send_event({
@@ -1356,8 +1664,7 @@ class WsVoiceSession:
                                 "metrics": metrics,
                             })
                             if stream_backend_tts and spoken_tts_text:
-                                sentence_q.put_nowait(spoken_tts_text)
-                                sentences_enqueued += 1
+                                _enqueue_preprocessed_text(spoken_tts_text)
                                 sentence_q.put_nowait(None)
                                 if tts_worker_task is not None:
                                     await tts_worker_task
@@ -1371,8 +1678,7 @@ class WsVoiceSession:
                                 "metrics": metrics,
                             })
                             if stream_backend_tts:
-                                sentence_q.put_nowait(reply_text)
-                                sentences_enqueued += 1
+                                _enqueue_preprocessed_text(reply_text)
                                 sentence_q.put_nowait(None)
                                 if tts_worker_task is not None:
                                     await tts_worker_task
@@ -1385,17 +1691,14 @@ class WsVoiceSession:
                             "metrics": metrics,
                         })
                         if stream_backend_tts:
-                            if overlap_llm_tts:
-                                leftover = llm.clean_streaming_chunk(stream_buf)
-                                if leftover:
-                                    sentence_q.put_nowait(leftover)
+                            if overlap_llm_tts and tts_preprocessor is not None:
+                                for clause in tts_preprocessor.flush():
+                                    sentence_q.put_nowait(clause)
                                     sentences_enqueued += 1
-                                elif sentences_enqueued == 0 and reply_text:
-                                    sentence_q.put_nowait(reply_text)
-                                    sentences_enqueued += 1
+                                if sentences_enqueued == 0 and reply_text:
+                                    _enqueue_preprocessed_text(reply_text)
                             elif reply_text:
-                                sentence_q.put_nowait(reply_text)
-                                sentences_enqueued += 1
+                                _enqueue_preprocessed_text(reply_text)
                             sentence_q.put_nowait(None)
                             if tts_worker_task is not None:
                                 await tts_worker_task
@@ -1410,6 +1713,7 @@ class WsVoiceSession:
                             cancel_event=cancel_event,
                             memory_state=mem_state,
                             state_context=nlp_state_ctx,
+                            session_id=self.session_id,
                         ):
                             if cancel_event.is_set():
                                 return
@@ -1496,6 +1800,20 @@ class WsVoiceSession:
                     except (asyncio.CancelledError, Exception):
                         pass
 
+            def _record_dual_memory_turn() -> None:
+                if mem_state is None and user_text and reply_text:
+                    try:
+                        active_p = llm.tools_registry.get_active_persona()
+                        get_dual_memory_manager().record_turn(
+                            self.session_id,
+                            user_text,
+                            reply_text,
+                            persona=active_p,
+                            metadata={"turn_id": turn_id, "transport": "websocket"},
+                        )
+                    except Exception as dm_exc:
+                        logger.warning("DualMemory record_turn failed (%s): %s", self.session_id, dm_exc)
+
             def _build_turn_log_payload() -> Dict[str, Any]:
                 active_p = llm.tools_registry.get_active_persona()
                 payload: Dict[str, Any] = {
@@ -1566,6 +1884,7 @@ class WsVoiceSession:
                         should_end_session = True
                 elif is_explicit_goodbye(user_text):
                     should_end_session = True
+                _record_dual_memory_turn()
                 log_conversation_event(_build_turn_log_payload())
                 await self.send_event({
                     "type": "turn_complete",
@@ -1587,7 +1906,7 @@ class WsVoiceSession:
                         return
                     wav, sr, gen_ms, _ = await asyncio.to_thread(
                         tts.synthesize_waveform,
-                        reply_text,
+                        spoken_tts_text or reply_text,
                         speaker_id=speaker_id,
                         emotion_id=emotion_id,
                         length_scale=length_scale,
@@ -1608,6 +1927,7 @@ class WsVoiceSession:
                     should_end_session = True
                 elif mem_state is None and is_explicit_goodbye(user_text):
                     should_end_session = True
+                _record_dual_memory_turn()
                 log_conversation_event(_build_turn_log_payload())
                 await self.send_event({
                     "type": "turn_complete",
@@ -1625,6 +1945,7 @@ class WsVoiceSession:
                 elif mem_state is None and is_explicit_goodbye(user_text):
                     should_end_session = True
                 metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
+                _record_dual_memory_turn()
                 log_conversation_event(_build_turn_log_payload())
                 await self.send_event({
                     "type": "turn_complete",
@@ -1665,6 +1986,115 @@ class WsVoiceSession:
                 "message": f"WebSocket pipeline error: {exc}",
             })
             await self.send_event({"type": "state", "turn_id": turn_id, "state": "ERROR"})
+
+    async def _respond_direct_colloquial(
+        self,
+        *,
+        turn_id: str,
+        user_text: str,
+        reply_text: str,
+        event_name: str,
+        voice_playback: bool,
+        tts_mode: str,
+        speaker_id: int,
+        emotion_id: int,
+        length_scale: float,
+        metrics: Dict[str, Any],
+        t_e2e_start: float,
+        cancel_event: asyncio.Event,
+        in_standby_after: bool = False,
+    ) -> None:
+        """Emit an immediate respectful colloquial Tamil response (e.g., wake ack or standby ack) with TTS."""
+        await self.send_event({
+            "type": "llm_delta",
+            "turn_id": turn_id,
+            "token": reply_text,
+            "first_token_ms": round((time.perf_counter() - t_e2e_start) * 1000.0, 1),
+        })
+        await self.send_event({
+            "type": "llm_done",
+            "turn_id": turn_id,
+            "text": reply_text,
+            "in_standby": in_standby_after,
+            "metrics": metrics,
+        })
+
+        if cancel_event.is_set():
+            return
+
+        tts_chunks_sent = 0
+        used_binary_ws = False
+        replay_url: Optional[str] = None
+        tts_gen_ms = 0.0
+
+        if voice_playback and tts_mode == "backend-onnx":
+            tts = get_tts_service()
+            queue = get_inference_queue()
+            replay_waveforms: List[np.ndarray] = []
+            replay_sr = self.settings.tts_sample_rate
+            await self.send_event({"type": "state", "turn_id": turn_id, "state": "SPEAKING"})
+            async with queue.acquire("tts"):
+                if cancel_event.is_set():
+                    return
+                slices = await asyncio.to_thread(
+                    lambda: list(
+                        tts.synthesize_waveform_stream(
+                            reply_text,
+                            speaker_id=speaker_id,
+                            emotion_id=emotion_id,
+                            length_scale=length_scale,
+                            phone_lang="en",
+                            force_lang="ta",
+                            cancel_check=cancel_event.is_set,
+                        )
+                    )
+                )
+            for wav, sr, gen_ms in slices:
+                if cancel_event.is_set():
+                    return
+                replay_waveforms.append(wav)
+                replay_sr = sr
+                tts_gen_ms += gen_ms
+                sent_bin = await self.send_audio_pcm_chunk(tts_chunks_sent, wav, sample_rate=sr)
+                if sent_bin:
+                    used_binary_ws = True
+                await self.send_event({
+                    "type": "tts_stream_chunk",
+                    "turn_id": turn_id,
+                    "seq": tts_chunks_sent,
+                    "sample_rate": sr,
+                    "duration_s": round(float(wav.size) / float(sr), 3) if sr > 0 else 0.0,
+                    "tts_generation_ms": round(gen_ms, 2),
+                    "via_binary_ws": sent_bin,
+                })
+                tts_chunks_sent += 1
+            if replay_waveforms:
+                merged_wav = np.concatenate(replay_waveforms).astype(np.float32)
+                self._store_replay_wav(turn_id, encode_wav_bytes(merged_wav, sample_rate=replay_sr))
+                replay_url = f"/api/ws/replay/{self.session_id}/{turn_id}"
+
+        metrics["tts_generation_ms"] = round(tts_gen_ms, 2)
+        metrics["end_to_end_ms"] = round((time.perf_counter() - t_e2e_start) * 1000.0, 2)
+        log_conversation_event({
+            "event": event_name,
+            "session_id": self.session_id,
+            "turn_id": turn_id,
+            "user_text": user_text,
+            "assistant_text": reply_text,
+            "in_standby": in_standby_after,
+            "metrics": metrics,
+        })
+        await self.send_event({
+            "type": "turn_complete",
+            "turn_id": turn_id,
+            "in_standby": in_standby_after,
+            "end_session": False,
+            "tts_chunks_sent": tts_chunks_sent,
+            "audio_via_ws": tts_chunks_sent > 0,
+            "audio_via_binary_ws": used_binary_ws,
+            "replay_url": replay_url,
+            "metrics": metrics,
+        })
 
     async def _respond_unclear_speech(
         self,
@@ -1980,6 +2410,7 @@ class WsVoiceSession:
         self._closed = True
         get_system_ops_manager().clear_session(self.session_id)
         get_n8n_approval_manager().clear_session(self.session_id)
+        get_dual_memory_manager().working.clear_session(self.session_id)
         await self.cancel_active_turn()
         try:
             await self.ws.close()

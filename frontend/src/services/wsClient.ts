@@ -34,7 +34,10 @@ export type WsIncomingEvent =
   | { type: "state"; turn_id?: string; state: string }
   | { type: "transcript"; turn_id: string; text: string; stt_recognition_ms: number; audio_duration_s: number }
   | { type: "llm_delta"; turn_id: string; token: string; first_token_ms: number }
-  | { type: "llm_done"; turn_id: string; text: string; is_greeting?: boolean; clarification?: boolean; metrics: Record<string, number> }
+  | { type: "llm_done"; turn_id: string; text: string; is_greeting?: boolean; clarification?: boolean; in_standby?: boolean; metrics: Record<string, number> }
+  | { type: "standby_state"; turn_id?: string; in_standby: boolean; woke_up?: boolean; matched_phrase?: string; reason?: string }
+  | { type: "standby_ignored"; turn_id?: string; in_standby: boolean; reason?: string }
+  | { type: "memory_recalled"; turn_id?: string; retrieval: Record<string, unknown> }
   | {
       type: "tts_stream_chunk";
       turn_id: string;
@@ -48,6 +51,9 @@ export type WsIncomingEvent =
       type: "turn_complete";
       turn_id: string;
       is_greeting?: boolean;
+      skipped_intro?: boolean;
+      in_standby?: boolean;
+      ignored?: boolean;
       end_session?: boolean;
       tts_chunks_sent?: number;
       audio_via_ws?: boolean;
@@ -350,13 +356,23 @@ export class VoiceWebSocketClient {
 
   public sendStartGreeting(
     turnId: string,
-    settings: Record<string, unknown>
+    settings: Record<string, unknown>,
+    alreadyIntroduced = false
   ): boolean {
     return this.send({
       type: "start_greeting",
       turn_id: turnId,
+      already_introduced: alreadyIntroduced,
       settings,
     });
+  }
+
+  public sendEnterStandby(): boolean {
+    return this.send({ type: "enter_standby" });
+  }
+
+  public sendWakeUp(): boolean {
+    return this.send({ type: "wake_up" });
   }
 
   public sendSilenceTimeout(

@@ -29,13 +29,19 @@ from app.services.conversation_logger import (
     log_conversation_event,
 )
 from app.services.conversation_memory import build_hospital_memory_state
+from app.services.dual_memory import get_dual_memory_manager
 from app.services.ledger_auth import (
     LEDGER_COOKIE_NAME,
     mint_ledger_session_token,
     verify_ledger_password,
     verify_ledger_session_token,
 )
-from app.services.llm_service import LLMServiceError, TOOL_ACTION_CODES, get_llm_service
+from app.services.llm_service import (
+    LLMServiceError,
+    TOOL_ACTION_CODES,
+    get_llm_service,
+    is_email_draft_request,
+)
 from app.services.n8n_webhook_service import (
     N8N_CONTRACT_VERSION,
     N8N_WEBHOOK_PRESETS,
@@ -59,9 +65,18 @@ class ChatHistoryItem(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     history: List[ChatHistoryItem] = Field(default_factory=list)
+    session_id: str = Field(default="http-chat", max_length=120)
     temperature: Optional[float] = Field(default=None, ge=0.0, le=2.0)
     max_tokens: Optional[int] = Field(default=None, ge=16, le=512)
     stream: bool = Field(default=False)
+
+
+class MemorySearchRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=1000)
+    top_k: int = Field(default=3, ge=1, le=20)
+    min_similarity: float = Field(default=0.12, ge=0.0, le=1.0)
+    session_id: Optional[str] = Field(default=None, max_length=120)
+    persona: Optional[str] = Field(default=None, max_length=80)
 
 
 class TTSRequest(BaseModel):
@@ -432,6 +447,7 @@ async def health_check() -> Dict[str, Any]:
         fresh = reload_env_settings()
         ai_title = fresh.ai_title.strip() or settings.ai_title
         user_response_wait_seconds = fresh.user_response_wait_seconds
+        standby_timeout_seconds = fresh.standby_timeout_seconds
         tts_speaker_id = fresh.tts_speaker_id
         tts_emotion_id = fresh.tts_emotion_id
         tts_voice_speed = fresh.tts_voice_speed
@@ -440,6 +456,7 @@ async def health_check() -> Dict[str, Any]:
     except Exception:
         ai_title = settings.ai_title
         user_response_wait_seconds = settings.user_response_wait_seconds
+        standby_timeout_seconds = settings.standby_timeout_seconds
         tts_speaker_id = settings.tts_speaker_id
         tts_emotion_id = settings.tts_emotion_id
         tts_voice_speed = settings.tts_voice_speed
@@ -470,6 +487,8 @@ async def health_check() -> Dict[str, Any]:
         "log_conversation_text": is_conversation_logging_enabled(),
         "conversation_log_file": str(get_conversation_log_path()),
         "user_response_wait_seconds": user_response_wait_seconds,
+        "standby_timeout_seconds": standby_timeout_seconds,
+        "ai_name": (settings.ai_name or "").strip(),
         "tts_speaker_id": tts_speaker_id,
         "tts_emotion_id": tts_emotion_id,
         "tts_voice_speed": tts_voice_speed,
@@ -479,6 +498,113 @@ async def health_check() -> Dict[str, Any]:
         "pipeline_stage": queue.active_stage,
         "llama_cpp": llm_health,
         "memory": manager.get_memory_snapshot(),
+        "dual_memory": get_dual_memory_manager().get_status(),
+    }
+
+
+@router.get("/tools/capabilities")
+async def list_tool_capabilities_endpoint(persona: Optional[str] = None) -> Dict[str, Any]:
+    """Return JSON Schema tool capabilities registered in `SchemaDrivenDispatcher`."""
+    llm = get_llm_service()
+    active_p = llm.tools_registry.get_active_persona(persona)
+    return {
+        "ok": True,
+        "persona": active_p,
+        "capabilities": llm.dispatcher.get_capabilities_schema(persona=active_p),
+    }
+
+
+@router.get("/tools/state/{session_id}")
+async def get_tool_session_state(session_id: str) -> Dict[str, Any]:
+    """Inspect SessionStateManager metadata (active Draft ID, cached draft IDs, last tool verification)."""
+    llm = get_llm_service()
+    st = llm.session_state_manager.get_state(session_id)
+    return {
+        "ok": True,
+        "state": st.to_summary_dict(),
+    }
+
+
+@router.post("/tools/parse")
+async def parse_intent_entities_endpoint(body: ChatRequest) -> Dict[str, Any]:
+    """Dry-run pure NLP intent & entity parsing (zero execution or state mutation)."""
+    llm = get_llm_service()
+    sid = (body.session_id or "default").strip() or "default"
+    history = [item.model_dump() for item in body.history]
+    parsed = llm.dispatcher.parse_turn(body.message, session_id=sid, history=history)
+    active_p = llm.tools_registry.get_active_persona()
+    matched_cap = llm.tools_registry.resolve_tool_by_intent(parsed.intent, persona=active_p)
+    return {
+        "ok": True,
+        "parsed": parsed.to_dict(),
+        "matched_tool": matched_cap["name"] if matched_cap else None,
+        "persona": active_p,
+    }
+
+
+@router.get("/memory/status")
+async def memory_status() -> Dict[str, Any]:
+    """Return Active Working Memory + FAISS Long-Term Episodic Memory diagnostics."""
+    return {
+        "ok": True,
+        **get_dual_memory_manager().get_status(),
+    }
+
+
+@router.post("/memory/search")
+async def memory_search(body: MemorySearchRequest) -> Dict[str, Any]:
+    """Query Long-Term Episodic Memory directly via FAISS cosine similarity + recency re-ranking."""
+    dm = get_dual_memory_manager()
+    t0 = time.perf_counter()
+    results = dm.search_episodic(
+        body.query,
+        top_k=body.top_k,
+        min_similarity=body.min_similarity,
+        session_id=body.session_id,
+        persona=body.persona,
+    )
+    return {
+        "ok": True,
+        "query": body.query,
+        "count": len(results),
+        "retrieval_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        "episodes": [r.to_dict() for r in results],
+    }
+
+
+@router.get("/memory/working/{session_id}")
+async def get_working_memory(session_id: str) -> Dict[str, Any]:
+    """Inspect the active working memory ring buffer for a specific session."""
+    dm = get_dual_memory_manager()
+    turns = dm.working.get_turns(session_id)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "max_turns": dm.working.max_turns,
+        "turn_count": len(turns),
+        "turns": [t.to_dict() for t in turns],
+    }
+
+
+@router.delete("/memory/working/{session_id}")
+async def clear_working_memory(session_id: str) -> Dict[str, Any]:
+    """Clear active working memory for a specific session."""
+    cleared = get_dual_memory_manager().working.clear_session(session_id)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "cleared_turns": len(cleared),
+    }
+
+
+@router.delete("/memory/episodic")
+async def clear_episodic_memory(session_id: Optional[str] = None) -> Dict[str, Any]:
+    """Clear Long-Term Episodic Memory (all episodes, or filtered by `session_id`)."""
+    deleted = get_dual_memory_manager().episodic.clear(session_id=session_id)
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "deleted_episodes": deleted,
     }
 
 
@@ -518,7 +644,7 @@ async def load_model(model_id: str) -> Dict[str, Any]:
         try:
             if canonical_id == "silero_vad":
                 await asyncio.to_thread(manager.ensure_downloaded, canonical_id)
-            elif canonical_id == "parakeet_tamil_stt":
+            elif canonical_id == "tinyasr_stt":
                 stt = get_stt_service()
                 await asyncio.to_thread(stt.load, True)
             elif canonical_id == "ninada_tts":
@@ -537,7 +663,7 @@ async def unload_model(model_id: str) -> Dict[str, Any]:
         raise HTTPException(status_code=404, detail=f"Unknown model_id '{model_id}'")
 
     queue = get_inference_queue()
-    if canonical_id == "parakeet_tamil_stt":
+    if canonical_id == "tinyasr_stt":
         get_stt_service().unload()
     elif canonical_id == "ninada_tts":
         get_tts_service().unload()
@@ -549,6 +675,7 @@ async def unload_model(model_id: str) -> Dict[str, Any]:
 async def unload_all_models() -> Dict[str, Any]:
     get_stt_service().unload()
     get_tts_service().unload()
+    get_dual_memory_manager().unload()
     get_inference_queue().release_unused_memory()
     return get_model_manager().get_all_statuses()
 
@@ -560,6 +687,7 @@ async def set_low_memory_mode(body: LowMemoryRequest) -> Dict[str, Any]:
     if body.enabled:
         get_stt_service().unload()
         get_tts_service().unload()
+        get_dual_memory_manager().unload()
         get_inference_queue().release_unused_memory()
     return {
         "low_memory_mode": settings.low_memory_mode,
@@ -604,7 +732,7 @@ async def transcribe_speech(
         "audio_duration_s": round(duration_s, 3),
         "stt_recognition_ms": result.recognition_ms,
         "quantization": result.quantization,
-        "model": "shrirajh/parakeet-tamil-kili",
+        "model": "TelegramMessenger/TinyASR",
     }
 
 
@@ -676,31 +804,48 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                         return
 
                     if mem_state is None:
-                        # 1. Deterministic Python HITL approval gate (only when a command/webhook is pending)
-                        sys_ops_res = await llm.handle_pending_hitl_approval_turn(
+                        chat_sid = (body.session_id or "http-chat").strip() or "http-chat"
+                        # 1. Unified Schema-Driven preflight dispatch (HITL approvals + stateful drafts + Self-Verification)
+                        sys_ops_res = await llm.dispatch_preflight_turn(
                             body.message,
-                            session_id="http-chat",
+                            session_id=chat_sid,
+                            history=history,
                             has_screen=True,
+                            cancel_event=cancel_event,
                         )
                         if sys_ops_res is not None:
                             s_reply = str(sys_ops_res.get("reply_text") or "").strip()
+                            active_p = llm.tools_registry.get_active_persona()
+                            get_dual_memory_manager().record_turn(
+                                chat_sid,
+                                body.message,
+                                s_reply,
+                                persona=active_p,
+                                metadata={
+                                    "transport": "http-stream",
+                                    "tool": str(sys_ops_res.get("tool_name") or ""),
+                                    "kind": str(sys_ops_res.get("kind") or ""),
+                                },
+                            )
                             log_conversation_event({
                                 "event": "http_chat",
-                                "session_id": "http-chat",
-                                "persona": llm.tools_registry.get_active_persona(),
+                                "session_id": chat_sid,
+                                "persona": active_p,
                                 "llm_model": llm.active_model_name,
                                 "user_text": body.message,
                                 "assistant_text": s_reply,
                                 "system_ops": {
                                     "kind": sys_ops_res.get("kind"),
+                                    "tool_name": sys_ops_res.get("tool_name"),
                                     "execution_mode": sys_ops_res.get("execution_mode"),
+                                    "verification": sys_ops_res.get("verification"),
                                 },
                             })
                             yield f"data: {json.dumps({'type': 'delta', 'text': s_reply}, ensure_ascii=False)}\n\n"
-                            yield f"data: {json.dumps({'type': 'done', 'text': s_reply, 'system_ops': sys_ops_res.get('event_payload')}, ensure_ascii=False)}\n\n"
+                            yield f"data: {json.dumps({'type': 'done', 'text': s_reply, 'system_ops': sys_ops_res.get('event_payload'), 'verification': sys_ops_res.get('verification')}, ensure_ascii=False)}\n\n"
                             return
 
-                        # 2. Single-pass native Gemma 4 E2B streaming with all permitted tools
+                        # 2. Single-pass native Gemma 4 E2B streaming with all permitted JSON Schema tools
                         tool_call_ev = None
                         async for ev in llm.stream_chat_with_tools(
                             body.message,
@@ -708,6 +853,7 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                             temperature=body.temperature,
                             max_tokens=body.max_tokens,
                             cancel_event=cancel_event,
+                            session_id=chat_sid,
                         ):
                             if await request.is_disconnected():
                                 cancel_event.set()
@@ -716,13 +862,22 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                                 tool_call_ev = ev
                                 break
                             if ev.get("type") == "done":
+                                asst_reply = str(ev.get("text") or "")
+                                active_p = llm.tools_registry.get_active_persona()
+                                get_dual_memory_manager().record_turn(
+                                    chat_sid,
+                                    body.message,
+                                    asst_reply,
+                                    persona=active_p,
+                                    metadata={"transport": "http-stream"},
+                                )
                                 log_conversation_event({
                                     "event": "http_chat",
-                                    "session_id": "http-chat",
-                                    "persona": llm.tools_registry.get_active_persona(),
+                                    "session_id": chat_sid,
+                                    "persona": active_p,
                                     "llm_model": llm.active_model_name,
                                     "user_text": body.message,
-                                    "assistant_text": str(ev.get("text") or ""),
+                                    "assistant_text": asst_reply,
                                 })
                             yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
 
@@ -731,16 +886,24 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                                 str(tool_call_ev["name"]),
                                 dict(tool_call_ev.get("arguments") or {}),
                                 user_text=body.message,
-                                session_id="http-chat",
+                                session_id=chat_sid,
                                 has_screen=True,
                                 history=history,
                             )
                             s_reply = str((sys_ops_res or {}).get("reply_text") or "").strip()
                             ev_payload = (sys_ops_res or {}).get("event_payload")
+                            active_p = llm.tools_registry.get_active_persona()
+                            get_dual_memory_manager().record_turn(
+                                chat_sid,
+                                body.message,
+                                s_reply,
+                                persona=active_p,
+                                metadata={"transport": "http-stream", "tool": str(tool_call_ev["name"])},
+                            )
                             log_conversation_event({
                                 "event": "http_chat",
-                                "session_id": "http-chat",
-                                "persona": llm.tools_registry.get_active_persona(),
+                                "session_id": chat_sid,
+                                "persona": active_p,
                                 "llm_model": llm.active_model_name,
                                 "user_text": body.message,
                                 "assistant_text": s_reply,
@@ -803,41 +966,59 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
         }
 
     if mem_state is None:
-        # 1. Deterministic Python HITL approval gate (only when a command/webhook is pending)
-        sys_ops_res = await llm.handle_pending_hitl_approval_turn(
+        chat_sid = (body.session_id or "http-chat").strip() or "http-chat"
+        # 1. Unified Schema-Driven preflight dispatch (HITL approvals + stateful drafts + Self-Verification)
+        sys_ops_res = await llm.dispatch_preflight_turn(
             body.message,
-            session_id="http-chat",
+            session_id=chat_sid,
+            history=history,
             has_screen=True,
         )
         if sys_ops_res is not None:
             s_reply = str(sys_ops_res.get("reply_text") or "").strip()
+            active_p = llm.tools_registry.get_active_persona()
+            get_dual_memory_manager().record_turn(
+                chat_sid,
+                body.message,
+                s_reply,
+                persona=active_p,
+                metadata={
+                    "transport": "http",
+                    "tool": str(sys_ops_res.get("tool_name") or ""),
+                    "kind": str(sys_ops_res.get("kind") or ""),
+                },
+            )
             log_conversation_event({
                 "event": "http_chat",
-                "session_id": "http-chat",
-                "persona": llm.tools_registry.get_active_persona(),
+                "session_id": chat_sid,
+                "persona": active_p,
                 "llm_model": llm.active_model_name,
                 "user_text": body.message,
                 "assistant_text": s_reply,
                 "system_ops": {
                     "kind": sys_ops_res.get("kind"),
+                    "tool_name": sys_ops_res.get("tool_name"),
                     "execution_mode": sys_ops_res.get("execution_mode"),
+                    "verification": sys_ops_res.get("verification"),
                 },
             })
             return {
                 "reply": s_reply,
                 "system_ops": sys_ops_res.get("event_payload"),
-                "persona": llm.tools_registry.get_active_persona(),
+                "verification": sys_ops_res.get("verification"),
+                "persona": active_p,
                 "model": llm.active_model_name,
                 "metrics": {
                     "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 },
             }
 
-        # 2. Single-pass native Gemma 4 E2B call with all permitted tools
+        # 2. Single-pass native Gemma 4 E2B call with all permitted JSON Schema tools + Dual Memory
         tool_call_ev = None
         final_text = ""
         first_ms = 0.0
         comp_ms = 0.0
+        memory_retrieval_meta: Optional[Dict[str, Any]] = None
         async with queue.acquire("llm"):
             try:
                 async for ev in llm.stream_chat_with_tools(
@@ -845,6 +1026,7 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                     history=history,
                     temperature=body.temperature,
                     max_tokens=body.max_tokens,
+                    session_id=chat_sid,
                 ):
                     if ev.get("type") == "tool_call":
                         tool_call_ev = ev
@@ -855,6 +1037,8 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                         final_text = str(ev.get("text") or "")
                         first_ms = float(ev.get("first_token_ms") or 0.0)
                         comp_ms = float(ev.get("completion_ms") or 0.0)
+                        if isinstance(ev.get("memory_retrieval"), dict):
+                            memory_retrieval_meta = ev["memory_retrieval"]
             except LLMServiceError as exc:
                 raise HTTPException(status_code=503, detail=str(exc)) from exc
 
@@ -863,15 +1047,23 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                 str(tool_call_ev["name"]),
                 dict(tool_call_ev.get("arguments") or {}),
                 user_text=body.message,
-                session_id="http-chat",
+                session_id=chat_sid,
                 has_screen=True,
                 history=history,
             )
             s_reply = str((sys_ops_res or {}).get("reply_text") or "").strip()
+            active_p = llm.tools_registry.get_active_persona()
+            get_dual_memory_manager().record_turn(
+                chat_sid,
+                body.message,
+                s_reply,
+                persona=active_p,
+                metadata={"transport": "http", "tool": str(tool_call_ev["name"])},
+            )
             log_conversation_event({
                 "event": "http_chat",
-                "session_id": "http-chat",
-                "persona": llm.tools_registry.get_active_persona(),
+                "session_id": chat_sid,
+                "persona": active_p,
                 "llm_model": llm.active_model_name,
                 "user_text": body.message,
                 "assistant_text": s_reply,
@@ -883,7 +1075,7 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
             return {
                 "reply": s_reply,
                 "system_ops": (sys_ops_res or {}).get("event_payload"),
-                "persona": llm.tools_registry.get_active_persona(),
+                "persona": active_p,
                 "model": llm.active_model_name,
                 "metrics": {
                     "llm_first_token_ms": first_ms,
@@ -892,10 +1084,18 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                 },
             }
 
+        active_p = llm.tools_registry.get_active_persona()
+        get_dual_memory_manager().record_turn(
+            chat_sid,
+            body.message,
+            final_text,
+            persona=active_p,
+            metadata={"transport": "http"},
+        )
         log_conversation_event({
             "event": "http_chat",
-            "session_id": "http-chat",
-            "persona": llm.tools_registry.get_active_persona(),
+            "session_id": chat_sid,
+            "persona": active_p,
             "llm_model": llm.active_model_name,
             "user_text": body.message,
             "assistant_text": final_text,
@@ -905,15 +1105,18 @@ async def chat_endpoint(body: ChatRequest, request: Request) -> Any:
                 "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             },
         })
+        resp_metrics: Dict[str, Any] = {
+            "llm_first_token_ms": first_ms,
+            "llm_completion_ms": comp_ms,
+            "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
+        if memory_retrieval_meta is not None:
+            resp_metrics["memory_retrieval"] = memory_retrieval_meta
         return {
             "reply": final_text,
-            "persona": llm.tools_registry.get_active_persona(),
+            "persona": active_p,
             "model": llm.active_model_name,
-            "metrics": {
-                "llm_first_token_ms": first_ms,
-                "llm_completion_ms": comp_ms,
-                "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-            },
+            "metrics": resp_metrics,
         }
 
     async with queue.acquire("llm"):

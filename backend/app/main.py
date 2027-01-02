@@ -23,6 +23,7 @@ from app.api import api_router, cellular_router, ws_router
 from app.config import get_settings
 from app.models.manager import get_model_manager
 from app.services.cellular_service import get_cellular_manager
+from app.services.dual_memory import get_dual_memory_manager
 from app.services.llm_service import get_llm_service
 from app.services.stt_service import get_stt_service
 from app.services.tts_service import get_tts_service
@@ -36,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 async def _background_startup_warmup() -> None:
-    """Preload Parakeet-Tamil-Kili STT, warm up Ninada v5.1.2 TTS kernels (Tamil + English),
+    """Preload TelegramMessenger/TinyASR STT, warm up Ninada v5.1.2 TTS kernels (Tamil + English),
     and prefill Gemma 4 E2B's system-prompt KV-cache so Turn 1 responds immediately."""
     try:
         # 1. Load & warm up Ninada v5.1.2 ONNX TTS (Tamil + Indian English 24 kHz)
@@ -48,13 +49,13 @@ async def _background_startup_warmup() -> None:
         except Exception as exc:
             logger.warning("Startup warmup skipped Ninada TTS: %s", exc)
 
-        # 2. Load Parakeet-Tamil-Kili INT8 FastConformer-TDT STT
+        # 2. Load TelegramMessenger/TinyASR INT4 Tamil/Tanglish STT
         try:
             stt = get_stt_service()
             await asyncio.to_thread(stt.load, False)
-            logger.info("Startup warmup: Parakeet-Tamil-Kili INT8 STT is hot and ready.")
+            logger.info("Startup warmup: TelegramMessenger/TinyASR INT4 STT is hot and ready.")
         except Exception as exc:
-            logger.warning("Startup warmup skipped Parakeet STT: %s", exc)
+            logger.warning("Startup warmup skipped TinyASR STT: %s", exc)
 
         # 3. Pre-fill Gemma 4 E2B system-prompt KV-cache on llama-server (retry briefly if llama-server is still booting)
         llm = get_llm_service()
@@ -95,9 +96,10 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             await warmup_task
         except (asyncio.CancelledError, Exception):
             pass
-    # Cleanly close all active WebSocket voice sessions, cellular calls, & release ONNX sessions on shutdown
+    # Cleanly close all active WebSocket voice sessions, cellular calls, & release ONNX/FAISS resources on shutdown
     await get_cellular_manager().close_all()
     await get_ws_voice_manager().close_all()
+    get_dual_memory_manager().unload()
     get_stt_service().unload()
     get_tts_service().unload()
 
@@ -106,7 +108,7 @@ def create_app() -> FastAPI:
     settings = get_settings()
     app = FastAPI(
         title="Tamil Voice AI",
-        description="Local-first Tamil/Tanglish conversational voice assistant (Silero VAD + Parakeet-Tamil-Kili INT8 + Gemma 4 E2B + Ninada v5.1.2 24 kHz ONNX).",
+        description="Local-first Tamil/Tanglish conversational voice assistant (Silero VAD + TelegramMessenger/TinyASR INT4 + Gemma 4 E2B + Ninada v5.1.2 24 kHz ONNX).",
         version="2.0.0",
         lifespan=lifespan,
     )

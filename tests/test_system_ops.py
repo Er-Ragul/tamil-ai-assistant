@@ -452,7 +452,9 @@ async def test_voice_automation_session_memory_stt_corrections_and_nickname(tmp_
     assert proc_u is not None and proc_u["kind"] == "system_metrics"
     assert proc_u["event_payload"]["requested_metrics"] == ["cpu"]
 
-    # 4. Stateful folder automation: create folder -> approve -> check "recent-ஆ create பண்ண aloneற folder" -> approve
+    # 4. Stateful folder automation:
+    #    - Write command (`mkdir -p`) MUST require HITL approval
+    #    - Read-only inspection (`ls -la`) executes AUTONOMOUSLY without confirmation!
     r1 = await llm.handle_system_ops_turn(
         "home directory-ல hello அப்படின்னு சொல்லி ஒரு folder create பண்ணு.",
         session_id=sid,
@@ -469,12 +471,11 @@ async def test_voice_automation_session_memory_stt_corrections_and_nickname(tmp_
         "okay இப்போ நீ இப்ப recent-ஆ create பண்ண aloneற folder-ல ஏதாச்சும் files இருக்கான்னு check பண்ணி சொல்லு.",
         session_id=sid,
     )
-    assert r3 is not None and r3["kind"] == "command_approval_request"
+    assert r3 is not None and r3["kind"] == "command_executed"
+    assert r3["execution_mode"] == EXECUTION_MODE_AUTONOMOUS_READ_ONLY
     assert r3["event_payload"]["command"] == f"ls -la {tmp_path}/hello"
-
-    r4 = await llm.handle_system_ops_turn("சரி run பண்ணுங்க", session_id=sid)
-    assert r4 is not None and r4["kind"] == "command_executed"
-    assert "empty" in r4["spoken_text"].lower()
+    assert r3["event_payload"]["requires_approval"] is False
+    assert "empty" in r3["spoken_text"].lower()
 
 
 def test_latest_log_stt_fixes_and_no_self_addressing_hallucination() -> None:

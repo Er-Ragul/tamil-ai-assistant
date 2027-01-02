@@ -41,6 +41,19 @@
 }
 
 /* ---------- Live Reactive Core States ---------- */
+.holo-page[data-state="standby"] {
+  --ring-speed-outer: 36s;
+  --ring-speed-mid: 24s;
+  --ring-speed-inner: 18s;
+  --core-pulse-speed: 3.4s;
+  --wave-speed: 2.2s;
+}
+
+.holo-page[data-state="standby"] .holo-glow-aura {
+  transform: scale(0.94);
+  opacity: 0.45;
+}
+
 .holo-page[data-state="listening"] {
   --ring-speed-outer: 10s;
   --ring-speed-mid: 6s;

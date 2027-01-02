@@ -1,5 +1,6 @@
 export type ConversationState =
   | "IDLE"
+  | "STANDBY"
   | "LISTENING"
   | "PROCESSING_SPEECH"
   | "GENERATING_RESPONSE"

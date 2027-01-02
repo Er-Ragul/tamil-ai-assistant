@@ -34,6 +34,7 @@ from app.models.registry import (
 logger = logging.getLogger(__name__)
 
 _LLM_MODEL_IDS = frozenset({"llm", "gemma_llm", "qwen_llm"})
+_STT_MODEL_IDS = frozenset({"tinyasr_stt", "parakeet_tamil_stt", "stt"})
 _PREFERRED_QUANT_ORDER = ("Q4_K_M", "Q4_0", "Q4_K_S", "IQ4_NL", "Q5_K_M", "Q3_K_M", "Q8_0")
 
 
@@ -88,6 +89,8 @@ class ModelManager:
     def canonical_model_id(model_id: str) -> str:
         if model_id in _LLM_MODEL_IDS:
             return "llm"
+        if model_id in _STT_MODEL_IDS:
+            return "tinyasr_stt"
         return model_id
 
     def get_active_llm_name(self, model_name: Optional[str] = None) -> str:

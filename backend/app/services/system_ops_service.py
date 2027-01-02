@@ -245,10 +245,12 @@ class CommandExecutionResult:
     error: Optional[str] = None
 
     def to_event_dict(self) -> Dict[str, Any]:
+        is_readonly = self.execution_mode == EXECUTION_MODE_AUTONOMOUS_READ_ONLY
         return {
             "ok": self.ok,
-            "tool": "execute_approved_command",
+            "tool": "execute_readonly_command" if is_readonly else "execute_approved_command",
             "execution_mode": self.execution_mode,
+            "requires_approval": not is_readonly,
             "approval_id": self.approval_id,
             "command": self.command,
             "action_summary": self.action_summary,
@@ -1072,13 +1074,224 @@ def formulate_command_heuristically(
     return None
 
 
+# ---------------------------------------------------------------------------
+# Strict Read-Only vs. Write/Mutating Shell Command Classifier
+# ---------------------------------------------------------------------------
+
+_PURE_READONLY_BINARIES = frozenset(
+    {
+        "ls", "dir", "vdir", "stat", "file", "pwd", "du", "df", "lsblk", "blkid", "tree",
+        "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "cut", "tr", "uniq",
+        "nl", "tac", "rev", "strings", "md5sum", "sha1sum", "sha256sum", "sha512sum",
+        "readlink", "realpath", "basename", "dirname", "which", "whereis",
+        "uname", "hostname", "uptime", "whoami", "id", "groups", "who", "w", "last",
+        "date", "cal", "lsb_release", "lscpu", "lsmem", "free", "lspci", "lsusb", "lshw",
+        "lsmod", "ps", "pgrep", "nproc", "arch", "printenv", "ss", "netstat", "arp",
+        "getent", "locale", "echo", "printf", "sensors", "acpi", "inxi", "neofetch",
+        "fastfetch", "vmstat", "iostat", "mpstat", "sar", "apt-cache", "true", "false",
+    }
+)
+
+_UNSAFE_SHELL_METACHAR_RE = re.compile(r"(?:[><;`\n\r\x00]|&&|\|\||\$\(|&)")
+
+
+def _split_shell_pipeline(command: str) -> Optional[List[str]]:
+    """Split a shell command on unquoted single `|` pipes; return None on unbalanced quotes."""
+    segments: List[str] = []
+    cur: List[str] = []
+    in_single = False
+    in_double = False
+    escaped = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if escaped:
+            cur.append(ch)
+            escaped = False
+            i += 1
+            continue
+        if ch == "\\" and not in_single:
+            cur.append(ch)
+            escaped = True
+            i += 1
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            cur.append(ch)
+            i += 1
+            continue
+        if ch == "|" and not in_single and not in_double:
+            seg = "".join(cur).strip()
+            if not seg:
+                return None
+            segments.append(seg)
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if in_single or in_double or escaped:
+        return None
+    tail = "".join(cur).strip()
+    if not tail:
+        return None
+    segments.append(tail)
+    return segments
+
+
+def _is_readonly_pipeline_segment(segment: str) -> bool:
+    """Validate a single pipeline segment against the strict read-only command allowlist."""
+    try:
+        tokens = shlex.split(segment)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+
+    # Reject inline env-var assignments (e.g. FOO=bar cmd) or shell builtins/elevators
+    if "=" in tokens[0] and not tokens[0].startswith("/"):
+        return False
+
+    binary = os.path.basename(tokens[0]).lower()
+    args = tokens[1:]
+    args_low = [a.lower() for a in args]
+
+    if binary in _PURE_READONLY_BINARIES:
+        return True
+
+    if binary == "sort":
+        return not any(a == "-o" or a.startswith("-o") or a == "--output" or a.startswith("--output=") for a in args_low)
+
+    if binary == "find":
+        forbidden_find = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"}
+        return not any(a in forbidden_find for a in args_low)
+
+    if binary == "dmesg":
+        return not any(a in ("-c", "-C", "--clear", "--read-clear") for a in args)
+
+    if binary == "top":
+        return any(a == "-b" or a.startswith("-b") for a in args_low) and any(
+            a == "-n" or a.startswith("-n") for a in args_low
+        )
+
+    if binary == "nvidia-smi":
+        mutating = {"-pm", "--persistence-mode", "-pl", "--power-limit", "-c", "--compute-mode", "-r", "--gpu-reset", "-ac", "-lgc", "-rgc"}
+        return not any(a in mutating or any(a.startswith(m + "=") for m in mutating) for a in args_low)
+
+    if binary in ("hostnamectl", "timedatectl"):
+        non_flag = [a for a in args_low if not a.startswith("-")]
+        return not non_flag or non_flag[0] in ("status", "show", "timesync-status")
+
+    if binary == "ip":
+        non_flag = [a for a in args_low if not a.startswith("-")]
+        if not non_flag:
+            return True
+        readonly_obj = {"addr", "address", "a", "route", "r", "link", "l", "neigh", "n", "rule"}
+        mutating_ip = {"add", "del", "delete", "set", "change", "replace", "flush", "append", "up", "down"}
+        return non_flag[0] in readonly_obj and not any(tok in mutating_ip for tok in non_flag[1:])
+
+    if binary == "systemctl":
+        non_flag = [a for a in args_low if not a.startswith("-")]
+        if not non_flag:
+            return False
+        return non_flag[0] in (
+            "status", "is-active", "is-enabled", "is-failed",
+            "list-units", "list-unit-files", "list-timers", "list-sockets", "show",
+        )
+
+    if binary == "journalctl":
+        return not any(
+            a in ("--rotate", "--flush", "--relinquish-var", "--sync")
+            or a.startswith("--vacuum-")
+            for a in args_low
+        )
+
+    if binary in ("dpkg", "dpkg-query"):
+        readonly_flags = {"-l", "--list", "-s", "--status", "-L", "--listfiles", "-S", "--search", "-W", "--show", "--print-architecture"}
+        return bool(args) and any(a in readonly_flags for a in args) and not any(
+            a in ("-i", "--install", "-r", "--remove", "-P", "--purge", "--unpack", "--configure")
+            for a in args
+        )
+
+    if binary == "apt":
+        non_flag = [a for a in args_low if not a.startswith("-")]
+        return bool(non_flag) and non_flag[0] in ("list", "search", "show", "policy")
+
+    if binary in ("pip", "pip3"):
+        non_flag = [a for a in args_low if not a.startswith("-")]
+        if any(a in ("--version", "-V") for a in args):
+            return True
+        return bool(non_flag) and non_flag[0] in ("list", "show", "freeze", "check")
+
+    if binary == "git":
+        # Allow optional `-C <dir>` before subcommand
+        idx = 0
+        while idx < len(args_low):
+            if args_low[idx] == "-c" or args_low[idx] == "-C":
+                idx += 2
+            elif args_low[idx].startswith("-"):
+                idx += 1
+            else:
+                break
+        if idx >= len(args_low):
+            return False
+        sub = args_low[idx]
+        rest = args_low[idx + 1 :]
+        if sub in ("status", "log", "diff", "show", "rev-parse", "describe", "ls-files"):
+            return True
+        if sub == "branch":
+            return not any(a in ("-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy") for a in rest) and not any(
+                not a.startswith("-") for a in rest
+            )
+        if sub == "remote":
+            return not rest or rest == ["-v"] or rest == ["--verbose"]
+        return False
+
+    if binary == "docker":
+        non_flag = [a for a in args_low if not a.startswith("-")]
+        if not non_flag:
+            return False
+        if non_flag[0] in ("ps", "images", "info", "version", "logs", "inspect", "stats", "top", "port"):
+            return True
+        if non_flag[0] in ("network", "volume", "image", "container") and len(non_flag) >= 2 and non_flag[1] in ("ls", "list", "inspect"):
+            return True
+        return False
+
+    return False
+
+
+def is_readonly_shell_command(command: str) -> bool:
+    """Return True ONLY if `command` is provably read-only with zero write/mutation/shell-injection risk.
+
+    Deny-by-default: any redirection (`>`, `>>`, `<`), command chaining (`&&`, `||`, `;`),
+    subshell (`$(...)`, backticks), background `&`, `sudo`, file/dir write (`mkdir`, `rm`,
+    `mv`, `cp`, `touch`, `chmod`, `chown`), or package/service mutation returns `False` so it
+    MUST go through Human-in-the-Loop user approval.
+    """
+    clean = sanitize_proposed_command(command)
+    if not clean:
+        return False
+    if _UNSAFE_SHELL_METACHAR_RE.search(clean):
+        return False
+    segments = _split_shell_pipeline(clean)
+    if not segments:
+        return False
+    return all(_is_readonly_pipeline_segment(seg) for seg in segments)
+
+
 _REJECT_PATTERNS = [
     re.compile(
         r"\b(no|nope|nah|cancel|reject|deny|denied|stop|abort|never|don'?t|do\s+not|skip|discard|decline)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(வேண்டாம்|வேணாம்|வேண்டா|இல்லை|இல்ல|கேன்சல்|நிறுத்து|நிறுத்துங்க|வேணாங்க|வேண்டாங்க|பண்ண\s*வேண்டாம்|run\s*பண்ண\s*வேண்டாம்)",
+        r"(வேண்டாம்|வேணாம்|வேண்டா|இல்லை|இல்ல|கேன்சல்|நிறுத்து|நிறுத்துங்க|வேணாங்க|வேண்டாங்க|பண்ண\s*வேண்டாம்|run\s*பண்ண\s*வேண்டாம்|execute\s*பண்ண\s*வேண்டாம்)",
         re.IGNORECASE,
     ),
 ]
@@ -1096,19 +1309,30 @@ _APPROVE_PATTERNS = [
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(approve|approved|confirm|proceed|go\s+ahead|run\s+it|execute\s+it|do\s+it|yes\s+(?:run|execute|install|create|delete|proceed|approve))\b",
+        r"\b(approve|approved|confirm|confirmed|proceed|go\s+ahead|run\s+it|execute\s+it|do\s+it|"
+        r"yes\s+(?:run|execute|install|create|delete|proceed|approve))\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^\s*(ஆமா|ஆமாம்|ஆமாங்க|சரி|சரிங்க|ஓகே|ஓகேங்க|பண்ணு|பண்ணுங்க|பண்ணலாம்|ஓட்டு|இயக்கு)\s*[.!?]*\s*$",
+        r"^\s*(?:ஆ|ஆங்க|ஆமா|ஆமாம்|ஆமாங்க|எஸ்|யெஸ்|எஸ்ங்க|யெஸ்ங்க|சரி|சரிங்க|ஓகே|ஓகேங்க|"
+        r"அப்ரூவ்|அப்ரூல்|அப்ரூவல்|அப்ரூடு|கன்பார்ம்|கன்ஃபார்ம்|எக்ஸிக்யூட்|"
+        r"பண்ணு|பண்ணுங்க|பண்ணலாம்|பண்ணிடு|பண்ணிடுங்க|ஓட்டு|இயக்கு)\s*[.!?]*\s*$",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(ஆமா|ஆமாம்|சரி|ஓகே|ok|yes).{0,18}(பண்ணு|பண்ணுங்க|பண்ணலாம்|run|execute|approve|install|create|delete|போடு)",
+        r"(?:(?<![\u0B80-\u0BFF])(?:ஆ|ஆமா|ஆமாம்|ஆமாங்க|ஆஹ்|எஸ்|யெஸ்|எஸ்ங்க|யெஸ்ங்க|சரி|சரிங்க|ஓகே|ஓகேங்க)|"
+        r"\b(?:ok|okay|yes|yeah|sure)\b).{0,24}"
+        r"(?:பண்ண|பண்ணு|பண்ணுங்க|பண்ணலாம்|பண்ணிடு|பண்ணிடுங்க|பண்ணிட்டேன்|கொடுத்துட்டேன்|குடுத்துட்டேன்|"
+        r"run|execute|approve|approved|confirm|install|create|delete|போடு|எக்ஸிக்யூட்|அப்ரூவ்|அப்ரூல்)",
         re.IGNORECASE,
     ),
     re.compile(
-        r"(run|execute|approve|install|create|delete|பண்ணு)\s*(பண்ணு|பண்ணுங்க|பண்ணலாம்)",
+        r"(?:run|execute|approve|approved|confirm|install|create|delete|பண்ணு|எக்ஸிக்யூட்|அப்ரூவ்|அப்ரூல்|அப்ரூவல்)\s*"
+        r"(?:பண்ண|பண்ணு|பண்ணுங்க|பண்ணலாம்|பண்ணிடு|பண்ணிடுங்க|பண்ணிட்டேன்|கொடுத்துட்டேன்|குடுத்துட்டேன்|கொடுத்திட்டேன்|குடுத்திட்டேன்)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?<![\u0B80-\u0BFF])(?:அப்ரூவ்|அப்ரூல்|அப்ரூவல்|அப்ரூடு|கன்பார்ம்|கன்ஃபார்ம்)(?![\u0B80-\u0BFF])",
         re.IGNORECASE,
     ),
 ]
@@ -1273,6 +1497,21 @@ def clean_cli_output_for_speech(stdout: str, stderr: str, command: str, exit_cod
         first_tok = out.splitlines()[0].split()[0] if out.splitlines() else ""
         if first_tok:
             return f"அந்த directory size {first_tok} இருக்குங்க."
+
+    # 4b. `/etc/os-release` OS version check
+    if "os-release" in cmd_low and exit_code == 0 and out:
+        m_pretty = re.search(r'^PRETTY_NAME\s*=\s*"?([^"\n]+)"?', out, re.MULTILINE)
+        if m_pretty:
+            return f"உங்க system-ல {m_pretty.group(1).strip()} OS run ஆகுதுங்க."
+        m_name = re.search(r'^NAME\s*=\s*"?([^"\n]+)"?', out, re.MULTILINE)
+        if m_name:
+            return f"உங்க system-ல {m_name.group(1).strip()} OS run ஆகுதுங்க."
+
+    # 4c. `uname` kernel/OS info
+    if re.match(r"^(?:sudo\s+)?uname\b", cmd_low) and exit_code == 0 and out:
+        first_line = out.splitlines()[0].strip()
+        if first_line:
+            return f"உங்க system kernel info: {first_line[:90]}."
 
     # 5. Generic short clean output (skip raw hex/paths/permissions)
     if exit_code == 0:
@@ -1440,29 +1679,18 @@ class SystemOpsManager:
             self._pending.pop(sid, None)
             self._contexts.pop(sid, None)
 
-    async def execute_approved_command(
+    async def _run_shell_command(
         self,
         session_id: str,
         *,
-        approval_id: Optional[str] = None,
+        approval_id: str,
+        command: str,
+        action_summary: str,
+        category: CommandCategory,
+        working_dir: str,
+        execution_mode: str,
         timeout_seconds: float = 45.0,
     ) -> CommandExecutionResult:
-        """Execute ONLY a previously staged command for `session_id` after explicit user consent."""
-        sid = (session_id or "default").strip() or "default"
-        with self._lock:
-            pending = self._pending.get(sid)
-            if pending is None:
-                raise LookupError("No pending command awaiting approval for this session.")
-            if approval_id and pending.approval_id != approval_id:
-                raise LookupError(f"Approval ID '{approval_id}' does not match the active pending command.")
-            if pending.is_expired:
-                self._pending.pop(sid, None)
-                pending.status = "expired"
-                raise TimeoutError("The pending command approval expired. Please request the command again.")
-            # Atomically consume so it can NEVER be executed twice
-            self._pending.pop(sid, None)
-            pending.status = "executing"
-
         t0 = time.perf_counter()
         timed_out = False
         exit_code: Optional[int] = None
@@ -1470,19 +1698,12 @@ class SystemOpsManager:
         stderr_text = ""
         error_msg: Optional[str] = None
 
-        logger.info(
-            "Executing user-approved HITL command (%s) session=%s cwd=%s command=%r",
-            pending.approval_id,
-            sid,
-            pending.working_dir,
-            pending.command,
-        )
         try:
             proc = await asyncio.create_subprocess_shell(
-                pending.command,
+                command,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                cwd=pending.working_dir,
+                cwd=working_dir,
             )
             try:
                 raw_out, raw_err = await asyncio.wait_for(
@@ -1510,18 +1731,17 @@ class SystemOpsManager:
             stderr_text = stderr_text[: self.max_output_chars] + "\n...[truncated]"
 
         ok = (not timed_out) and (error_msg is None) and (exit_code == 0)
-        pending.status = "executed"
         with self._lock:
-            ctx = self.get_context(sid)
-            ctx.last_command = pending.command
-            exec_path = extract_target_path_from_command(pending.command)
+            ctx = self.get_context(session_id)
+            ctx.last_command = command
+            exec_path = extract_target_path_from_command(command)
             if exec_path:
                 ctx.record_path(exec_path)
         duration_ms = (time.perf_counter() - t0) * 1000.0
         display, spoken = format_execution_result_message(
             ok=ok,
-            command=pending.command,
-            action_summary=pending.action_summary,
+            command=command,
+            action_summary=action_summary,
             exit_code=exit_code,
             stdout=stdout_text,
             stderr=stderr_text,
@@ -1529,10 +1749,10 @@ class SystemOpsManager:
         )
         return CommandExecutionResult(
             ok=ok,
-            approval_id=pending.approval_id,
-            command=pending.command,
-            action_summary=pending.action_summary,
-            category=pending.category,
+            approval_id=approval_id,
+            command=command,
+            action_summary=action_summary,
+            category=category,
             exit_code=exit_code,
             stdout=stdout_text,
             stderr=stderr_text,
@@ -1540,8 +1760,98 @@ class SystemOpsManager:
             spoken_summary=spoken,
             display_summary=display,
             timed_out=timed_out,
+            execution_mode=execution_mode,
             error=error_msg,
         )
+
+    async def execute_readonly_command(
+        self,
+        session_id: str,
+        *,
+        command: str,
+        action_summary: str = "",
+        category: Optional[str] = None,
+        working_dir: Optional[str] = None,
+        timeout_seconds: float = 20.0,
+    ) -> CommandExecutionResult:
+        """Execute a provably read-only inspection command autonomously without asking user confirmation."""
+        sid = (session_id or "default").strip() or "default"
+        clean_cmd = sanitize_proposed_command(command)
+        if not clean_cmd or not is_readonly_shell_command(clean_cmd):
+            raise PermissionError(
+                f"Refusing autonomous execution for non-read-only command: {clean_cmd!r}. "
+                "Write/mutating commands require explicit Human-in-the-Loop user approval."
+            )
+        resolved_cat: CommandCategory
+        if category in ("system_command", "directory_operation", "package_installation"):
+            resolved_cat = category  # type: ignore[assignment]
+        else:
+            resolved_cat = infer_command_category(clean_cmd)
+        summary = (action_summary or "").strip() or f"Inspect via `{clean_cmd}`"
+        cwd = (working_dir or os.getcwd()).strip() or os.getcwd()
+        if not os.path.isdir(cwd):
+            cwd = os.getcwd()
+        run_id = f"ro-{uuid.uuid4().hex[:10]}"
+        logger.info(
+            "Executing autonomous read-only command (%s) session=%s cwd=%s command=%r",
+            run_id,
+            sid,
+            cwd,
+            clean_cmd,
+        )
+        return await self._run_shell_command(
+            sid,
+            approval_id=run_id,
+            command=clean_cmd,
+            action_summary=summary,
+            category=resolved_cat,
+            working_dir=cwd,
+            execution_mode=EXECUTION_MODE_AUTONOMOUS_READ_ONLY,
+            timeout_seconds=timeout_seconds,
+        )
+
+    async def execute_approved_command(
+        self,
+        session_id: str,
+        *,
+        approval_id: Optional[str] = None,
+        timeout_seconds: float = 45.0,
+    ) -> CommandExecutionResult:
+        """Execute ONLY a previously staged command for `session_id` after explicit user consent."""
+        sid = (session_id or "default").strip() or "default"
+        with self._lock:
+            pending = self._pending.get(sid)
+            if pending is None:
+                raise LookupError("No pending command awaiting approval for this session.")
+            if approval_id and pending.approval_id != approval_id:
+                raise LookupError(f"Approval ID '{approval_id}' does not match the active pending command.")
+            if pending.is_expired:
+                self._pending.pop(sid, None)
+                pending.status = "expired"
+                raise TimeoutError("The pending command approval expired. Please request the command again.")
+            # Atomically consume so it can NEVER be executed twice
+            self._pending.pop(sid, None)
+            pending.status = "executing"
+
+        logger.info(
+            "Executing user-approved HITL command (%s) session=%s cwd=%s command=%r",
+            pending.approval_id,
+            sid,
+            pending.working_dir,
+            pending.command,
+        )
+        result = await self._run_shell_command(
+            sid,
+            approval_id=pending.approval_id,
+            command=pending.command,
+            action_summary=pending.action_summary,
+            category=pending.category,
+            working_dir=pending.working_dir,
+            execution_mode=EXECUTION_MODE_HUMAN_IN_THE_LOOP,
+            timeout_seconds=timeout_seconds,
+        )
+        pending.status = "executed"
+        return result
 
 
 _system_ops_manager: Optional[SystemOpsManager] = None

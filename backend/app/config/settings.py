@@ -63,7 +63,7 @@ class Settings(BaseSettings):
     # Hardware & memory optimization
     low_memory_mode: bool = Field(default=False)
     ort_num_threads: int = Field(default=4, ge=1, le=32)
-    stt_quantization: str = Field(default="int8")
+    stt_quantization: str = Field(default="int4")
     auto_load_models_on_startup: bool = Field(default=True)
 
     # llama.cpp local server configuration (supports Qwen 3.5 2B, Gemma 4 E2B, or custom HF GGUF)
@@ -77,8 +77,20 @@ class Settings(BaseSettings):
     llm_min_p: float = Field(default=0.05, ge=0.0, le=1.0)
     llm_repeat_penalty: float = Field(default=1.08, ge=1.0, le=1.5)
     llm_max_tokens: int = Field(default=140, ge=16, le=1024)
-    llm_context_length: int = Field(default=2048, ge=512, le=8192)
-    llm_max_history_turns: int = Field(default=8, ge=1, le=200)
+    llm_context_length: int = Field(default=4096, ge=512, le=16384)
+    llm_max_history_turns: int = Field(default=10, ge=1, le=200)
+
+    # Dual Memory Architecture (Active Working Memory + FAISS Long-Term Episodic Memory)
+    dual_memory_enabled: bool = Field(default=True)
+    working_memory_max_turns: int = Field(default=10, ge=1, le=100)
+    memory_store_dir: str = Field(default="./data/memory")
+    episodic_embedding_dim: int = Field(default=384, ge=64, le=1536)
+    episodic_top_k: int = Field(default=3, ge=1, le=10)
+    episodic_min_similarity: float = Field(default=0.26, ge=0.0, le=1.0)
+    episodic_explicit_recall_min_similarity: float = Field(default=0.15, ge=0.0, le=1.0)
+    episodic_max_injection_tokens: int = Field(default=240, ge=64, le=1024)
+    episodic_max_episodes: int = Field(default=10000, ge=50, le=200000)
+    episodic_recency_half_life_hours: float = Field(default=168.0, ge=1.0, le=8760.0)
 
     # Audio & safety limits
     max_audio_upload_bytes: int = Field(default=10 * 1024 * 1024, ge=1024)
@@ -90,6 +102,7 @@ class Settings(BaseSettings):
     tts_voice_speed: float = Field(default=0.85, ge=0.5, le=2.0)    # 1.0 = normal, <1.0 = slower/clearer (0.85 default), >1.0 = faster
     tts_length_scale: float = Field(default=1.176, ge=0.5, le=2.0)  # Derived from 1.0 / tts_voice_speed (>1.0 = slower)
     user_response_wait_seconds: float = Field(default=5.0, ge=0.0, le=120.0)  # Seconds of silence before AI prompts caller to respond (0 disables)
+    standby_timeout_seconds: float = Field(default=12.0, ge=0.0, le=300.0)  # Seconds of silence before GENERAL_ASSISTANT enters quiet wake-word standby (0 disables)
 
     # Appointment Booking / Lookup / Reschedule / Cancel Webhook APIs (n8n POST endpoints invoked by Gemma tool calling)
     booking_api_url: str = Field(default="")
@@ -132,8 +145,8 @@ class Settings(BaseSettings):
     @classmethod
     def validate_quantization(cls, v: str) -> str:
         val = v.strip().lower()
-        if val not in ("int8", "fp32"):
-            raise ValueError("stt_quantization must be 'int8' or 'fp32'")
+        if val not in ("int4", "int8", "fp32"):
+            raise ValueError("stt_quantization must be 'int4', 'int8', or 'fp32'")
         return val
 
     @model_validator(mode="after")
@@ -153,6 +166,9 @@ class Settings(BaseSettings):
             self.tts_voice_speed = round(max(0.5, min(2.0, 1.0 / self.tts_length_scale)), 3)
         else:
             self.tts_length_scale = round(max(0.5, min(2.0, 1.0 / self.tts_voice_speed)), 3)
+
+        if "llm_max_history_turns" in self.model_fields_set and "working_memory_max_turns" not in self.model_fields_set:
+            self.working_memory_max_turns = max(1, min(100, int(self.llm_max_history_turns)))
         return self
 
     @property
@@ -195,6 +211,14 @@ class Settings(BaseSettings):
         p = Path(self.tools_config_file)
         if not p.is_absolute():
             p = (self.project_root / p).resolve()
+        return p
+
+    @property
+    def resolved_memory_store_dir(self) -> Path:
+        p = Path(self.memory_store_dir)
+        if not p.is_absolute():
+            p = (self.project_root / p).resolve()
+        p.mkdir(parents=True, exist_ok=True)
         return p
 
 
